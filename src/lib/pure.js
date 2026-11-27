@@ -302,4 +302,147 @@ function cmpVersion(a, b) {
   return 0
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, cmpVersion }
+// 主题集中度（v0.52）：把持仓按 themes.json 的主题归类，算各主题权重与超限情况。
+// 纯函数无 IO：positions 来自账本，themesDoc 来自 .dsh-invest/store/themes.json。
+// 口径：① 一票可属多个主题 → 计入每个所属主题（取最严）；② exempt 内宽基ETF/指数不计入上限；
+// ③ 无法归类或市值缺失的标的进 unclassified 并单列，绝不当 ok（宁可报脏也不能假装查过）。
+function computeThemeExposure(positions, themesDoc, totalAsset) {
+  const list = Array.isArray(positions) ? positions : []
+  const doc = (themesDoc && typeof themesDoc === 'object') ? themesDoc : null
+  const caps = (doc && doc.caps && typeof doc.caps === 'object') ? doc.caps : {}
+  const themePct = (typeof caps.theme_pct === 'number' && caps.theme_pct > 0) ? caps.theme_pct : 40
+
+  let total = (typeof totalAsset === 'number' && Number.isFinite(totalAsset) && totalAsset > 0) ? totalAsset : null
+
+  const mvOf = (p) => {
+    const mv = Number(p.market_value)
+    if (Number.isFinite(mv) && mv > 0) return mv
+    const sh = Number(p.shares), px = Number(p.current_price)
+    if (Number.isFinite(sh) && Number.isFinite(px) && sh > 0 && px > 0) return sh * px
+    return null
+  }
+  const norm = (c) => String(c || '').toUpperCase().trim()
+
+  const themes = (doc && doc.themes && typeof doc.themes === 'object') ? doc.themes : {}
+  const codeToThemes = Object.create(null)
+  for (const name of Object.keys(themes)) {
+    const codes = (themes[name] && Array.isArray(themes[name].codes)) ? themes[name].codes : []
+    for (const c of codes) {
+      const k = norm(c)
+      if (!k) continue
+      if (!codeToThemes[k]) codeToThemes[k] = []
+      if (!codeToThemes[k].includes(name)) codeToThemes[k].push(name)
+    }
+  }
+  const exemptSrc = (doc && doc.exempt && Array.isArray(doc.exempt.codes)) ? doc.exempt.codes : []
+  const exempt = new Set(exemptSrc.map(norm))
+
+  const mvByTheme = Object.create(null)
+  const holdersByTheme = Object.create(null)
+  for (const name of Object.keys(themes)) { mvByTheme[name] = 0; holdersByTheme[name] = [] }
+
+  let marketValue = 0
+  const unclassified = []
+  for (const p of list) {
+    if (!p || typeof p !== 'object') continue
+    const code = norm(p.code)
+    const mv = mvOf(p)
+    if (mv === null) { if (code) unclassified.push(code); continue }
+    marketValue += mv
+    if (exempt.has(code)) continue
+    const names = codeToThemes[code]
+    if (!names || !names.length) { unclassified.push(code); continue }
+    for (const n of names) { mvByTheme[n] += mv; holdersByTheme[n].push(code) }
+  }
+  if (total === null) total = marketValue > 0 ? marketValue : null
+
+  const rows = Object.keys(themes).map((name) => {
+    const mv = Math.round(mvByTheme[name] * 100) / 100
+    const weight = (total && total > 0) ? Math.round((mv / total) * 10000) / 100 : null
+    const over = (weight === null) ? null : Math.round((weight - themePct) * 100) / 100
+    let level = 'ok'
+    if (weight === null) level = 'unknown'
+    else if (weight > themePct) level = 'bad'
+    else if (weight > themePct * 0.9) level = 'warn'
+    return { name, mv, weight_pct: weight, cap_pct: themePct, over_pct: over, level, codes: holdersByTheme[name].slice() }
+  }).sort((a, b) => b.mv - a.mv)
+
+  // code → 所属主题名（含**未持有**的成员）：门禁要能判断「这只空仓股属于哪个已满主题」，
+  // 只靠持仓反推是不够的——那会把所有新建仓机会都放过。
+  const members = {}
+  for (const k of Object.keys(codeToThemes)) members[k] = codeToThemes[k].slice()
+
+  return {
+    checked: Object.keys(themes).length > 0,
+    cap_pct: themePct,
+    total_asset: total,
+    market_value: Math.round(marketValue * 100) / 100,
+    themes: rows,
+    members,
+    over: rows.filter((r) => r.level === 'bad').map((r) => r.name),
+    unclassified: Array.from(new Set(unclassified)),
+  }
+}
+
+// 主题集中度 → 注入各角色的 Markdown 行（纯函数，便于单测断言真实注入文本）。
+// themesFile 只用于报错时告诉人「该补哪个文件」，不参与计算。
+// 主题表缺失/为空时必须显式写「未校验」——宁可报脏也不能假装查过。
+function renderThemeExposure(themesDoc, positions, totalAsset, themesFile) {
+  const where = themesFile || '.dsh-invest/store/themes.json'
+  if (!themesDoc || typeof themesDoc !== 'object') {
+    return ['【主题集中度】主题表缺失（' + where + '），本次未校验——不要假定集中度合规']
+  }
+  const r = computeThemeExposure(positions, themesDoc, totalAsset)
+  if (!r.checked) return ['【主题集中度】主题表为空（' + where + '），本次未校验']
+  const out = []
+  out.push('【主题集中度（上限 ' + r.cap_pct + '%，泛电子=PCB/半导体/被动元件/军工电子 合并口径）】')
+  out.push('| 主题 | 市值 | 权重 | 上限 | 状态 |')
+  out.push('|---|---|---|---|---|')
+  for (const t of r.themes) {
+    if (!t.codes.length) continue
+    const st = t.level === 'bad' ? '⚠ 超 ' + Math.abs(t.over_pct) + 'pp'
+      : (t.level === 'warn' ? '接近上限' : (t.level === 'unknown' ? '未知' : 'ok'))
+    out.push('| ' + t.name + ' | ' + Math.round(t.mv) + ' | ' + (t.weight_pct === null ? '-' : t.weight_pct + '%')
+      + ' | ' + r.cap_pct + '% | ' + st + ' |')
+  }
+  if (r.unclassified.length) {
+    out.push('| 未分类 | - | - | ' + r.cap_pct + '% | ⚠ 待补 themes.json：' + r.unclassified.join(' / ') + ' |')
+  }
+  if (r.over.length) {
+    out.push('⚠ ' + r.over.join('、') + ' 已超 ' + r.cap_pct + '% 主题上限：**新建仓前须先减该主题或改选非该主题标的，该主题标的不得加仓**。')
+  }
+  if (r.unclassified.length) {
+    out.push('⚠ ' + r.unclassified.length + ' 只标的未纳入主题表，集中度可能被低估，判仓位前先补 themes.json。')
+  }
+  return out
+}
+
+// 选股环节的主题预算前置约束（纯函数，便于单测）：海选前就告诉模型「哪些主题已满」，
+// 避免选出一堆注定买不了的标的，再把集中度推到更高。
+function renderThemeBudget(themesDoc, positions, totalAsset, themesFile) {
+  const where = themesFile || '.dsh-invest/store/themes.json'
+  const base = '【主题预算硬约束（先看这条再选股）】同一个主题的候选标的在名单里最多 2 只，且必须按主题分组标注；'
+    + '已触及主题上限的板块，其标的只能作为「替换标的」出现（同时给出卖出同主题哪一只），不得作为新增仓位推荐。'
+  if (!themesDoc || typeof themesDoc !== 'object') {
+    return base + '\n（主题表缺失，' + where + ' 不存在，本次无法给出各主题当前权重——按 40% 上限自行保守判断，并在报告里注明「主题权重未校验」。）'
+  }
+  const exp = computeThemeExposure(positions, themesDoc, totalAsset)
+  if (!exp.checked) {
+    return base + '\n（主题表为空，本次无法给出各主题当前权重——按 40% 上限保守判断，并在报告里注明「主题权重未校验」。）'
+  }
+  const rows = exp.themes.filter((t) => t.codes.length)
+  const hot = rows.filter((t) => t.level === 'bad' || t.level === 'warn')
+  const out = [base]
+  out.push('当前主题占用（上限 ' + exp.cap_pct + '%）：' + rows.map((t) => t.name + ' ' + t.weight_pct + '%').join(' / '))
+  if (hot.length) {
+    out.push('⚠ 已超限：' + exp.over.join('、') + '——这些主题的标的**不得作为新建仓推荐**，只能进「替换建议（先减同主题的哪一只）」，或直接排除。')
+  } else {
+    out.push('当前没有主题超限；但名单若集中同一主题 3 只以上，等于变相加仓，同样违反纪律。')
+  }
+  if (exp.unclassified.length) {
+    out.push('⚠ 账本有 ' + exp.unclassified.length + ' 只标的未归入主题表：' + exp.unclassified.join(' / ') + '，实际集中度可能更高。')
+  }
+  return out.join('\n')
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, cmpVersion, computeThemeExposure, renderThemeExposure, renderThemeBudget }

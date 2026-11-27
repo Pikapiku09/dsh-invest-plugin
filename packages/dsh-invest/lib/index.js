@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, z2, localYmd, cmpVersion as cmpVersionPure } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, z2, localYmd, cmpVersion as cmpVersionPure, computeThemeExposure, renderThemeExposure, renderThemeBudget } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
 import { buildCuratePrompt, sanitizeCurated, validateCurated, rawTimelineMarkdown } from "./stock-curator.js"
@@ -332,6 +332,21 @@ function apply(ctx, config) {
   // 「悟道」条目库：交易心得 / 复盘沉淀，跑流水线时按角色注入（写前留一份 .bak 供手救）
   const DAO_FILE = BASE_DIR + "/.dsh-invest/store/dao.json"
   const DAO_BAK_FILE = BASE_DIR + "/.dsh-invest/store/dao.bak.json"
+  // 主题分类表：把「板块集中度 40%」从提示词自觉变成可计算的门禁依据（一票可属多主题）
+  const THEMES_FILE = BASE_DIR + "/.dsh-invest/store/themes.json"
+
+  // 主题分类表（.dsh-invest/store/themes.json）：读取失败返回 null，由调用方显式报「未校验」
+  const readThemesDoc = async () => {
+    const fs = hostService(ctx, "fs")
+    if (fs === undefined) return null
+    try {
+      const d = JSON.parse(await fs.readText(await fs.resolve(THEMES_FILE)))
+      return (d && typeof d === "object") ? d : null
+    } catch (e) { return null }
+  }
+  // 主题集中度 → Markdown 段（实现在 pure.js 的 renderThemeExposure，便于单测断言真实注入文本）
+  const formatThemeExposure = (doc, positions, totalAsset) => renderThemeExposure(doc, positions, totalAsset, THEMES_FILE)
+
 
   // 读取账本 → 紧凑 Markdown 摘要（不存在/损坏时返回空串，绝不阻断流水线）
   const readHoldingsBlock = async () => {
@@ -366,6 +381,8 @@ function apply(ctx, config) {
             + " | " + f(p.status) + "/" + f(p.stop) + " | " + String(p.note || "").replace(/\n/g, " ").slice(0, 60) + " |")
         }
       }
+      // 主题集中度：放在「账本使用规则」之前，让所有角色先看到集中度事实，再读使用规则
+      out.push(...formatThemeExposure(await readThemesDoc(), list, acc.total_asset))
       out.push("【账本使用规则】① 本账本只记录用户与 AI 确认过的实盘/纸面持仓，**不含 LihuQuantify 模拟盘（短线池）数据**，严禁把量化系统的模拟盘数字混进来；② 凡涉及个股/组合/加减仓/复盘，先按上表核对：是否已持有、成本与浮盈亏、止损位、仓位占比（数量×现价÷总资产）；③ 结论必须区分「已持有（加仓/减仓/持有）」与「新建仓」，账本外的标的按空仓处理；④ 用户在对话中口述持仓变动时，必须用 pwsh 执行 python \"" + BASE_DIR + "/scripts/holdings.py\" add/update 落账；⑤ 账本与用户口述冲突时以用户为准并明确提示差异，严禁编造账本外的持仓数字。")
       return out.join("\n")
     } catch (e) { return "" }
@@ -388,6 +405,14 @@ function apply(ctx, config) {
     return "【选股硬约束：只找新标的】以下代码是账户**当前持仓**，严禁出现在候选名单中——本环节只负责挖掘新建仓机会；已持有标的的加仓/减仓/持有判断请走「组合体检」或「个股体检」。\n"
       + "当前持仓：" + list + "。\n"
       + "若某只已持有标的确实质地极佳，最多在报告末尾用「【已持有·不入选】代码 名称 一句话理由」单独列出（供参考），**不得**计入候选池、评分与买入计划。"
+  }
+  // 选股环节的主题预算前置约束：海选前就告诉模型「哪些主题已满」，避免选出注定买不了的标的
+  const themeBudgetLine = async () => {
+    const doc = await readThemesDoc()
+    const ledger = await readHoldingsDoc()
+    const acc = (ledger && ledger.account) || {}
+    const list = Array.isArray(ledger && ledger.positions) ? ledger.positions : []
+    return renderThemeBudget(doc, list, acc.total_asset, THEMES_FILE)
   }
 
   // P3：读取结构化结论事件日志（invest_run 每次运行追加）
@@ -3920,6 +3945,24 @@ function apply(ctx, config) {
       if (sh === null || sh <= 0) continue
       heldMap.set(code, p)
     }
+    // H5 主题集中度：把「泛电子已占 48%」从口头纪律变成门禁（themes.json 缺失时降级为告警，绝不假装查过）
+    const themeDoc = await readThemesDoc()
+    const themeExp = themeDoc
+      ? computeThemeExposure(Array.isArray(ledger && ledger.positions) ? ledger.positions : [], themeDoc, totalAsset)
+      : null
+    const themeOfCode = new Map()
+    if (themeExp && themeExp.checked) {
+      // 用 members（含未持有成员）反查：否则「空仓但属于已满主题」的标的会被全部放过
+      const themeRows = new Map()
+      for (const t of themeExp.themes) themeRows.set(t.name, t)
+      for (const code of Object.keys(themeExp.members || {})) {
+        const rowsHit = (themeExp.members[code] || []).map((n) => themeRows.get(n)).filter(Boolean)
+        if (rowsHit.length) themeOfCode.set(code, rowsHit)
+      }
+    }
+    const themeWarning = (!themeDoc || !themeExp || !themeExp.checked)
+      ? "主题表缺失或为空（" + THEMES_FILE + "），本次未校验主题集中度——不要假定组合集中度合规"
+      : ""
     const concl = await liveLatestConclusions(codes)
     const stocks = []
     for (const s of (pack.stocks || [])) {
@@ -4035,6 +4078,15 @@ function apply(ctx, config) {
       if (p.invalidate_if) {
         gates.push({ code: s.code, name: s.name, rule: "H2", level: "info", text: "失效条件（需人工核对是否已触发）：" + p.invalidate_if })
       }
+      for (const t of (themeOfCode.get(String(s.code || "").toUpperCase()) || [])) {
+        if (t.level !== "bad") continue
+        gates.push({
+          code: s.code, name: s.name, rule: "H5", level: p.held ? "warn" : "bad",
+          text: p.held
+            ? "所属主题「" + t.name + "」已占 " + liveFmt(t.weight_pct, 1) + "%（上限 " + t.cap_pct + "%），该主题标的不得加仓"
+            : "所属主题「" + t.name + "」已占 " + liveFmt(t.weight_pct, 1) + "%，超 " + t.cap_pct + "% 上限；新建仓会进一步集中，先减该主题或改选非该主题标的",
+        })
+      }
       if (p.stop_conflict) {
         gates.push({ code: s.code, name: s.name, rule: "STOP", level: "warn", text: "止损口径冲突：" + p.stop_conflict_note })
       }
@@ -4049,11 +4101,20 @@ function apply(ctx, config) {
       stocks,
       verdict: {
         dims, score, tied, gates,
+        theme: themeExp && themeExp.checked
+          ? {
+            cap_pct: themeExp.cap_pct,
+            over: themeExp.over,
+            warning: themeWarning,
+            rows: themeExp.themes.filter((t) => t.codes.length)
+              .map((t) => ({ name: t.name, weight_pct: t.weight_pct, level: t.level, codes: t.codes })),
+          }
+          : { cap_pct: 40, over: [], warning: themeWarning, rows: [] },
         summary_hint: (tied ? "六维打平（" : "维度胜场：") + dimSummary + (tied ? "）" : "") +
           (leader && !tied ? "，" + leader.name + " 领先" : "") +
           (gates.filter((g) => g.level !== "info").length ? "；" + gates.filter((g) => g.level !== "info").length + " 条硬约束需先处理" : ""),
       },
-      warnings: pack.warnings || [],
+      warnings: (pack.warnings || []).concat(themeWarning ? [themeWarning] : []),
     }
   }
   const appendCompareLog = async (rec) => {
@@ -4104,8 +4165,16 @@ function apply(ctx, config) {
     let answerError = null
     if (!(body && body.withAnswer === false)) {
       const lines = []
+      const themeInfo = (facts && facts.verdict && facts.verdict.theme) || { cap_pct: 40, rows: [], over: [], warning: "" }
       lines.push("你是 A 股同口径对比助手。只依据下方【同口径事实】作答：禁止新增、换算、推测任何未给出的数字；缺失一律写「—（待核实）」。")
-      lines.push("硬性纪律（用户的）：① 单票权重上限 " + COMPARE_WEIGHT_CAP + "%；② 赔率=(目标−现价)/(现价−生效止损)，< " + COMPARE_MIN_ODDS + ":1 不建仓；③ 失效条件只有用户能最终认定，你只能引用原文提示。")
+      lines.push("硬性纪律（用户的）：① 单票权重上限 " + COMPARE_WEIGHT_CAP + "%；② 赔率=(目标−现价)/(现价−生效止损)，< " + COMPARE_MIN_ODDS + ":1 不建仓；③ 失效条件只有用户能最终认定，你只能引用原文提示；④ 主题集中度上限 " + themeInfo.cap_pct + "%（泛电子=PCB/半导体/被动元件/军工电子合并计算），已超限的主题只能减不能加。")
+      if (themeInfo.rows && themeInfo.rows.length) {
+        lines.push("【主题占用（上限 " + themeInfo.cap_pct + "%）】" + themeInfo.rows
+          .map((r) => r.name + " " + r.weight_pct + "%" + (r.level === "bad" ? "⚠超限" : (r.level === "warn" ? "接近上限" : "")))
+          .join(" / ")) 
+      } else if (themeInfo.warning) {
+        lines.push("【主题占用】" + themeInfo.warning)
+      }
       lines.push("输出五段，总长 ≤600 字，不要复述整张表：")
       lines.push("① 结论卡：一句话（选谁／都不选／先解决持仓超限），点明触发几条硬约束。")
       lines.push("② 维度解读：价格位置、趋势动量、资金、估值、质量、计划与赔率，各一句并带数字。")
@@ -6275,6 +6344,7 @@ function apply(ctx, config) {
       // 选股环节：把持仓表换成「硬排除清单」，避免海选把已持有标的当新机会重复分析；
       // 深度/总判断/波段仍注入完整账本（需要成本、仓位、止损来做仓位与加减仓判断）。
       const screeningExclusion = heldExclusionLine(await readHeldPositions())
+      const themeBudget = await themeBudgetLine()
       const historyBlock = await readHistoryBlock(question, context, mode)
       // 「悟道」预计算：读一次条目库，按本次角色各挑一份（置顶优先、字数封顶）；
       // 空库时块为空串，下面按需注入，不影响任何既有运行。
@@ -6292,6 +6362,7 @@ function apply(ctx, config) {
         if (daoBlocks[s.code]) parts.push(daoBlocks[s.code])
         if (s.code === "选股" && screeningExclusion) parts.push(screeningExclusion)
         else if (holdingsBlock) parts.push(holdingsBlock)
+        if (s.code === "选股" && themeBudget) parts.push(themeBudget)
         if (historyBlock) parts.push(historyBlock)
         if (allCharts.size) {
           parts.push("【上游图表（同类图表直接引用其完整绝对路径，严禁重复生成同类图）】" + Array.from(allCharts).join(" , "))
