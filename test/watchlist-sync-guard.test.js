@@ -163,3 +163,33 @@ test('持有期结论的买区写进加仓区间，顺序异常只拒写并留�
   assert.equal(ignored.length, 1, '应留一条加仓区审计：' + JSON.stringify(it.position.sync_ignored))
   assert.match(String(ignored[0].reason), /上沿/)
 })
+test('结论的技术依据随止盈止损写入，缺依据则清空不残留旧依据', async () => {
+  fs.writeFileSync(watchlistPath, JSON.stringify({
+    version: 1, updated_at: new Date().toISOString(),
+    items: [{
+      code: '601088.SH', name: '中国神华', state: '持有',
+      watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: '', thesis: '', stance: '持有', target: 45, stop: 36, created_at: null, last_conclusion_ts: null },
+      position: { cost: 38.5, shares: 800, stop: 36, target: 45, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+      monitor: { current_price: 41, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+    }],
+  }, null, 2), 'utf8')
+  try { fs.rmSync(conclusionsPath, { force: true }) } catch { /* ignore */ }
+
+  // 结论带技术依据：价位与依据一起落库（界面拿它证明价位不是拍出来的）
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"601088.SH","stance":"持有","target":46.2,"stop":37.8,"target_basis":"前高 46.10 + 周线平台顶 46.30","stop_basis":"MA20 37.60 下方 0.5%","thesis":"依据随价位落库","invalidate_if":"无"}')
+  await run({ mode: '个股', question: '中国神华价位与依据', roles: ['深度'] })
+  let it = findItem('601088.SH')
+  assert.equal(it.position.target, 46.2)
+  assert.equal(it.position.target_basis, '前高 46.10 + 周线平台顶 46.30')
+  assert.equal(it.position.stop_basis, 'MA20 37.60 下方 0.5%')
+
+  // 下一轮只给价位不给依据：价位更新，止盈依据必须清空（旧依据描述的是旧价位）
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"601088.SH","stance":"持有","target":47.5,"thesis":"上调目标","invalidate_if":"无"}')
+  await run({ mode: '个股', question: '中国神华目标上调', roles: ['深度'] })
+  it = findItem('601088.SH')
+  assert.equal(it.position.target, 47.5)
+  assert.equal(it.position.target_basis, null, '未给依据不得沿用旧依据')
+  assert.equal(it.position.stop_basis, 'MA20 37.60 下方 0.5%', '本轮没碰止损，止损依据保持')
+})

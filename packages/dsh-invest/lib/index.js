@@ -741,7 +741,7 @@ function apply(ctx, config) {
   const emptyWatch = (code, name) => ({
     code, name: name || code, state: "观察",
     watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: "", thesis: "", stance: "观察", target: null, stop: null, created_at: null, last_conclusion_ts: null },
-    position: { cost: null, shares: null, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null, target_qty: null, stop_qty: null, target_2: null, target_2_qty: null, target_3: null, target_3_qty: null },
+    position: { cost: null, shares: null, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null, target_qty: null, stop_qty: null, target_2: null, target_2_qty: null, target_3: null, target_3_qty: null, target_basis: null, stop_basis: null },
     monitor: { current_price: null, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: "", last_signal_at: null },
   })
   // 结论流水不带 name，观察档案建档时 name 会退化成代码；读写时统一用 names.json 补全
@@ -942,6 +942,9 @@ function apply(ctx, config) {
               continue
             }
             pos[field] = b[field]
+            // 技术依据跟着价位一起换：结论没给依据就清空，免得旧依据描述的是旧价位
+            const basis = b[field + "_basis"]
+            pos[field + "_basis"] = (typeof basis === "string" && basis.trim()) ? basis.trim().slice(0, 120) : null
             changed = true
           }
         }

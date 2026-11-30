@@ -998,6 +998,8 @@ export interface WatchPosition {
   /** 第 2/3 档止盈（价位 + 该档股数）：留空股数＝这一档不排；第 1 档即 target（2026-11-30 补） */
   target_2?: number | null; target_2_qty?: number | null;
   target_3?: number | null; target_3_qty?: number | null;
+  /** 止盈/止损的技术依据（随结论同步；缺失＝模型没给，界面标「待补」而非显示旧依据）(2026-11-30 补) */
+  target_basis?: string | null; stop_basis?: string | null;
   add_low: number | null; add_high: number | null; trim_line: number | null; trailing_stop: number | null;
   sync_ignored?: WatchPositionSyncIgnored[];
 }

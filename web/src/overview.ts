@@ -56,7 +56,10 @@ function watchDistCell(it: WatchlistItem, mode: WatchDistMode): string {
   if (d === null) return '<span class="muted">—</span>';
   // 观察：现价已低于/触及买区下沿（d<=0）值得关注；持有：剩余空间 <=3% 值得关注
   const near = it.state === '观察' ? d <= 0 : d <= 3;
-  return '<span class="watch-dist ' + (near ? 'watch-dist-near' : '') + '">' + escapeHtml(pctText(d)) + '</span>';
+  // 持有期 d<=0 = 现价已越过止盈/止损（触发），比「接近」更该跳出来
+  const hit = it.state === '持有' && d <= 0;
+  const title = hit ? ' title="现价已' + (mode === 'target' ? '达到止盈目标' : '跌破止损价') + '"' : '';
+  return '<span class="watch-dist ' + (near ? 'watch-dist-near' : '') + (hit ? ' watch-dist-hit' : '') + '"' + title + '>' + escapeHtml(pctText(d)) + (hit ? ' 已触发' : '') + '</span>';
 }
 
 const SIGNAL_LABEL: Record<string, string> = { buy: '买入', invalidate: '观察失效', stop: '止损', target: '止盈', add: '加仓', trim: '减仓' };

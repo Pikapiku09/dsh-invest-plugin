@@ -87,6 +87,20 @@ export function positionTargetSane(it: WatchlistItem): boolean {
   return true;
 }
 
+/**
+ * 现价是否已触达止盈/止损（2026-11-30）：与 watchDistance 同源判定，
+ * 免得「距离列已经翻负、提醒却还没响」。止盈仍受 positionTargetSane 约束——
+ * 价位倒挂时不许喊止盈，只能先修数据。
+ */
+export function levelHit(it: WatchlistItem): { target: boolean; stop: boolean } {
+  const price = positive(it.monitor?.current_price);
+  if (price === null || it.state !== '持有') return { target: false, stop: false };
+  const pos = it.position || {};
+  const target = positionTargetSane(it) ? positive(pos.target) : null;
+  const stop = positive(pos.stop);
+  return { target: target !== null && price >= target, stop: stop !== null && price <= stop };
+}
+
 /** 分批止盈的一档：价、该档股数、卖出金额、相对成本盈亏 */
 export interface TargetTier {
   tier: 1 | 2 | 3;

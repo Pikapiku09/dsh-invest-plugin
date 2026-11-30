@@ -67,6 +67,16 @@
 .watch-fact { display: flex; flex-direction: column; gap: 4px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); min-width: 0; }
 .watch-fact small { color: var(--muted); font-size: 11px; }
 .watch-fact strong { font-size: 13px; font-weight: 600; line-height: 1.45; word-break: break-word; }
+/* 现价触达止盈/止损：整格描边上色，扫一眼就知道该动手（v0.85.0） */
+.watch-fact.watch-hit-target { border-color: rgba(47,191,113,.55); background: rgba(47,191,113,.10); }
+.watch-fact.watch-hit-target strong { color: #2fbf71; }
+.watch-fact.watch-hit-stop { border-color: rgba(229,100,94,.55); background: rgba(229,100,94,.10); }
+.watch-fact.watch-hit-stop strong { color: #e5645e; }
+/* 依据缺失：不拦结论，但让它显眼——没技术依据的价位不该和均线推导的一样可信 */
+.watch-fact.watch-fact-warn strong { color: #e0876a; }
+.watch-hit-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; padding: 9px 12px; border: 1px solid var(--accent); border-radius: 9px; background: var(--accent-soft); color: var(--accent); font-size: 12px; line-height: 1.5; font-weight: 600; }
+.watch-alert.watch-alert-hit { box-shadow: inset 3px 0 0 currentColor; }
+.watch-dist-hit { color: #e5645e; }
 .watch-plan { margin-bottom: 14px; }
 .watch-plan-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 7px; }
 .watch-plan-head span { font-size: 12px; font-weight: 600; }
