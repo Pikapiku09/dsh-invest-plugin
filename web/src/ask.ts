@@ -250,7 +250,7 @@ const DIM_UNIT: Record<string, string> = {
 };
 
 const GATE_LABEL: Record<string, string> = {
-  H1: '权重上限', H2: '失效条件', H3: '赔率/止损', H4: '目标价', STOP: '口径冲突',
+  H1: '权重上限', H2: '失效条件', H3: '赔率/止损', H4: '目标价', STOP: '止损偏离',
 };
 
 /** 胜者代码 → 名称；查不到就退回代码，避免出现 "undefined 领先" */

@@ -200,6 +200,14 @@ function liveWatchRow(w: LiveWatchRow): string {
 
 const LIVE_LOG_TAG: Record<string, string> = { broadcast: '播报', event: '事件', 'tick-error': '异常', ask: '快问', explain: '解释' };
 
+/** 本地日 YYYYMMDD：与后端 live-log 的 ymd 同源（后端缺失时用 ts 兜底） */
+const localYmd = (d: Date): string => '' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+const logYmd = (e: LiveLogEntry): string => {
+  if (e.ymd) return String(e.ymd);
+  const d = new Date(String(e.ts || ''));
+  return Number.isNaN(d.getTime()) ? '' : localYmd(d);
+};
+
 function liveLogItem(e: LiveLogEntry): string {
   const tone = e.level === 'bad' ? 'live-bad' : e.level === 'warn' ? 'live-warn' : e.level === 'good' ? 'live-good' : 'live-flat';
   const body = e.kind === 'broadcast' ? (e.text || '')
@@ -246,8 +254,8 @@ function livePanel(state: AppState): string {
     + (s.lastError ? ' · <span class="live-bad">上次失败：' + escapeHtml(truncate(s.lastError, 80)) + '</span>' : '')
     + '</p>';
   const conflictBar = snap.conflicts.length
-    ? '<div class="inline-warning">' + icon('alert', 15) + '<span><b>' + snap.conflicts.length + ' 项止损口径冲突</b>（档案执行口径 vs 最新结论，未自动合并）：'
-      + snap.conflicts.slice(0, 3).map((c) => escapeHtml(c)).join('；') + '。点标的进档案决定以哪个为准。</span></div>'
+    ? '<div class="inline-note">' + icon('alert', 15) + '<span><b>' + snap.conflicts.length + ' 项止损建议偏离执行口径</b>（超过 5% 才提示）：'
+      + snap.conflicts.slice(0, 3).map((c) => escapeHtml(c)).join('；') + '。执行止损以档案为准，要不要上移由你决定。</span></div>'
     : '';
   const holdingsTable = snap.holdings.length
     ? '<div class="table-scroll"><table class="data-table live-table"><thead><tr><th>标的</th><th>现价 / 今日</th><th>成本 / 股数</th>'
@@ -259,10 +267,21 @@ function livePanel(state: AppState): string {
       + '<div class="table-scroll"><table class="data-table live-table"><thead><tr><th>标的</th><th>现价 / 今日</th><th>买入区</th><th>距买区</th><th>今日信号</th></tr></thead><tbody>'
       + snap.watch.map(liveWatchRow).join('') + '</tbody></table></div></details>'
     : '';
-  const log = (doc.log || []).slice(0, 12);
-  const timeline = log.length
-    ? '<ul class="live-log">' + log.map(liveLogItem).join('') + '</ul>'
-    : '<p class="muted compact">还没有播报记录。开启盯盘后，每 ' + s.broadcastEveryMin + ' 分钟会在这里留一条事实对照，触发规则时立即记一条事件。</p>';
+  // 时间线只留当天提醒：跨天记录收进折叠块，旧播报不再把今天的事顶下去
+  const log = doc.log || [];
+  const todayYmd = localYmd(new Date());
+  const todayLog = log.filter((e) => logYmd(e) === todayYmd);
+  const olderLog = log.filter((e) => logYmd(e) !== todayYmd);
+  const logList = (items: LiveLogEntry[]): string => '<ul class="live-log">' + items.map(liveLogItem).join('') + '</ul>';
+  // data-field 让 render() 记住展开状态，60 秒轮询重绘时不会被自动收起
+  const olderBlock = olderLog.length
+    ? '<details class="live-watch-details" data-field="live-log-older"><summary>更早的记录 ' + olderLog.length + ' 条</summary>' + logList(olderLog) + '</details>'
+    : '';
+  const timeline = (todayLog.length
+    ? logList(todayLog)
+    : '<p class="muted compact">' + (olderLog.length
+      ? '今天还没有盘中记录，更早的 ' + olderLog.length + ' 条已折叠。'
+      : '还没有播报记录。开启盯盘后，每 ' + s.broadcastEveryMin + ' 分钟会在这里留一条事实对照，触发规则时立即记一条事件。') + '</p>') + olderBlock;
   const answer = state.liveAnswer
     ? '<div class="live-answer"><div class="live-answer-head">' + icon('chat', 14) + '<b>' + escapeHtml(state.liveAnswer.code) + '</b><span>盘中快问</span></div>'
       + '<p>' + escapeHtml(state.liveAnswer.text || state.liveAnswer.error || '') + '</p></div>'

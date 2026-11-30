@@ -74,7 +74,7 @@ test('悟道背景路由：返回 webp 原始字节 + 正确 content-type', asyn
 })
 
 test('悟道背景路由：非 loopback / 非 GET 一律拒绝', async () => {
-  assert.equal((await call('GET', '/dsh-invest/dao-space.webp', '10.1.2.3')).status, 403)
+  assert.equal((await call('GET', '/dsh-invest/dao-space.webp', '203.0.113.3')).status, 403)
   assert.equal((await call('POST', '/dsh-invest/dao-space.webp')).status, 405)
 })
 

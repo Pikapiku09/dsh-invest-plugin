@@ -174,7 +174,7 @@ test('路径三级回退：settings.json 里的 strategyHealth.path 生效', asy
 
 test('非 loopback 403；方法不对 405', async () => {
   const p = writeSnapshot('perm.json', GOOD)
-  const forbidden = await call(`${ROUTE}?path=${encodeURIComponent(p)}`, { remote: '10.0.0.8' })
+  const forbidden = await call(`${ROUTE}?path=${encodeURIComponent(p)}`, { remote: '203.0.113.8' })
   assert.equal(forbidden.status, 403)
   const wrongHost = await call(`${ROUTE}?path=${encodeURIComponent(p)}`, { host: 'evil.example.com' })
   assert.equal(wrongHost.status, 403)

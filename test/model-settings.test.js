@@ -170,3 +170,28 @@ test('回归：角色路由与模板预设保存仍然可用', async (t) => {
   const unknownScope = await h.call('POST', '/dsh-invest/api/model-settings', { scope: 'nope' })
   assert.equal(unknownScope.status, 400)
 })
+
+test('推荐：model-settings 首次返回 missing，生成后按清单指纹缓存', async (t) => {
+  const h = makeHarness()
+  t.after(h.cleanup)
+
+  const first = await h.call('GET', '/dsh-invest/api/model-settings')
+  assert.equal(first.json.recommendations.status, 'missing', '首次读取应告知前端「还没生成」')
+  assert.equal(first.json.recommendations.data, null)
+
+  // 本测试的假 ctx 没有可用的 subagent，生成会失败并自动退回规则推断
+  const generated = await h.call('POST', '/dsh-invest/api/model-settings', { scope: 'recommendations' })
+  assert.equal(generated.status, 200)
+  const rec = generated.json.settings.recommendations
+  assert.equal(rec.status, 'ok')
+  assert.equal(rec.source, 'fallback', '没有可用 subagent 时应标记为规则推断而不是假装模型生成成功')
+  assert.match(rec.data.roles['深度'].route, /deepseek-v4-pro/)
+  assert.equal(rec.data.roles['深度'].effort, 'high')
+  assert.match(rec.data.roles['总判断'].route, /^zai-coding-cn\//, '总判断应尽量与深度异构')
+  assert.ok(rec.data.templates['stock-quick'].preset, '模板推荐也要有结论')
+  assert.ok(rec.sourceHash, '应带清单指纹供前端判断是否过期')
+
+  const again = await h.call('GET', '/dsh-invest/api/model-settings')
+  assert.equal(again.json.recommendations.status, 'ok', '清单没变时应直接命中缓存')
+  assert.equal(again.json.recommendations.sourceHash, rec.sourceHash)
+})

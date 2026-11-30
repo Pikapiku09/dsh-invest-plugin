@@ -12,7 +12,9 @@ export function formatNumber(value: unknown): string {
 export function formatDateTime(value: unknown, short = false): string {
   if (value === null || value === undefined || value === '') return '—';
   const raw = String(value);
-  const date = typeof value === 'number' || /^\d{4}-\d{2}-\d{2}[T\s]/.test(raw) ? new Date(raw) : null;
+  const date = typeof value === 'number' || /^\d{13}$/.test(raw)
+    ? new Date(Number(value))
+    : /^\d{4}-\d{2}-\d{2}[T\s]/.test(raw) ? new Date(raw) : null;
   if (date && !Number.isNaN(date.getTime())) {
     return new Intl.DateTimeFormat('zh-CN', short
       ? { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }

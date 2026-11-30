@@ -6,6 +6,7 @@ import type {
   StockNotesResponse, StockNoteDetail, StockAskResponse, StockChartsResponse, FundamentalsResponse, BacktestResponse, ConclusionAuditResponse, BackfillResponse, ImportResponse, UpdateCheckResponse, WhatsNewResponse, StrategyHealthResponse, SectorHeatmapResponse, TrialsResponse, RealPerformanceResponse,
   LiveWatchResponse, LiveTickResponse, CompareResponse, CompareLogItem,
   DaoPayload, DaoEntry, DaoChatResponse, DaoDistillResponse, DaoKind, DaoRole,
+  WechatDailyResponse, WechatIndexResponse, WechatCollectResponse, WechatSummaryResponse, WechatConfigResponse,
 } from './types';
 
 const BASE = '/dsh-invest/api';
@@ -72,6 +73,12 @@ export const api = {
   /** 策略健康：只读 LihuQuantify 导出的模拟盘契约（v0.59.0）。
    *  失败时服务端返 200 + ok:false + reason，这里不做异常处理，交给视图渲染失败态。 */
   strategyHealth: () => request<StrategyHealthResponse>(`${BASE}/strategy-health`),
+  /** 公众号日报：期次正文先返回；模型总结单独异步刷新。 */
+  wechatDaily: (date?: string) => request<WechatDailyResponse>(`${BASE}/wechat/daily${date ? `?date=${encodeURIComponent(date)}` : ''}`),
+  wechatIndex: (days = 5) => request<WechatIndexResponse>(`${BASE}/wechat/index?days=${days}`),
+  wechatCollect: () => postSlow<WechatCollectResponse>(`${BASE}/wechat/collect`, { force: true }, 240_000),
+  wechatSummary: (date: string, force = false) => postSlow<WechatSummaryResponse>(`${BASE}/wechat/summary`, { date, force }, 0),
+  wechatSummaryModel: (summaryModel: string) => post<WechatConfigResponse>(`${BASE}/wechat/config`, { summaryModel }),
   /** 行业热力（概览页持仓暴露用）：轻量路由，不加载 80KB 的量化策略契约。 */
   sectorHeatmap: () => request<SectorHeatmapResponse>(`${BASE}/sector-heatmap`),
   /** 影子交易（判断质量页）：只回真正建仓的几笔 + 汇总 */

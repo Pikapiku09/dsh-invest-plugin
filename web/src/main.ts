@@ -18,6 +18,7 @@ import { NAME_INPUT_TEMPLATES, orderedTemplates, primaryJobReport, renderTasks }
 import { renderRuns } from './runs';
 import { renderBacktest } from './backtest';
 import { renderStrategyHealth } from './strategy-health';
+import { renderWechat } from './wechat';
 import { renderModelSettings, modelRouteFor, modelPresetFor, isValidModelRoute, serverHostValue, modelStockKb, modelStockKbAuto, modelStockKbConcurrency, splitStockKbRoute, modelDaoModel, modelDaoEffort, modelDaoMaxTokens, modelDaoTimeout } from './model-settings';
 import { ensureNotifyPermission, notifyEnabled, notifyPermission, pushAlertsToSystem, setNotifyEnabled } from './notify';
 import type { SystemNotice } from './notify';
@@ -185,13 +186,14 @@ function render(): void {
           : state.view === 'backtest' ? renderBacktest(state)
 : state.view === 'strategy-health' ? renderStrategyHealth(state)
 : state.view === 'dao' ? renderDao(state)
+: state.view === 'wechat' ? renderWechat(state)
 : renderHoldings(state);
   // 追问回答以 Markdown 渲染，若回答里引用了 .svg 图表路径，需要按需加载成 data URL
   if (state.view === 'ask') void hydrateCharts(viewElement);
   const labels: Record<WorkbenchView, string> = {
     overview: '投研概览', archive: '标的档案', runs: '运行记录', tasks: '一键任务',
     ask: '个股知识库', 'model-settings': '模型设置', holdings: '持仓工作区', backtest: '判断质量',
-    'strategy-health': '量化策略（模拟盘）', dao: '悟道',
+    'strategy-health': '量化策略（模拟盘）', dao: '悟道', wechat: '公众号日报',
   };
   document.getElementById('topbarContext')!.textContent = labels[state.view];
   // 左上角品牌区：版本号 + 「检测更新」（v0.51.0）
@@ -551,6 +553,98 @@ async function loadStrategyHealth(force: boolean): Promise<void> {
     render();
   }
 }
+/** 先取五期索引，再取正文；最新期缺总结时单独异步请求，不挡住主图。 */
+async function loadWechat(force: boolean, date?: string, autoSummary = true): Promise<void> {
+  if (state.wechatDailyLoading) return;
+  if (!force && !date && state.wechatDaily) { render(); return; }
+  state.wechatDailyLoading = true;
+  state.wechatDailyError = '';
+  render();
+  let latest = false;
+  try {
+    const index = await api.wechatIndex(5).catch(() => null);
+    if (index) state.wechatIndex = index.issues || [];
+    const target = date || index?.issues?.[0]?.date;
+    const daily = await api.wechatDaily(target);
+    state.wechatDaily = daily;
+    latest = index?.issues?.length ? daily.date === index.issues[0].date : !date;
+  } catch (error) {
+    state.wechatDailyError = errorMessage(error);
+    if (force) state.wechatDaily = null;
+  } finally {
+    state.wechatDailyLoading = false;
+    render();
+  }
+  if (latest && autoSummary) maybeAutoWechatSummary();
+}
+
+function maybeAutoWechatSummary(): void {
+  const daily = state.wechatDaily;
+  const summary = daily?.summary;
+  if (!daily || !summary || state.wechatSummarizing) return;
+  const needsWork = Object.values(summary.boards).some((board) => board.status !== 'ok' && board.status !== 'running');
+  const key = `${daily.date}:${summary.sourceHash}`;
+  if (!needsWork || state.wechatSummaryAutoKey === key) return;
+  state.wechatSummaryAutoKey = key;
+  void generateWechatSummary(false);
+}
+
+async function generateWechatSummary(force: boolean): Promise<void> {
+  const daily = state.wechatDaily;
+  if (!daily || state.wechatSummarizing) return;
+  const date = daily.date;
+  state.wechatSummarizing = true;
+  render();
+  try {
+    const res = await api.wechatSummary(date, force);
+    if (state.wechatDaily?.date === date) state.wechatDaily.summary = res.summary;
+    const failed = Object.values(res.summary.boards).filter((board) => board.status === 'error' || board.status === 'pending');
+    if (failed.length) toast(failed.map((board) => board.error || '等待活跃宿主会话').join('；'), 'info');
+    else toast('双板块总结已更新。', 'success');
+  } catch (error) {
+    toast(`总结生成失败：${errorMessage(error)}`, 'error');
+  } finally {
+    state.wechatSummarizing = false;
+    render();
+  }
+}
+
+async function saveWechatSummaryModel(summaryModel: string): Promise<void> {
+  try {
+    await api.wechatSummaryModel(summaryModel);
+    toast('总结模型已保存；点击「重新生成总结」后生效。', 'success');
+    const date = state.wechatDaily?.date;
+    if (date) {
+      state.wechatDaily = await api.wechatDaily(date);
+      // 切模型只把旧总结标 stale，不因下拉选择自动消耗模型。
+      state.wechatSummaryAutoKey = `${date}:${state.wechatDaily.summary?.sourceHash || ''}`;
+    }
+    render();
+  } catch (error) {
+    toast(`模型保存失败：${errorMessage(error)}`, 'error');
+  }
+}
+
+/** 手动采集：抓回两号最新文章并落盘，完成后重读大屏。 */
+async function collectWechat(): Promise<void> {
+  if (state.wechatCollecting) return;
+  state.wechatCollecting = true;
+  render();
+  try {
+    const res = await api.wechatCollect();
+    if (!res.ok) toast(`采集失败：${res.error || '通道无响应'}`, 'error');
+    else if (res.status?.lastError) toast(`部分账号未抓到：${res.status.lastError}`, 'error');
+    else if (!res.saved.length) toast('采集完成：没有新文章（通道正常）', 'info');
+    else toast(`采集完成：${res.saved.map((x) => x.account).join('、')}，${res.saved.reduce((n, x) => n + x.images, 0)} 张图`, 'success');
+    await loadWechat(true);
+  } catch (error) {
+    toast(`采集失败：${errorMessage(error)}`, 'error');
+  } finally {
+    state.wechatCollecting = false;
+    render();
+  }
+}
+
 async function loadBacktest(force: boolean): Promise<void> {
   if (state.backtestLoading) return;
   if (!force && state.backtest) { render(); return; }
@@ -1131,6 +1225,9 @@ async function loadModelSettings(): Promise<void> {
   } finally {
     state.modelSettingsLoading = false;
     render();
+    // 草稿同步完成后再触发：首次拿到清单且没有推荐时自动生成一次，
+    // 之后按清单指纹复用缓存，不再调用模型
+    if (!state.modelSettingsError) ensureRecommendations();
   }
 }
 
@@ -1211,7 +1308,7 @@ async function saveModelSettings(): Promise<void> {
         if (typeof input.maxTokens === 'number') state.modelDaoMaxTokensDraft = input.maxTokens;
         if (typeof input.timeoutMs === 'number') state.modelDaoTimeoutDraft = input.timeoutMs;
         if (response.settings) state.modelSettings = response.settings;
-      } else {
+      } else if (input.scope === 'template') {
         const template = settings.templates.find((item) => item.id === input.templateId);
         if (template) template.preset = input.preset;
         state.modelTemplatePresets[input.templateId] = input.preset;
@@ -1225,6 +1322,59 @@ async function saveModelSettings(): Promise<void> {
     state.modelSettingsSaving = false;
     render();
   }
+}
+
+/**
+ * 重新生成模型推荐。会真实调用一次宿主模型（十几秒到一分钟），
+ * 后端在调用失败时自动退回本地规则推断，所以这里只需要区分提示语。
+ */
+async function regenerateRecommendations(): Promise<void> {
+  if (state.modelRecommendationsLoading) return;
+  state.modelRecommendationsLoading = true;
+  render();
+  try {
+    const response = await api.saveModelSettings({ scope: 'recommendations' });
+    if (response.settings) state.modelSettings = response.settings;
+    if (state.modelSettings?.recommendations?.source === 'fallback') {
+      toast('模型生成推荐没成功，已改用规则推断（看面板上的说明）。', 'info');
+    } else {
+      toast('模型推荐已更新。', 'success');
+    }
+  } catch (error) {
+    toast(`生成推荐失败：${errorMessage(error)}`, 'error');
+  } finally {
+    state.modelRecommendationsLoading = false;
+    render();
+  }
+}
+
+/** 首次进入设置页且还没生成过推荐时自动生成一次；失败留给用户手动重试 */
+function ensureRecommendations(): void {
+  const payload = state.modelSettings?.recommendations;
+  if (!payload || payload.status !== 'missing' || state.modelRecommendationsLoading) return;
+  void regenerateRecommendations();
+}
+
+/** 把某个角色的推荐填进草稿（不落盘，仍需用户点保存设置） */
+function applyRoleRecommendation(code: string): void {
+  const rec = state.modelSettings?.recommendations?.data?.roles?.[code];
+  if (!rec) { toast('这个角色还没有推荐结果。', 'info'); return; }
+  const effort = rec.effort && rec.effort !== 'default' ? '@' + rec.effort : '';
+  const previous = state.modelRoleRoutes[code] || 'inherit';
+  // 只覆盖主路由，用户手工配的 '|' 备选链保留
+  const fallback = rec.route !== 'inherit' && previous.includes('|') ? previous.slice(previous.indexOf('|')) : '';
+  state.modelRoleRoutes[code] = rec.route === 'inherit' ? 'inherit' : rec.route + effort + fallback;
+  render();
+  toast(`已填入「${code}」的推荐值，确认后点保存设置。`, 'success');
+}
+
+/** 把某个一键任务的推荐预设填进草稿 */
+function applyTemplateRecommendation(id: string): void {
+  const rec = state.modelSettings?.recommendations?.data?.templates?.[id];
+  if (!rec) { toast('这个模板还没有推荐结果。', 'info'); return; }
+  state.modelTemplatePresets[id] = rec.preset;
+  render();
+  toast('已填入模板推荐预设，确认后点保存设置。', 'success');
 }
 
 function mergeJob(incoming: Job): Job {
@@ -1702,6 +1852,8 @@ function navigate(view: WorkbenchView): void {
   if (view === 'ask') void loadAskStocks();
   if (view === 'backtest' && !state.backtest && !state.backtestLoading) void loadBacktest(false);
   if (view === 'strategy-health' && !state.strategyHealth && !state.strategyHealthLoading) void loadStrategyHealth(false);
+  if (view === 'wechat' && !state.wechatDaily && !state.wechatDailyLoading) void loadWechat(false);
+  if (view === 'wechat' && !state.modelSettings && !state.modelSettingsLoading) void loadModelSettings();
   if (view === 'overview' && !state.liveWatch && !state.liveWatchLoading) void loadLiveWatch();
   if (view === 'backtest' && !state.strategyTrials && !state.strategyTrialsLoading) void loadStrategyTrials(false);
   if (view === 'holdings' && !state.realPerformance && !state.realPerformanceLoading) void loadRealPerformance(false);
@@ -1809,6 +1961,7 @@ async function refreshAll(): Promise<void> {
   if (state.view === 'tasks') { jobs.push(loadTemplates(), loadJobs()); }
   if (state.view === 'model-settings') jobs.push(loadModelSettings());
   if (state.view === 'strategy-health') jobs.push(loadStrategyHealth(true));
+  if (state.view === 'wechat') jobs.push(loadWechat(true));
   if (state.view === 'overview') jobs.push(loadLiveWatch());
   if (state.view === 'backtest') jobs.push(loadStrategyTrials(true));
   if (state.view === 'holdings') jobs.push(loadRealPerformance(true));
@@ -2849,6 +3002,9 @@ document.addEventListener('click', (event) => {
   }
   else if (action === 'goto-runs') gotoTaskSection('runs-panel');
   else if (action === 'goto-jobs') gotoTaskSection('jobs-panel');
+  else if (action === 'wechat-collect') void collectWechat();
+  else if (action === 'wechat-day' && target.dataset.date) void loadWechat(true, target.dataset.date);
+  else if (action === 'wechat-summary') void generateWechatSummary(true);
   else if (action === 'refresh') void refreshAll();
   else if (action === 'select-code' && target.dataset.code) void selectCode(target.dataset.code);
   else if (action === 'open-run' && target.dataset.id !== undefined) openRun(target.dataset.id);
@@ -2860,6 +3016,9 @@ document.addEventListener('click', (event) => {
   else if (action === 'cancel-job' && target.dataset.id) void cancelJob(target.dataset.id);
   else if (action === 'clear-run-filters') { state.runQuery = ''; state.runMode = 'all'; state.runStatus = 'all'; state.runHideBackfill = false; render(); }
   else if (action === 'save-model-settings') void saveModelSettings();
+  else if (action === 'regen-recommendations') void regenerateRecommendations();
+  else if (action === 'apply-role-rec' && target.dataset.code) applyRoleRecommendation(target.dataset.code);
+  else if (action === 'apply-template-rec' && target.dataset.template) applyTemplateRecommendation(target.dataset.template);
   else if (action === 'refresh-holdings') void loadHoldings(true);
   else if (action === 'edit-holdings') void editCurrentHoldings(target.dataset.code || '');
   else if (action === 'add-manual-position') void addManualPosition();
@@ -3048,6 +3207,10 @@ document.addEventListener('change', (event) => {
     return;
   }
   // 悟道：人格切换只影响下一轮，历史对话保留
+  if (target instanceof HTMLSelectElement && target.dataset.field === 'wechat-summary-model') {
+    void saveWechatSummaryModel(target.value);
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.dataset.field === 'dao-persona') {
     state.daoPersona = target.value;
     persistDaoThread(state.daoPersona, state.daoThread);

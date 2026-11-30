@@ -135,7 +135,7 @@ test('缺 pct_chg 的行不参与均值，但仍然出现在明细里', async ()
 
 test('权限与方法：非 loopback 403、POST 405', async () => {
   writeSnap(ROWS)
-  assert.equal((await call(ROUTE, { remote: '10.0.0.9' })).status, 403)
+  assert.equal((await call(ROUTE, { remote: '203.0.113.9' })).status, 403)
   assert.equal((await call(ROUTE, { host: 'evil.com' })).status, 403)
   assert.equal((await call(ROUTE, { method: 'POST' })).status, 405)
 })

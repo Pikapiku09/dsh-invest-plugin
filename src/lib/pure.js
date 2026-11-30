@@ -9,6 +9,64 @@ const localYmd = () => {
   return '' + d.getFullYear() + z2(d.getMonth() + 1) + z2(d.getDate())
 }
 
+// 报告头展示用时间：人类可读 + 带周几，例 2026-11-27（周四）20:26:35
+// 注意：归档目录/文件名仍用无歧义的紧凑 stamp（20261127_202635_abcd），不要混用
+const WEEKDAY_CN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+const prettyStamp = (d) => {
+  const t = d instanceof Date ? d : new Date()
+  return '' + t.getFullYear() + '-' + z2(t.getMonth() + 1) + '-' + z2(t.getDate())
+    + '（' + WEEKDAY_CN[t.getDay()] + '）'
+    + z2(t.getHours()) + ':' + z2(t.getMinutes()) + ':' + z2(t.getSeconds())
+}
+
+// 报告头模型行：把「角色=路由」平铺压成一行；全部继承宿主时只留一句
+// entries: [{ code, route }]，route 为 formatRoute 结果（继承时为 'inherit'）
+function summarizeModelLine(entries, hostLabel) {
+  const list = Array.isArray(entries) ? entries : []
+  const custom = list.filter((e) => e && String(e.route == null ? '' : e.route).trim() !== 'inherit')
+  if (!custom.length) return '全部继承宿主' + (hostLabel ? '（' + hostLabel + '）' : '')
+  const tail = custom.length < list.length ? '，其余继承宿主' : ''
+  return custom.map((e) => e.code + '=' + String(e.route).trim()).join(' ｜ ') + tail
+}
+
+// 报告头降级行：路由提示里只保留真正影响结果的降级，其余（预检失败明细、并行调度提示）只进 runs.jsonl
+// 返回 '' 表示无需显示；否则返回形如「2 项：消息、总判断」
+function degradationSummary(notes) {
+  const list = (Array.isArray(notes) ? notes : []).filter((n) => /已降级|已回退继承宿主|已切换备选/.test(String(n)))
+  if (!list.length) return ''
+  const names = []
+  for (const n of list) {
+    const code = String(n).split('：')[0].trim()
+    if (code && names.indexOf(code) < 0) names.push(code)
+  }
+  return names.length + ' 项：' + names.join('、')
+}
+
+// 多头止损位合理性判定。判据不是「高于现价」而是「高于现价且不低于成本」：
+//   · 止损 < 成本且 > 现价 = 价格已经跌破止损，这是正常破位，必须照常提醒；
+//   · 止损 >= 成本且 > 现价 = 数学上不成立，一定是配置错误
+//     （典型来源：把观察期的买入区间下限误写进 position.stop）。
+// 返回 { flag, reason }，flag 取值：
+//   none         未设止损
+//   ok           正常（含「已跌破但低于成本」的正常破位）
+//   above_cost   高于成本但低于现价 —— 移动止损上移，仅提示不阻断
+//   above_price  高于现价且不低于成本 —— 配置错误，不得判定「已跌破」、不得推止损提醒
+function stopLevelFlag(effStop, price, cost) {
+  const stop = Number(effStop)
+  if (!Number.isFinite(stop) || stop <= 0) return { flag: 'none', reason: '未设止损' }
+  const p = Number(price)
+  const c = Number(cost)
+  const hasPrice = Number.isFinite(p) && p > 0
+  const costValid = Number.isFinite(c) && c > 0
+  if (hasPrice && stop > p) {
+    // 高于现价：只有同时不低于成本才是配置错误；否则是价格跌破止损的正常状态
+    if (costValid && stop >= c) return { flag: 'above_price', reason: '止损位高于现价且不低于成本' }
+    return { flag: 'ok', reason: '价格已跌破止损' }
+  }
+  if (costValid && stop >= c) return { flag: 'above_cost', reason: '止损位已上移至成本之上' }
+  return { flag: 'ok', reason: '' }
+}
+
 // 从子代理 result 提取纯文本与推理过程（容错：非 JSON / 解析失败时原样当作 text）
 function extractBoth(raw) {
   let s = raw
@@ -70,9 +128,16 @@ function buildGroups(roleCodes, roleMap, sequence, opts) {
 }
 
 // 仅允许 loopback + 同源浏览器访问（常规插件路由安全围栏）
+//
+// 2026-11-28 起额外放行「同网段私有地址」：手机直连工作台上传持仓截图是用户显式选择的方式，
+// 而网络可达性本身由 webserver 的 host 绑定控制——host 仍是 127.0.0.1 时外部根本连不进来，
+// 只有用户主动改成 0.0.0.0（tools/switch-host.ps1 lan）才会暴露。此时同源校验依旧生效。
+const PRIVATE_IPV4_RE = /^(?:::ffff:)?(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/
 function isLoopbackRequest(request) {
-  const address = request.socket.remoteAddress
-  if (address !== '127.0.0.1' && address !== '::1' && address !== '::ffff:127.0.0.1') return false
+  const address = String(request.socket.remoteAddress || '')
+  const isLoopback = address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
+  // 来源可以是本机，或同网段私有地址（只有 host 绑 0.0.0.0 时才连得进来）；公网来源一律拒绝
+  if (!isLoopback && !PRIVATE_IPV4_RE.test(address)) return false
   const host = request.headers.host
   if (typeof host !== 'string') return false
   let hostUrl
@@ -81,7 +146,9 @@ function isLoopbackRequest(request) {
   } catch {
     return false
   }
-  if (hostUrl.hostname !== '127.0.0.1' && hostUrl.hostname !== 'localhost' && hostUrl.hostname !== '[::1]') return false
+  // Host 头必须是本机或私有地址（防 DNS rebinding / 跨站伪造 Host）
+  const hostIsLocal = hostUrl.hostname === '127.0.0.1' || hostUrl.hostname === 'localhost' || hostUrl.hostname === '[::1]'
+  if (!hostIsLocal && !PRIVATE_IPV4_RE.test(hostUrl.hostname)) return false
   if (request.headers['sec-fetch-site'] === 'cross-site') return false
   const origin = request.headers.origin
   if (origin === undefined) return true
@@ -445,4 +512,4 @@ function renderThemeBudget(themesDoc, positions, totalAsset, themesFile) {
   return out.join('\n')
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, cmpVersion, computeThemeExposure, renderThemeExposure, renderThemeBudget }
+if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, cmpVersion, computeThemeExposure, renderThemeExposure, renderThemeBudget }

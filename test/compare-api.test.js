@@ -4,7 +4,7 @@
 // 而对比的每个数字都会进用户的决策，不能靠"看界面"验证。这里钉住四件事：
 //   1. 事实层：权重/生效止损/赔率全部按 as-of 收盘重算，不采信账本旧值；
 //   2. 胜负：六维由规则判、不做加权综合分；无数据的维度不判；
-//   3. 硬约束：20% 上限、赔率<3:1、无目标价、止损口径冲突都要报出来；
+//   3. 硬约束：20% 上限、赔率<3:1、无目标价、止损建议偏离（>5%）都要报出来；
 //   4. 降级：模型不可用仍返回完整事实表（看不到数字比听不到解释严重）。
 import fs from 'node:fs'
 import os from 'node:os'
@@ -188,11 +188,11 @@ test('POST：硬约束逐条报出（20% 上限 / 赔率 / 无目标价 / 止损
   assert.ok(has('H3', '000823.SZ', /1\.66:1 < 3:1/), '赔率不足必须报')
   assert.ok(has('H4', '002815.SZ', /没有目标价/))
   assert.ok(has('H2', '002815.SZ', /毛利率跌破 20%/), '失效条件只引用原文')
-  // 档案 17.35 vs 最新结论 18.45，按两者较大值 18.45 算相差 6.0% → 口径冲突
-  assert.ok(has('STOP', '000823.SZ', /相差 6\.0%/))
+  // 档案 17.35 vs 最新结论 18.45，按两者较大值 18.45 算相差 6.0%（>5% 阈值）→ 报止损建议偏离
+  assert.ok(has('STOP', '000823.SZ', /6\.0%/))
   const u0 = (await call({ body: PAIR })).json.stocks.find((s) => s.code === '000823.SZ')
   assert.equal(u0.plan.stop_conflict, true)
-  assert.match(u0.plan.stop_conflict_note, /17\.350 与最新结论 18\.450/)
+  assert.match(u0.plan.stop_conflict_note, /结论建议 18\.450，高于执行 17\.350/)
   // 空仓标的是 info 级（能建多少），不该被算进「需先处理」
   assert.ok(g.some((x) => x.rule === 'H1' && x.code === '002815.SZ' && x.level === 'info'))
   assert.match((await call({ body: PAIR })).json.verdict.summary_hint, /硬约束/)
@@ -247,7 +247,7 @@ test('GET：返回最近的对比记录（落盘 compare-log.jsonl）', async ()
 })
 
 test('边界：非环回 403、PUT 405', async () => {
-  const remote = await call({ body: PAIR, remote: '10.0.0.9', host: 'evil.example' })
+  const remote = await call({ body: PAIR, remote: '203.0.113.9', host: 'evil.example' })
   assert.equal(remote.status, 403)
   const put = await call({ method: 'PUT', body: PAIR })
   assert.equal(put.status, 405)

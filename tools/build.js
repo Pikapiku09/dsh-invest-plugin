@@ -23,6 +23,8 @@ function stripCjsExport(source, label) {
 
 const pure = fs.readFileSync(path.join(root, 'src', 'lib', 'pure.js'), 'utf8')
 const routes = fs.readFileSync(path.join(root, 'src', 'lib', 'routes.js'), 'utf8')
+// 推荐引擎只服务 Web 设置页（/model-settings），不进 invest_run 工具本体，因此只转 ESM、不内联 dist
+const recommendations = fs.readFileSync(path.join(root, 'src', 'lib', 'recommendations.js'), 'utf8')
 
 const pureCore = stripCjsExport(pure, 'src/lib/pure.js')
 
@@ -74,7 +76,11 @@ const routesEsm = '// 由 src/lib/routes.js 转换（CommonJS → ESM），与 d
   toEsm(routes, 'src/lib/routes.js')
 fs.writeFileSync(path.join(root, 'packages', 'dsh-invest', 'lib', 'routes.js'), routesEsm)
 
-console.log('build ok -> dist/invest-run.host.js, dist/invest-run.client.js, packages/dsh-invest/lib/{prompts,pure,routes}.js')
+const recEsm = '// 由 src/lib/recommendations.js 转换（CommonJS → ESM），与 src 同源\n' +
+  toEsm(recommendations, 'src/lib/recommendations.js')
+fs.writeFileSync(path.join(root, 'packages', 'dsh-invest', 'lib', 'recommendations.js'), recEsm)
+
+console.log('build ok -> dist/invest-run.host.js, dist/invest-run.client.js, packages/dsh-invest/lib/{prompts,pure,routes,recommendations}.js')
 
 // ---- 运行时脚本部署（v0.42.0 起）----
 // stockchart.js / fetch_pack.js 由本仓库托管（唯一事实来源），提示词按

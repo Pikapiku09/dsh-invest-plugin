@@ -5,6 +5,7 @@ import type {
   StockNoteMeta, StockNoteDetail, UpdateCheckResponse, FundamentalsResponse,
   LiveWatchResponse, CompareResponse,
   DaoEntry, DaoStats, DaoDraft, DaoTurn, DaoKind, DaoRole,
+  WechatDailyResponse, WechatIssueIndex,
 } from './types';
 import type { WatchDistMode } from './watch-metrics';
 
@@ -292,6 +293,15 @@ export interface AppState {
   strategyHealth: StrategyHealthResponse | null;
   strategyHealthLoading: boolean;
   strategyHealthError: string;
+  /** 公众号日报：最近五个真实预测期次；总结与正文分状态加载。 */
+  wechatDaily: WechatDailyResponse | null;
+  wechatDailyLoading: boolean;
+  wechatDailyError: string;
+  wechatIndex: WechatIssueIndex[];
+  wechatCollecting: boolean;
+  wechatSummarizing: boolean;
+  /** 已自动请求过的 date:sourceHash，防止 pending/error 每次渲染都重试 */
+  wechatSummaryAutoKey: string;
   backtest: BacktestResponse | null;
   backtestLoading: boolean;
   backtestError: string;
@@ -313,6 +323,8 @@ export interface AppState {
   modelSettingsLoading: boolean;
   modelSettingsSaving: boolean;
   modelSettingsError: string;
+  /** 正在生成模型推荐（首次进入或点「重新生成」时置位，防止重复触发） */
+  modelRecommendationsLoading: boolean;
   modelRoleRoutes: Record<string, string>;
   modelTemplatePresets: Record<string, string>;
   /** 宿主模型选择器草稿：'inherit' = 跟随会话宿主；其余为 provider/model（保存前） */
@@ -425,6 +437,7 @@ export const state: AppState = {
   realPerformance: null, realPerformanceLoading: false, realPerformanceError: '',
   sectorHeatmap: null, sectorHeatmapLoading: false, sectorHeatmapError: '',
   strategyHealth: null, strategyHealthLoading: false, strategyHealthError: '',
+  wechatDaily: null, wechatDailyLoading: false, wechatDailyError: '', wechatIndex: [], wechatCollecting: false, wechatSummarizing: false, wechatSummaryAutoKey: '',
   backtest: null, backtestLoading: false, backtestError: '',
   audit: null, auditLoading: false, auditError: '', backfillRunning: false, importRunning: false, updateInfo: null,
   askQuery: '', askThreads: readAskThreads(), askDraft: '', askLoading: false, askError: '',
@@ -436,7 +449,7 @@ export const state: AppState = {
   compareThread: [], compareFollowDraft: '', compareSending: false,
   taskDrafts: {}, templateOrder: readTemplateOrder(), startingTemplates: {}, sidebarOpen: false,
   modelSettings: null, modelSettingsLoading: false, modelSettingsSaving: false,
-  modelSettingsError: '', modelRoleRoutes: {}, modelTemplatePresets: {}, modelHostDraft: '', modelStockKbDraft: '', modelStockKbAutoDraft: null, modelStockKbConcurrencyDraft: null, modelDaoModelDraft: '', modelDaoEffortDraft: '', modelDaoMaxTokensDraft: null, modelDaoTimeoutDraft: null,
+  modelSettingsError: '', modelRecommendationsLoading: false, modelRoleRoutes: {}, modelTemplatePresets: {}, modelHostDraft: '', modelStockKbDraft: '', modelStockKbAutoDraft: null, modelStockKbConcurrencyDraft: null, modelDaoModelDraft: '', modelDaoEffortDraft: '', modelDaoMaxTokensDraft: null, modelDaoTimeoutDraft: null,
   holdingsDraft: null, holdingsDraftLoading: false, holdingsImporting: '',
   holdingsConfirming: false, holdingsQuotesLoading: false, refreshing: false, lastRefreshAt: '', holdingsQuotesInfo: '', holdingsActionError: '',
   manualPosition: emptyManualPosition(),

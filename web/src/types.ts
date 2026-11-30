@@ -232,6 +232,51 @@ export interface DaoModelSettings {
   description?: string;
 }
 
+/** 单个分析师的模型推荐（来自推荐引擎） */
+export interface RoleRecommendation {
+  /** 建议路由：'provider/model' 或 'inherit' */
+  route: string;
+  /** 建议推理强度：default / off / low / medium / high / max */
+  effort: string;
+  /** 一句话理由，直接展示给用户 */
+  reason: string;
+}
+
+/** 单个一键任务的预设推荐 */
+export interface TemplateRecommendation {
+  /** 建议预设：inherit / fast / budget / balanced / quality / deepseek-only */
+  preset: string;
+  reason: string;
+}
+
+/** 一次推荐的全部结论 */
+export interface RecommendationSet {
+  roles: Record<string, RoleRecommendation>;
+  templates: Record<string, TemplateRecommendation>;
+}
+
+/**
+ * 推荐载荷。status 描述缓存与当前模型清单的关系：
+ * missing = 还没生成过；stale = 清单变了但缓存没重算；ok = 与当前清单匹配。
+ */
+export interface RecommendationsPayload {
+  status: 'missing' | 'stale' | 'ok';
+  /** 推荐结论；missing 时没有 */
+  data: RecommendationSet | null;
+  /** 当前模型清单指纹 */
+  sourceHash: string;
+  /** 生成时间（ISO 字符串） */
+  generatedAt?: string;
+  /** llm = 模型生成；fallback = 本地规则推断 */
+  source?: 'llm' | 'fallback';
+  /** 生成时使用的模型 */
+  model?: string;
+  /** 校验中被修正或丢弃的条目说明 */
+  issues?: string[];
+  /** 面向用户的提示（清单变化、模型生成失败等） */
+  hint?: string;
+}
+
 export interface ModelSettingsResponse {
   /** 当前生效宿主模型（模型设置里的覆盖优先，缺省为会话模型） */
   hostModel?: HostModelInfo | null;
@@ -245,6 +290,8 @@ export interface ModelSettingsResponse {
   templates: ModelTemplateSetting[];
   presets: ModelPresetDefinition[];
   modelOptions?: ModelOption[];
+  /** 各角色与一键任务的模型推荐（首次进设置页自动生成一次，之后按清单指纹复用） */
+  recommendations?: RecommendationsPayload;
 }
 
 export type ModelSettingsSaveInput =
@@ -252,7 +299,9 @@ export type ModelSettingsSaveInput =
   | { scope: 'template'; templateId: string; preset: string }
   | { scope: 'host'; value: string }
   | { scope: 'stockKb'; model: string; auto?: boolean; concurrency?: number }
-  | { scope: 'dao'; model?: string; effort?: string; maxTokens?: number; timeoutMs?: number; resetPrompt?: boolean };
+  | { scope: 'dao'; model?: string; effort?: string; maxTokens?: number; timeoutMs?: number; resetPrompt?: boolean }
+  /** 重新生成模型推荐（会调用一次模型，耗时十几秒到一分钟） */
+  | { scope: 'recommendations' };
 
 export interface TaskTemplate {
   id: string;
@@ -496,7 +545,7 @@ export interface RealPerformanceResponse {
   } | null;
 }
 
-export type WorkbenchView = 'overview' | 'archive' | 'runs' | 'tasks' | 'ask' | 'dao' | 'model-settings' | 'holdings' | 'backtest' | 'strategy-health';
+export type WorkbenchView = 'overview' | 'archive' | 'runs' | 'tasks' | 'ask' | 'dao' | 'model-settings' | 'holdings' | 'backtest' | 'strategy-health' | 'wechat';
 
 // ===== 策略健康（v0.59.0）=====
 // 只读消费 LihuQuantify 导出的模拟盘契约（outputs/strategy_health.json，schema_version=1）。
@@ -1483,4 +1532,62 @@ export interface DaoChatResponse {
 export interface DaoDistillResponse {
   ok: true;
   draft: { title: string; body: string; kind: DaoKind; tags: DaoRole[] };
+}
+// ===== 公众号日报（近五期 + 双板块，2026-11-30）=====
+export interface WechatImage {
+  name: string; caption: string; width: number | null; height: number | null;
+  /** 已本地化图片路由，可直接用作 img src */
+  url: string;
+}
+export type WechatArticleRole = 'primaryPrediction' | 'qmReview' | 'xmStrategy' | 'supplementForward' | 'supplementDisplay';
+export interface WechatArticle {
+  sn: string; account: string; date: string;
+  source?: 'wemp-rss' | 'sina-weibo' | 'sina-blog';
+  sourceLabel?: string; isPrediction?: boolean; role?: WechatArticleRole;
+  title: string; url: string; publishedAt: string; digest: string; markdown: string;
+  textLength: number; images: WechatImage[]; savedAt: number;
+}
+export interface WechatStatus {
+  channel: string; configured: boolean; healthy: boolean;
+  lastCollectAt: number | null; lastError: string; staleDays: number;
+  accounts: Array<{ name: string; sn: string; source?: string; sourceUrl?: string }>;
+}
+export type WechatSummaryStatus = 'missing' | 'running' | 'ok' | 'stale' | 'error' | 'pending';
+export interface WechatSummaryBoard {
+  status: WechatSummaryStatus; text: string; sources: string[]; error: string;
+  model?: string; generatedAt?: number;
+}
+export interface WechatSummary {
+  date: string; model: string; promptVersion: string; sourceHash: string;
+  boards: { forecast: WechatSummaryBoard; review: WechatSummaryBoard };
+}
+export interface WechatBoardRef { articleSns: string[] }
+export interface WechatDailyResponse {
+  ok: true; date: string; requestedDate: string; fetchedAt: number | null;
+  accounts: WechatArticle[]; articles: WechatArticle[]; supplements: WechatArticle[];
+  primaryPrediction: WechatArticle | null;
+  publishWindow: { date: string; start: string; end: string; timeZone: string } | null;
+  boards: { forecast: WechatBoardRef; review: WechatBoardRef };
+  summary?: WechatSummary; status: WechatStatus;
+}
+export interface WechatIndexDay {
+  date: string; fetchedAt: number | null;
+  accounts: Array<{ sn: string; account: string; title: string; imageCount: number }>;
+}
+export interface WechatIssueIndex extends WechatIndexDay {
+  publishDate: string; sn: string; title: string; imageCount: number;
+  boards: { forecast: WechatBoardRef; review: WechatBoardRef };
+}
+export interface WechatIndexResponse {
+  ok: true; days: WechatIndexDay[]; issues: WechatIssueIndex[]; status: WechatStatus;
+}
+export interface WechatCollectResponse {
+  ok: boolean; date: string;
+  saved: Array<{ account: string; sn: string; title: string; images: number }>;
+  skipped: Array<{ account: string; reason: string }>;
+  error?: string; status?: WechatStatus;
+}
+export interface WechatSummaryResponse { ok: true; summary: WechatSummary }
+export interface WechatConfigResponse {
+  ok: true; config: { summaryModel?: string }; status: WechatStatus;
 }

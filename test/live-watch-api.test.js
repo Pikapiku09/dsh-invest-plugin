@@ -68,7 +68,7 @@ const ITEMS = [
   {
     code: '600118.SH', name: '中国卫星', state: '持有',
     watch: { buy_low: 44, buy_high: 46, stop: 54.3, thesis: '', stance: '观察' },
-    position: { cost: 54.197, shares: 500, stop: 55.7, target: 60.17 },
+    position: { cost: 54.197, shares: 500, stop: 50, target: 60.17 },
     monitor: { current_price: 48.58, prev_close: 49.9, change_pct: -2.65, dist_stop_pct: -12.78, last_signal_key: '600118.SH|stop|' + TODAY, last_signal_at: '2026-11-24T01:20:00.000Z' },
   },
   {
@@ -109,7 +109,7 @@ const ITEMS = [
 ]
 writeJson(path.join(store, 'watchlist.json'), { version: 1, updated_at: '2026-11-24T01:19:20.000Z', items: ITEMS, alerts: [] })
 
-// 600118 最新结论止损 44.50，与档案 55.70 相差 20.1% → 必须报冲突
+// 600118 最新结论止损 44.50，与档案 50.00 相差 11.0% → 必须报冲突
 fs.writeFileSync(path.join(store, 'conclusions.jsonl'), [
   JSON.stringify({ ts: '2026-11-23T02:00:00.000Z', code: '600118.SH', stance: '减仓', stop: 50.0 }),
   JSON.stringify({ ts: '2026-11-24T01:19:13.908Z', code: '600118.SH', stance: '减仓', stop: 44.5 }),
@@ -118,7 +118,7 @@ fs.writeFileSync(path.join(store, 'conclusions.jsonl'), [
 
 fs.writeFileSync(path.join(store, 'live-log.jsonl'), [
   JSON.stringify({ ts: '2026-11-24T01:10:00.000Z', ymd: TODAY, kind: 'broadcast', level: 'info', text: '旧播报' }),
-  JSON.stringify({ ts: '2026-11-24T01:20:00.000Z', ymd: TODAY, kind: 'event', level: 'bad', code: '600118.SH', message: '中国卫星 48.58 跌破止损 55.70' }),
+  JSON.stringify({ ts: '2026-11-24T01:20:00.000Z', ymd: TODAY, kind: 'event', level: 'bad', code: '600118.SH', message: '中国卫星 48.58 跌破止损 50.00' }),
 ].join('\n') + '\n', 'utf8')
 
 const BASE_ROUTE = '/dsh-invest/api/live-watch'
@@ -186,13 +186,13 @@ test('GET：市值/权重/浮盈一律用 watchlist 实时价重算，且只含�
 test('GET：生效止损 position 优先，watch.stop 兜底，并与最新结论比对冲突', async () => {
   const s = (await call(BASE_ROUTE)).json.snapshot
   const st = s.holdings.find((h) => h.code === '600118.SH')
-  assert.equal(st.eff_stop, 55.7)
+  assert.equal(st.eff_stop, 50)
   assert.equal(st.eff_stop_src, '档案')
-  assert.equal(st.dist_stop_pct, Math.round(((48.58 - 55.7) / 55.7) * 100 * 100) / 100)
-  assert.equal(st.stop_state, '已破 12.78%')
+  assert.equal(st.dist_stop_pct, Math.round(((48.58 - 50) / 50) * 100 * 100) / 100)
+  assert.equal(st.stop_state, '已破 2.84%')
   assert.equal(st.concl_stop, 44.5, '取 ts 最大的那条结论，不是 50.0')
   assert.equal(st.stop_conflict, true)
-  // 600118（20.1%）与 000823（6.3%）两条都超 3% 阈值；159813 无结论不算冲突
+  // 600118（11.0%）与 000823（6.3%）两条都超 3% 阈值；159813 无结论不算冲突
   assert.equal(s.conflicts.length, 2)
   assert.ok(s.conflicts.some((c) => /600118/.test(c)))
   assert.ok(s.conflicts.some((c) => /000823/.test(c)))
@@ -274,13 +274,14 @@ test('POST：开关与 sessionOnly 可写', async () => {
 })
 
 test('守卫：非环回 403、方法不对 405', async () => {
-  const r = await call(BASE_ROUTE, { remote: '10.250.13.9' })
+  const r = await call(BASE_ROUTE, { remote: '203.0.113.19' })
   assert.equal(r.status, 403)
   const m = await call(BASE_ROUTE, { method: 'PUT' })
   assert.equal(m.status, 405)
   // tick / ask 同样只认本机环回
-  const t = await call('/dsh-invest/api/live-watch/tick', { method: 'POST', remote: '192.168.1.9' })
+  const t = await call('/dsh-invest/api/live-watch/tick', { method: 'POST', remote: '203.0.113.9' })
   assert.equal(t.status, 403)
-  const a = await call('/dsh-invest/api/live-ask', { method: 'POST', remote: '192.168.1.9' })
+  const a = await call('/dsh-invest/api/live-ask', { method: 'POST', remote: '203.0.113.9' })
   assert.equal(a.status, 403)
 })
+

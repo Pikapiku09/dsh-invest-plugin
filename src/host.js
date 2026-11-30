@@ -521,11 +521,13 @@ return {
             lines.push('# 投研流水线报告')
             lines.push('')
             lines.push('- 模式：' + mode)
-            lines.push('- 时间：' + stamp)
+            lines.push('- 时间：' + prettyStamp(d))
             lines.push('- 问题：' + question)
             if (context) { lines.push('- 上下文：' + context.slice(0, 200).replace(/\n/g, ' ')) }
-            lines.push('- 模型路由：' + roleCodes.map((c) => c + '=' + formatRoute(chosenRoutes[c])).join(' ｜ '))
-            for (const n of routeNotes) lines.push('- 路由提示：' + n)
+            // 角色模型压成一行（全继承时只留一句）；预检失败明细只落 runs.jsonl，正文只保留真正影响结果的降级
+            lines.push('- 模型：' + summarizeModelLine(roleCodes.map((c) => ({ code: c, route: formatRoute(chosenRoutes[c]) }))))
+            const degrade = degradationSummary(routeNotes)
+            if (degrade) lines.push('- ⚠️ 路由降级：' + degrade)
             for (const o of outputs) {
               lines.push('')
               lines.push('## ' + o.stage + (o.ok ? '（' + (o.route || '继承宿主') + ' ｜ 耗时 ' + (o.elapsedMs / 1000).toFixed(1) + 's' + (o.retried ? '，含重试' : '') + '）' : '（失败 ｜ ' + (o.route || '继承宿主') + '）'))
@@ -570,11 +572,12 @@ return {
             outLines.push('# 投研流水线报告')
             outLines.push('')
             outLines.push('- 模式：' + mode)
-            outLines.push('- 时间：' + stamp)
+            outLines.push('- 时间：' + prettyStamp(d))
             outLines.push('- 问题：' + question)
             if (context) { outLines.push('- 上下文：' + context.slice(0, 200).replace(/\n/g, ' ')) }
-            outLines.push('- 模型路由：' + roleCodes.map((c) => c + '=' + formatRoute(chosenRoutes[c])).join(' ｜ '))
-            for (const n of routeNotes) outLines.push('- 路由提示：' + n)
+            outLines.push('- 模型：' + summarizeModelLine(roleCodes.map((c) => ({ code: c, route: formatRoute(chosenRoutes[c]) }))))
+            const outDegrade = degradationSummary(routeNotes)
+            if (outDegrade) outLines.push('- ⚠️ 路由降级：' + outDegrade)
             for (const o of outputs) {
               outLines.push('')
               outLines.push('## ' + o.stage + (o.ok ? '（' + (o.route || '继承宿主') + ' ｜ 耗时 ' + (o.elapsedMs / 1000).toFixed(1) + 's' + (o.retried ? '，含重试' : '') + '）' : '（失败 ｜ ' + (o.route || '继承宿主') + '）'))

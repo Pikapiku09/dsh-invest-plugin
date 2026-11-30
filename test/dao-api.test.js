@@ -152,7 +152,7 @@ test('坏文件：GET 降级成空库，页面不至于打不开', async () => {
 })
 
 test('环回限制与方法限制', async () => {
-  const remote = await call('/dsh-invest/api/dao', { remote: '10.0.0.9' })
+  const remote = await call('/dsh-invest/api/dao', { remote: '203.0.113.9' })
   assert.equal(remote.status, 403)
   const method = await call('/dsh-invest/api/dao', { method: 'POST' })
   assert.equal(method.status, 405)

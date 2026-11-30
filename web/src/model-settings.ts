@@ -2,7 +2,7 @@ import { errorState, pageHeader, sectionHeading, skeletonPage } from './componen
 import { escapeHtml } from './format';
 import { icon } from './icons';
 import type { AppState } from './state';
-import type { ModelPresetDefinition, ModelRoleSetting, ModelSettingsResponse, ModelTemplateSetting } from './types';
+import type { ModelPresetDefinition, ModelRoleSetting, ModelSettingsResponse, ModelTemplateSetting, RecommendationSet } from './types';
 
 const ROLE_ORDER = ['选股', '消息', '深度', '总判断', '波段'];
 const TEMPLATE_ORDER = ['stock-review', 'stock-quick', 'portfolio-review', 'morning-news', 'swing-weekly', 'watch-daily', 'market-screen-full'];
@@ -145,6 +145,30 @@ function hostModelCard(state: AppState): string {
   </section>`;
 }
 
+/** 推荐结论（尚未生成或接口没带该字段时返回 null） */
+function recommendationsOf(state: AppState): RecommendationSet | null {
+  return state.modelSettings?.recommendations?.data || null;
+}
+
+/** 把推荐路由渲染成「模型名 @强度」的短标签，避免在卡片里塞一长串 provider/model */
+function recommendationRouteLabel(route: string, effort: string, state: AppState): string {
+  const base = route === 'inherit'
+    ? '继承宿主'
+    : ((state.modelSettings?.modelOptions || []).find((option) => option.value === route)?.label || route);
+  return effort && effort !== 'default' ? base + ' @' + effort : base;
+}
+
+/** 角色卡里的推荐条：只给建议，真正写入要用户点「采用推荐」 */
+function roleRecommendation(role: ModelRoleSetting, state: AppState): string {
+  const rec = recommendationsOf(state)?.roles?.[role.code];
+  if (!rec) return '';
+  return '<div class="rec-hint">'
+    + '<div class="rec-hint-head"><span class="rec-tag">推荐</span><code>' + escapeHtml(recommendationRouteLabel(rec.route, rec.effort, state)) + '</code></div>'
+    + '<p class="rec-reason">' + escapeHtml(rec.reason) + '</p>'
+    + '<button class="text-button" data-action="apply-role-rec" data-code="' + escapeHtml(role.code) + '">' + icon('check', 12) + '采用推荐</button>'
+    + '</div>';
+}
+
 function roleCard(role: ModelRoleSetting, state: AppState): string {
   const route = modelRouteFor(role, state);
   const effective = role.route || 'inherit';
@@ -172,6 +196,7 @@ function roleCard(role: ModelRoleSetting, state: AppState): string {
     + '<label class="model-route-label" for="route-' + escapeHtml(role.code) + '">角色模型</label>' + modelSelect
     + '<label class="model-route-label">推理强度</label>' + effortSelect
     + '<p class="field-help">默认 <code>default</code>：不下发推理强度，由模型自身决定；需要强制档位时再选 low/medium/high/max。备选链仍沿用现有配置。</p>'
+    + roleRecommendation(role, state)
     + '<div class="effective-config"><span>当前生效</span><code title="' + escapeHtml(effectiveDisplay) + '">' + escapeHtml(effectiveDisplay) + '</code></div></article>';
 }
 
@@ -290,6 +315,13 @@ function templateCard(template: ModelTemplateSetting, presets: ModelPresetDefini
   const definition = presets.find((preset) => preset.id === selected);
   const inheritHost = state.modelSettings?.hostModel?.label;
   const effectiveDisplay = effective.trim() === 'inherit' && inheritHost ? 'inherit → ' + inheritHost : effective;
+  const rec = recommendationsOf(state)?.templates?.[template.id];
+  const recBlock = rec
+    ? '<div class="rec-hint"><div class="rec-hint-head"><span class="rec-tag">推荐</span><code>'
+      + escapeHtml(presets.find((preset) => preset.id === rec.preset)?.name || rec.preset) + '</code></div>'
+      + '<p class="rec-reason">' + escapeHtml(rec.reason) + '</p>'
+      + '<button class="text-button" data-action="apply-template-rec" data-template="' + escapeHtml(template.id) + '">' + icon('check', 12) + '采用推荐</button></div>'
+    : '';
   return `<article class="model-template-card ${selected !== effective ? 'is-dirty' : ''}">
     <div class="model-template-title"><div><h3>${escapeHtml(template.name)}</h3><span class="mono">${escapeHtml(template.id)}</span></div>${selected !== effective ? '<span class="config-badge dirty">未保存</span>' : ''}</div>
     <p>${escapeHtml(TEMPLATE_USE[template.id] || '按模板预设执行投研任务')}</p>
@@ -297,8 +329,47 @@ function templateCard(template: ModelTemplateSetting, presets: ModelPresetDefini
       ${presets.map((preset) => `<option value="${escapeHtml(preset.id)}" ${selected === preset.id ? 'selected' : ''}>${escapeHtml(preset.name)} · ${escapeHtml(preset.id)}</option>`).join('')}
     </select></label>
     <p class="preset-description">${escapeHtml(definition?.description || '使用该预设档执行当前模板。')}</p>
+    ${recBlock}
     <div class="effective-config"><span>当前生效</span><code title="${escapeHtml(effectiveDisplay)}">${escapeHtml(effectiveDisplay)}</code></div>
   </article>`;
+}
+
+/**
+ * 推荐总览面板：说明这批推荐是基于哪一版模型清单生成的、来源是模型还是规则，
+ * 以及清单变了之后为什么建议重算——用户看一眼就知道这条建议可不可信。
+ */
+function recommendationsPanel(state: AppState): string {
+  const payload = state.modelSettings?.recommendations;
+  if (!payload) return '';
+  const busy = state.modelRecommendationsLoading;
+  const generated = payload.generatedAt ? new Date(payload.generatedAt) : null;
+  const when = generated && !Number.isNaN(generated.getTime())
+    ? generated.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    : '';
+  const available = Math.max(0, (state.modelSettings?.modelOptions || []).length - 1);
+  const statusText = busy
+    ? '正在按当前可用模型清单生成推荐…（会调用一次模型，通常十几秒到一分钟）'
+    : payload.status === 'missing'
+      ? '还没有生成过推荐，点下面的「重新生成推荐」即可按当前可用模型清单生成。'
+      : payload.status === 'stale'
+        ? '可用模型清单有变化，下面的推荐可能已经过时，建议点「重新生成推荐」。'
+        : payload.source === 'fallback'
+          ? '模型生成失败，下面是按模型名与角色职责推断的规则结论，仅供参考。'
+          : `基于当前 ${available} 个可用模型生成${when ? '（' + when + '）' : ''}。`;
+  const tone = payload.status === 'stale' ? 'stale' : payload.source === 'fallback' ? 'fallback' : 'ok';
+  const badge = tone === 'ok' ? '已生成' : tone === 'stale' ? '待更新' : '规则推断';
+  const hint = payload.hint ? '<p class="rec-reason">' + escapeHtml(payload.hint) + '</p>' : '';
+  const issues = (payload.issues || []).length
+    ? '<p class="rec-reason">校验修正：' + escapeHtml((payload.issues || []).slice(0, 3).join('；')) + '</p>'
+    : '';
+  return `<section class="panel rec-panel ${tone}">
+    <div class="model-card-head"><span class="model-role-icon">${icon('sparkles', 18)}</span>
+      <div><h3>模型推荐</h3><span class="mono">recommended per role &amp; template</span></div>
+      <span class="config-badge ${tone === 'ok' ? '' : 'dirty'}">${badge}</span></div>
+    <p class="host-model-current">${escapeHtml(statusText)}</p>${hint}${issues}
+    <p class="field-help">推荐只给建议：点「采用推荐」填进上面的草稿，再点「保存设置」才真正生效；推荐本身不会改动任何现有配置。</p>
+    <div class="rec-panel-actions"><button class="text-button" data-action="regen-recommendations" ${busy ? 'disabled' : ''}>${icon('refresh', 12)}${busy ? '生成中…' : '重新生成推荐'}</button></div>
+  </section>`;
 }
 
 export function renderModelSettings(state: AppState): string {
@@ -324,6 +395,7 @@ export function renderModelSettings(state: AppState): string {
     + stockKbCard(state)
     + daoCard(state)
     + `<section class="settings-guide"><span>${icon('database', 19)}</span><div><strong>路由与预设分离管理</strong><p>宿主模型决定「继承宿主」与一键任务的默认执行模型；角色路由直接选择已注册模型与推理强度；推理强度默认 <code>default</code>（不下发，由模型自身决定）。模板预设提供继承宿主、经济快速、均衡、高质量、快速五档。</p></div></section>
+     ${recommendationsPanel(state)}
      <section class="settings-section">${sectionHeading('分析师角色', '5 个角色均可独立设置，默认继承宿主；推理强度默认 default')}
        <div class="model-role-grid">${roles.map((role) => roleCard(role, state)).join('')}</div></section>
      <section class="settings-section">${sectionHeading('任务模板', `${(state.templates || []).length ? (state.templates || []).length + ' 个' : ''}标准模板使用独立预设档`)}

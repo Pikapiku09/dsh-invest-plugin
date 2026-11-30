@@ -7,8 +7,9 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, z2, localYmd, cmpVersion as cmpVersionPure, computeThemeExposure, renderThemeExposure, renderThemeBudget } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, renderThemeExposure, renderThemeBudget } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
+import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
 import { buildCuratePrompt, sanitizeCurated, validateCurated, rawTimelineMarkdown } from "./stock-curator.js"
 import {
@@ -16,6 +17,7 @@ import {
   buildDaoBlock, buildDaoBlocks, daoStats, buildCoachPrompt, buildDistillPrompt, parseDistillJson, draftFromText,
 } from "./dao.js"
 import { num, dedupeByCode, latestDisclosedPeriod, buildFundamentals, CAVEAT, MIN_PEERS } from "./fundamentals.js"
+import * as wechat from "./wechat.js"
 
 // 插件配置：路由预置档 + 按角色覆盖（写在 profile 的 cordis.patch.yml 的 - id: invest → config）
 const Config = z.object({
@@ -236,6 +238,8 @@ function apply(ctx, config) {
   const PLUGIN_CONFIG = (config && typeof config === "object") ? config : {}
   const ROUTES_FILE = BASE_DIR + "/.dsh-invest/routes.json"
   const SETTINGS_FILE = BASE_DIR + "/.dsh-invest/settings.json"
+  // 模型推荐缓存（一次性生成后固化；清单变了只标 stale，不自动重算）
+  const RECOMMENDATIONS_FILE = BASE_DIR + "/.dsh-invest/recommendations.json"
   // 量化策略快照（LihuQuantify → 工作台）支持的契约版本区间。
   // v2 equity、v3 swing、v4 overview、v5 backtest、v6 reports、v7 strategy_trials；兼容 v1~v6。
   // 不用「不等于当前版本就拒」：那样 Lihu 一升 v2，工作台旧版本立刻全白。
@@ -840,6 +844,11 @@ function apply(ctx, config) {
       const heldQty = wNum(pos.shares)
       const heldText = qtyText(heldQty, "持仓仓位数")
       const st = wNum(pos.stop)
+      // 止损位高于现价是多头里不成立的配置错误（典型：买区下限被误写成止损）。
+      // 这种值不能当「已跌破」推送，否则每天都是一条假止损；改为一次性配置异常提醒。
+      if (st !== null && p <= st && stopLevelFlag(st, p, wNum(pos.cost)).flag === "above_price") {
+        return { key: it.code + "|stopcfg|" + localYmd(), kind: "stop-config", level: "warn", qty: heldQty, message: "【止损位配置异常】" + nm + " " + it.code + " 档案止损 " + st + " 高于现价 " + p + "（成本 " + f2(wNum(pos.cost)) + "），疑似把买区下限写成了止损，本次不判定跌破；请在标的档案里改成账本口径，" + heldText + "。" }
+      }
       if (st !== null && p <= st) return { key: it.code + "|stop|" + localYmd(), kind: "stop", level: "bad", qty: heldQty, message: "【止损提醒】" + nm + " " + it.code + " 现价 " + p + " 触及/跌破止损价 " + st + "，成本 " + f2(wNum(pos.cost)) + "，" + heldText + "。" }
       const tg = wNum(pos.target)
       // 止盈目标低于成本/止损时是脏数据（多半由回踩位误写），不得再触发「止盈提醒」误导用户
@@ -1089,6 +1098,26 @@ function apply(ctx, config) {
         }
         if (shares !== null && pos.shares !== shares) { pos.shares = shares; touched = true; changes.push(code + " 股数 " + shares) }
         if (cost !== null && pos.cost !== cost) { pos.cost = cost; touched = true }
+        // 止损/止盈：以账本为准（账本是你亲手设的，结论每次运行都会变）。
+        // 两道防呆：① 写入前过 positionLevelIssue 校验，脏值只留痕不落盘；
+        //          ② 档案里已上移的移动止损（>=成本且<现价）保留，不用账本原值打回。
+        for (const field of ["stop", "target"]) {
+          const lv = numOrNull(p[field])
+          if (lv === null) continue
+          const cur = numOrNull(pos[field])
+          if (cur === lv) continue
+          const issue = positionLevelIssue(pos, field, lv)
+          if (issue) {
+            const ig = Array.isArray(pos.sync_ignored) ? pos.sync_ignored : (pos.sync_ignored = [])
+            const tag = field + ":" + lv + "（" + issue + "）"
+            if (ig.indexOf(tag) < 0) { ig.unshift(tag); pos.sync_ignored = ig.slice(0, 6) }
+            continue
+          }
+          if (field === "stop" && cur !== null && cost !== null && cur >= cost && price !== null && cur < price) continue
+          pos[field] = lv
+          touched = true
+          changes.push(code + " " + (field === "stop" ? "止损" : "止盈") + " " + (cur === null ? "空" : cur) + "→" + lv)
+        }
         if (price !== null) it.monitor.current_price = price
         if (touched) deriveWatch(it)
       } else if (it.state === "持有") {
@@ -1111,6 +1140,12 @@ function apply(ctx, config) {
       if (cost !== null) it.position.cost = cost
       const price = numOrNull(p.current_price)
       if (price !== null) it.monitor.current_price = price
+      // 新建档案同样带上账本止损/止盈（过校验，脏值不落）
+      for (const field of ["stop", "target"]) {
+        const lv = numOrNull(p[field])
+        if (lv === null) continue
+        if (!positionLevelIssue(it.position, field, lv)) it.position[field] = lv
+      }
       deriveWatch(it)
       doc.items.push(it)
       changes.push(code + " 新建档案（持有）")
@@ -2285,7 +2320,85 @@ function apply(ctx, config) {
       : fileRoutesRaw
     return mergeRoutes(presetName, PLUGIN_CONFIG.routes, fileRoutes, {})
   }
+  // 宿主账号下当前可选的模型清单（provider/model）：设置页下拉与模型推荐共用同一份来源
+  const listModelOptions = async () => {
+    const options = [{ value: "inherit", label: "跟随会话宿主（默认）" }]
+    try {
+      const llm = hostService(ctx, "llm")
+      if (!llm || typeof llm.listProviders !== "function" || typeof llm.listModels !== "function") return options
+      for (const provider of llm.listProviders()) {
+        try {
+          const models = await llm.listModels(provider.id)
+          for (const model of models) options.push({ value: provider.id + "/" + model.id, label: (provider.name || provider.id) + " / " + (model.name || model.id), provider: provider.id, model: model.id })
+        } catch (e) { /* 单 provider 目录失败不阻断 */ }
+      }
+    } catch (e) { /* llm 不可用时保留 inherit */ }
+    return options
+  }
+
+  // 推荐状态三态：missing=从未生成（首次打开会自动生成）；stale=模型清单变了但没重算；ok=与当前清单一致
+  const recommendationsPayload = async (modelOptions) => {
+    const options = modelOptions || await listModelOptions()
+    const hash = recommendationSourceHash(options)
+    const cache = await readJsonFile(RECOMMENDATIONS_FILE, null)
+    // 落盘文档形如 { generatedAt, sourceHash, source, model, issues, data: { roles, templates } }
+    const data = cache && cache.data && cache.data.roles ? cache.data : null
+    if (!data) {
+      return { status: "missing", data: null, sourceHash: hash, file: RECOMMENDATIONS_FILE, hint: "首次打开设置页会自动生成一次推荐" }
+    }
+    const meta = {
+      sourceHash: hash,
+      file: RECOMMENDATIONS_FILE,
+      generatedAt: cache.generatedAt || "",
+      source: cache.source || "fallback",
+      model: cache.model || "",
+      issues: cache.issues || [],
+    }
+    if (!isCacheFresh(cache, options)) {
+      return Object.assign({ status: "stale", data, hint: "宿主模型清单已变化，这份推荐是按旧清单算的；需要时点「重新生成推荐」" }, meta)
+    }
+    return Object.assign({ status: "ok", data, hint: "" }, meta)
+  }
+
+  // 生成推荐：先让模型读清单给判断（一次性），失败/输出不合法则退回规则画像；
+  // 无论走哪条路都立刻固化到文件，之后只读缓存——用户要求「最先获得数据之后就固定不变」。
+  const generateRecommendations = async () => {
+    const options = await listModelOptions()
+    const hash = recommendationSourceHash(options)
+    const templateIds = TASK_TEMPLATES.map((t) => t.id)
+    const base = { generatedAt: new Date().toISOString(), sourceHash: hash, templateIds }
+    if (options.length <= 1) {
+      // 清单里连一个可选模型都没有：不必发起必然失败的调用
+      const doc = Object.assign(base, {
+        source: "fallback",
+        model: "",
+        issues: ["宿主没有暴露可用模型清单，推荐退化为「全部继承宿主」"],
+        data: fallbackRecommendations(options, ROLE_CODES),
+      })
+      await writeJsonFile(RECOMMENDATIONS_FILE, doc)
+      return doc
+    }
+    let doc
+    try {
+      const prompt = buildRecommendPrompt(options, ROLE_CODES, templateIds)
+      const text = await runPromptSubagent(prompt, { label: "模型推荐", timeoutMs: 90000 })
+      const parsed = parseRecommendations(text, options, ROLE_CODES, templateIds)
+      const host = await resolveHostModel()
+      doc = Object.assign(base, { source: parsed.ok ? "llm" : "fallback", model: (host && host.label) || "", issues: parsed.issues, data: parsed.data })
+    } catch (e) {
+      doc = Object.assign(base, {
+        source: "fallback",
+        model: "",
+        issues: ["模型推荐调用失败，已用规则推断：" + String(e).slice(0, 120)],
+        data: fallbackRecommendations(options, ROLE_CODES),
+      })
+    }
+    await writeJsonFile(RECOMMENDATIONS_FILE, doc)
+    return doc
+  }
+
   const modelSettingsPayload = async () => {
+    const modelOptions = await listModelOptions()
     const fileRoutes = (await readRoutesFile()) || {}
     const effective = mergeRoutes(DEFAULT_PRESET, PLUGIN_CONFIG.routes, fileRoutes, {})
     const hostModel = await resolveHostModel()
@@ -2345,20 +2458,9 @@ function apply(ctx, config) {
       roles: ROLE_CODES.map((code) => ({ code, name: ROLE_MAP[code].name, route: formatRouteChain(effective[code]) })),
       templates: await Promise.all(TASK_TEMPLATES.map(async (t) => ({ id: t.id, name: t.name, preset: await resolveTemplatePreset(t.id, t.preset) }))),
       presets: Object.keys(PRESETS).map((id) => ({ id, name: presetNames[id] || id, description: descriptions[id] || id })),
-      modelOptions: await (async () => {
-        const options = [{ value: "inherit", label: "跟随会话宿主（默认）" }]
-        try {
-          const llm = hostService(ctx, "llm")
-          if (!llm || typeof llm.listProviders !== "function" || typeof llm.listModels !== "function") return options
-          for (const provider of llm.listProviders()) {
-            try {
-              const models = await llm.listModels(provider.id)
-              for (const model of models) options.push({ value: provider.id + "/" + model.id, label: (provider.name || provider.id) + " / " + (model.name || model.id), provider: provider.id, model: model.id })
-            } catch (e) { /* 单 provider 目录失败不阻断 */ }
-          }
-        } catch (e) { /* llm 不可用时保留 inherit */ }
-        return options
-      })(),
+      modelOptions,
+      // 模型推荐：基于上面这份清单算过一次后固化，设置页只读不改
+      recommendations: await recommendationsPayload(modelOptions),
       routesFile: ROUTES_FILE,
       settingsFile: SETTINGS_FILE,
     }
@@ -3599,12 +3701,23 @@ function apply(ctx, config) {
       const w = (it && it.watch) || {}
       const posStop = liveNum(pos.stop)
       const watchStop = liveNum(w.stop)
-      const effStop = posStop !== null ? posStop : watchStop
-      const effStopSrc = posStop !== null ? "档案" : (watchStop !== null ? "失效价" : "—")
+      let effStop = posStop !== null ? posStop : watchStop
+      let effStopSrc = posStop !== null ? "档案" : (watchStop !== null ? "失效价" : "—")
+      // 止损位合理性：高于现价的止损在多头里不成立（典型来源：观察期买区下限被误写进 position.stop）。
+      // 这种值既不判「已跌破」也不推止损提醒；能取到账本 stop 且其合理时直接回退账本口径。
+      let stopAbnormal = stopLevelFlag(effStop, price, cost).flag === "above_price"
+      if (stopAbnormal) {
+        const ledgerStop = liveNum(p.stop)
+        if (ledgerStop !== null && stopLevelFlag(ledgerStop, price, cost).flag !== "above_price") {
+          effStop = ledgerStop
+          effStopSrc = "账本"
+          stopAbnormal = false
+        }
+      }
       const c = concl[code]
       const conclStop = liveNum(c && c.stop)
-      const stopConflict = Boolean(effStop && conclStop && Math.abs(conclStop - effStop) / effStop > 0.03)
-      if (stopConflict) conflicts.push(code + " " + (p.name || "") + " 档案止损 " + effStop + " 与最新结论 " + conclStop + " 相差 " + Math.abs(Math.round(((conclStop - effStop) / effStop) * 100)) + "%")
+      const stopConflict = Boolean(effStop && conclStop && Math.abs(conclStop - effStop) / effStop > 0.05)
+      if (stopConflict) conflicts.push(code + " " + (p.name || "") + " 结论建议 " + conclStop + (conclStop > effStop ? "，高于执行 " : "，低于执行 ") + effStop + "（" + Math.abs(Math.round(((conclStop - effStop) / effStop) * 100)) + "%）")
       const dist = (price !== null && effStop) ? liveRound(((price - effStop) / effStop) * 100, 2) : null
       holdings.push({
         code, name: p.name || (it && it.name) || code, state: "持有",
@@ -3612,8 +3725,10 @@ function apply(ctx, config) {
         cost, shares, pnl: liveRound(pnl, 2), pnl_pct: (price !== null && cost) ? liveRound(((price - cost) / cost) * 100, 2) : null,
         market_value: liveRound(mv, 2), weight_pct: null,
         eff_stop: effStop, eff_stop_src: effStopSrc,
-        dist_stop_pct: dist,
-        stop_state: effStop === null ? "未设止损" : (price !== null && price <= effStop ? "已破 " + liveFmt(Math.abs(dist), 2) + "%" : "缓冲 " + liveFmt(dist, 2) + "%"),
+        dist_stop_pct: stopAbnormal ? null : dist,
+        stop_abnormal: stopAbnormal,
+        stop_abnormal_pct: stopAbnormal && dist !== null ? liveRound(Math.abs(dist), 2) : null,
+        stop_state: effStop === null ? "未设止损" : (stopAbnormal ? "止损位异常（高于现价 " + liveFmt(Math.abs(dist), 2) + "%）" : (price !== null && price <= effStop ? "已破 " + liveFmt(Math.abs(dist), 2) + "%" : "缓冲 " + liveFmt(dist, 2) + "%")),
         concl_stop: conclStop, concl_ts: (c && c.ts) || null, concl_stance: (c && c.stance) || null,
         stop_conflict: stopConflict,
         signal: liveTodaySignal(it),
@@ -3665,7 +3780,7 @@ function apply(ctx, config) {
     const near = snap.watch.filter((x) => !x.in_buy_zone && x.dist_buy_pct !== null && x.dist_buy_pct > -3).slice(0, 3)
     if (near.length) lines.push("接近买区：" + near.map((x) => x.name + " 距 " + liveFmt(x.dist_buy_pct, 2) + "%").join("、"))
     if (snap.events.length) lines.push("本次事件 " + snap.events.length + " 条：" + snap.events.slice(0, 3).map((e) => String(e.message || "")).join(" / "))
-    if (snap.conflicts.length) lines.push("止损口径冲突 " + snap.conflicts.length + " 项（看板已标⚠）")
+    if (snap.conflicts.length) lines.push("止损建议偏离 " + snap.conflicts.length + " 项（执行口径以档案为准，仅供参考）")
     if (explainText) lines.push("解释：" + String(explainText).replace(/\s+/g, " ").slice(0, 160))
     return lines.join("\n")
   }
@@ -3990,9 +4105,9 @@ function apply(ctx, config) {
       let stopConflictNote = ""
       if (effStop !== null && conclStop !== null) {
         const diff = Math.abs(effStop - conclStop) / Math.max(effStop, conclStop) * 100
-        if (diff > 3) {
+        if (diff > 5) {
           stopConflict = true
-          stopConflictNote = "档案/失效价 " + liveFmt(effStop, 3) + " 与最新结论 " + liveFmt(conclStop, 3) + " 相差 " + liveFmt(diff, 1) + "%"
+          stopConflictNote = "结论建议 " + liveFmt(conclStop, 3) + (conclStop > effStop ? "，高于执行 " : "，低于执行 ") + liveFmt(effStop, 3) + "（" + liveFmt(diff, 1) + "%）"
         }
       }
       const roomPct = shares !== null && shares > 0
@@ -4088,7 +4203,7 @@ function apply(ctx, config) {
         })
       }
       if (p.stop_conflict) {
-        gates.push({ code: s.code, name: s.name, rule: "STOP", level: "warn", text: "止损口径冲突：" + p.stop_conflict_note })
+        gates.push({ code: s.code, name: s.name, rule: "STOP", level: "info", text: "止损建议偏离：" + p.stop_conflict_note + "（执行口径以档案为准）" })
       }
     }
     const sorted = stocks.slice().sort((a, b) => (score[b.code] || 0) - (score[a.code] || 0))
@@ -4533,6 +4648,24 @@ function apply(ctx, config) {
       } : null
     }
     return out
+  }
+
+  async function runWechatSummaries(date, opts = {}) {
+    const hasParent = liveAgents(ctx).some((a) => a.continuable)
+    return wechat.ensureSummaries(date, {
+      ...opts,
+      async generate(prompt, { board, model }) {
+        if (!hasParent) {
+          const e = new Error('当前没有活跃父会话，文章已保留；请在插件会话中打开页面生成双板块总结')
+          e.code = 'NO_PARENT'
+          throw e
+        }
+        return runPromptSubagent(prompt, {
+          title: '公众号日报·' + date + '·' + board,
+          agentOptions: { model: model === 'inherit' ? undefined : parseRoute(model) },
+        })
+      },
+    })
   }
 
   const routes = [
@@ -5325,6 +5458,28 @@ function apply(ctx, config) {
         } catch (e) { res.statusCode = 404; res.end("dao background not built") }
       },
     },
+    // PWA 资源：手机「添加到主屏幕」后以独立窗口打开工作台，上传持仓截图不必再经过电脑。
+    ...[
+      { name: "manifest.webmanifest", type: "application/manifest+json; charset=utf-8" },
+      { name: "icon.svg", type: "image/svg+xml" },
+      { name: "icon-192.png", type: "image/png" },
+      { name: "icon-512.png", type: "image/png" },
+    ].map((asset) => ({
+      kind: "exact",
+      path: "/dsh-invest/" + asset.name,
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { res.statusCode = 403; res.end("forbidden"); return }
+        if (req.method !== "GET") { res.statusCode = 405; res.end("method not allowed"); return }
+        try {
+          // 路径由上面的固定清单决定，不接受外部参数；二进制资源用 node:fs 直读
+          const buf = await fsp.readFile(WEB_DIST_DIR + "/" + asset.name)
+          res.statusCode = 200
+          res.setHeader("content-type", asset.type)
+          res.setHeader("cache-control", "no-store")
+          res.end(buf)
+        } catch (e) { res.statusCode = 404; res.end("asset not built") }
+      },
+    })),
     {
       kind: "exact",
       path: "/dsh-invest/api/templates",
@@ -5864,6 +6019,12 @@ function apply(ctx, config) {
           if (req.method === "GET") { writeJson(res, 200, await modelSettingsPayload()); return }
           if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
           const body = await readRequestJson(req)
+          // 模型推荐：显式重算整份推荐并固化（首次进入设置页时若 missing，前端会自动打这一枪）
+          if (body.scope === "recommendations") {
+            const doc = await generateRecommendations()
+            writeJson(res, 200, { ok: true, scope: "recommendations", source: doc.source, issues: doc.issues || [], settings: await modelSettingsPayload() })
+            return
+          }
           // 宿主模型：写 settings.json 的 defaultModel；"inherit" 或空 → 删除覆盖，回到跟随会话宿主
           if (body.scope === "host") {
             const value = String(body.value || "").trim()
@@ -6142,6 +6303,120 @@ function apply(ctx, config) {
         } catch (e) { writeJson(res, 400, { error: String(e).slice(0, 300) }) }
       },
     },
+    {
+      // 公众号日报（大屏）：读某天已落盘的两号文章；date 省略 = 最近一天
+      kind: "exact",
+      path: "/dsh-invest/api/wechat/daily",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const url = new URL(req.url ?? "/", "http://localhost")
+          writeJson(res, 200, Object.assign({ ok: true }, await wechat.readDaily(queryParam(url, "date") || "")))
+        } catch (e) { writeJson(res, Number(e && e.statusCode) || 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
+      },
+    },
+    {
+      kind: "exact",
+      path: "/dsh-invest/api/wechat/index",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const url = new URL(req.url ?? "/", "http://localhost")
+          writeJson(res, 200, Object.assign({ ok: true }, await wechat.readIndex(Number(queryParam(url, "days")) || 14)))
+        } catch (e) { writeJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
+      },
+    },
+    {
+      kind: "exact",
+      path: "/dsh-invest/api/wechat/summary",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const body = await readRequestJson(req)
+          const date = String(body && body.date || "").slice(0, 10)
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { writeJson(res, 400, { ok: false, error: "需要 YYYY-MM-DD 期次日期" }); return }
+          writeJson(res, 200, { ok: true, summary: await runWechatSummaries(date, { force: Boolean(body && body.force) }) })
+        } catch (e) { writeJson(res, Number(e && e.statusCode) || 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
+      },
+    },
+    {
+      kind: "exact",
+      path: "/dsh-invest/api/wechat/status",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          writeJson(res, 200, { ok: true, status: await wechat.status(), config: wechat.publicConfig(await wechat.loadConfig()) })
+        } catch (e) { writeJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
+      },
+    },
+    {
+      // 通道配置：前端设置面板/首次接入用，省得手改 config.json
+      kind: "exact",
+      path: "/dsh-invest/api/wechat/config",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const body = await readRequestJson(req)
+          const patch = {}
+          if (body && body.summaryModel !== undefined) {
+            const summaryModel = typeof body.summaryModel === "string" ? body.summaryModel.trim() : ""
+            if (!summaryModel || (summaryModel !== "inherit" && !parseRoute(summaryModel))) { writeJson(res, 400, { ok: false, error: "summaryModel 必须是 inherit 或 provider/model@effort" }); return }
+            patch.summaryModel = summaryModel
+          }
+          if (body && typeof body.baseUrl === "string") patch.baseUrl = body.baseUrl.trim().replace(/\/+$/, "")
+          if (body && typeof body.ak === "string") patch.ak = body.ak.trim()
+          if (body && typeof body.sk === "string") patch.sk = body.sk.trim()
+          if (body && Array.isArray(body.accounts)) {
+            patch.accounts = body.accounts
+              .filter((a) => a && typeof a.name === "string" && a.name.trim())
+              .map((a) => ({ name: String(a.name).trim(), feedId: String(a.feedId || "").trim(), source: String(a.source || "").trim(), sourceUrl: String(a.sourceUrl || "").trim() }))
+          }
+          if (!Object.keys(patch).length) { writeJson(res, 400, { ok: false, error: "没有可保存的字段" }); return }
+          const config = await wechat.saveConfig(patch)
+          writeJson(res, 200, { ok: true, config: wechat.publicConfig(config), status: await wechat.status() })
+        } catch (e) { writeJson(res, 400, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
+      },
+    },
+    {
+      // 手动抓一次（前端「立即采集」+ 每日定时都走这里）
+      kind: "exact",
+      path: "/dsh-invest/api/wechat/collect",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const body = await readRequestJson(req)
+          const r = await wechat.collect({ date: body && body.date, force: Boolean(body && body.force) })
+          writeJson(res, r.ok ? 200 : 500, r)
+        } catch (e) { writeJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
+      },
+    },
+    {
+      // 图片直出（<img src>）：路径白名单在 wechat.resolveImagePath 内
+      kind: "exact",
+      path: "/dsh-invest/api/wechat/image",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { res.statusCode = 403; res.end("forbidden"); return }
+        if (req.method !== "GET") { res.statusCode = 405; res.end("method not allowed"); return }
+        const url = new URL(req.url ?? "/", "http://localhost")
+        const file = wechat.resolveImagePath(queryParam(url, "date"), queryParam(url, "sn"), queryParam(url, "name"))
+        if (!file) { res.statusCode = 400; res.end("denied"); return }
+        try {
+          const buf = await fsp.readFile(file)
+          const ext = String(file).toLowerCase().match(/\.(jpe?g|png|gif|webp)$/)
+          const mime = ext ? ({ ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp" })[ext[0]] : "application/octet-stream"
+          res.statusCode = 200
+          res.setHeader("Content-Type", mime)
+          res.setHeader("Cache-Control", "private, max-age=86400")
+          res.end(buf)
+        } catch (e) { res.statusCode = 404; res.end("not found") }
+      },
+    },
   ]
 
   const tool = defineTool({
@@ -6346,6 +6621,8 @@ function apply(ctx, config) {
       const screeningExclusion = heldExclusionLine(await readHeldPositions())
       const themeBudget = await themeBudgetLine()
       const historyBlock = await readHistoryBlock(question, context, mode)
+      // 公众号日报（全民操盘手预测图 / 投资明见技术分析）：外部观点，注入所有角色作辅助参考
+      const wechatBrief = await wechat.brief().catch(() => null)
       // 「悟道」预计算：读一次条目库，按本次角色各挑一份（置顶优先、字数封顶）；
       // 空库时块为空串，下面按需注入，不影响任何既有运行。
       const daoStore = await readDaoStore()
@@ -6363,6 +6640,7 @@ function apply(ctx, config) {
         if (s.code === "选股" && screeningExclusion) parts.push(screeningExclusion)
         else if (holdingsBlock) parts.push(holdingsBlock)
         if (s.code === "选股" && themeBudget) parts.push(themeBudget)
+        if (wechatBrief) parts.push(wechatBrief)
         if (historyBlock) parts.push(historyBlock)
         if (allCharts.size) {
           parts.push("【上游图表（同类图表直接引用其完整绝对路径，严禁重复生成同类图）】" + Array.from(allCharts).join(" , "))
@@ -6529,16 +6807,19 @@ function apply(ctx, config) {
           lines.push("# 投研流水线报告")
           lines.push("")
           lines.push("- 模式：" + mode)
-          lines.push("- 时间：" + stamp)
+          lines.push("- 时间：" + prettyStamp(d))
           lines.push("- 问题：" + question)
           if (context) { lines.push("- 上下文：" + context.slice(0, 200).replace(/\n/g, " ")) }
-          lines.push("- 模型路由：" + roleCodes.map((c) => c + "=" + formatRoute(chosenRoutes[c])).join(" ｜ "))
+          // 角色模型压成一行（全继承时只留一句）；预检失败明细只落 runs.jsonl，正文只保留真正影响结果的降级
+          lines.push("- 模型：" + summarizeModelLine(roleCodes.map((c) => ({ code: c, route: formatRoute(chosenRoutes[c]) }))))
           // 留痕：报告要能回答「这次分析受哪些纪律约束」，否则事后无法复盘注入是否生效
           const daoInjected = roleCodes.filter((c) => daoCounts[c] > 0).map((c) => c + "=" + daoCounts[c] + " 条")
           if (daoSummaryEntries.length) daoInjected.push("二次总结=" + daoSummaryEntries.length + " 条")
           if (daoInjected.length) lines.push("- 悟道注入：" + daoInjected.join(" ｜ "))
-          for (const n of routeNotes) lines.push("- 路由提示：" + n)
-          if (summaryNote) lines.push("- 报告处理：" + summaryNote)
+          const degrade = degradationSummary(routeNotes)
+          if (degrade) lines.push("- ⚠️ 路由降级：" + degrade)
+          // 二次总结成功时正文就是总结，再声明一次是冗余；只有失败回退时才值得占一行
+          if (summaryNote && /未生效/.test(summaryNote)) lines.push("- ⚠️ " + summaryNote)
           lines.push("")
           if (summaryText) {
             // 主报告 = 二次总结（观点先行）；各阶段原文另存，避免冗长与重复
@@ -6589,12 +6870,13 @@ function apply(ctx, config) {
           outLines.push("# 投研流水线报告")
           outLines.push("")
           outLines.push("- 模式：" + mode)
-          outLines.push("- 时间：" + stamp)
+          outLines.push("- 时间：" + prettyStamp(d))
           outLines.push("- 问题：" + question)
           if (context) { outLines.push("- 上下文：" + context.slice(0, 200).replace(/\n/g, " ")) }
-          outLines.push("- 模型路由：" + roleCodes.map((c) => c + "=" + formatRoute(chosenRoutes[c])).join(" ｜ "))
-          for (const n of routeNotes) outLines.push("- 路由提示：" + n)
-          if (summaryNote) outLines.push("- 报告处理：" + summaryNote)
+          outLines.push("- 模型：" + summarizeModelLine(roleCodes.map((c) => ({ code: c, route: formatRoute(chosenRoutes[c]) }))))
+          const outDegrade = degradationSummary(routeNotes)
+          if (outDegrade) outLines.push("- ⚠️ 路由降级：" + outDegrade)
+          if (summaryNote && /未生效/.test(summaryNote)) outLines.push("- ⚠️ " + summaryNote)
           outLines.push("")
           if (summaryText) {
             outLines.push(summaryText)
@@ -6744,6 +7026,26 @@ function apply(ctx, config) {
     if (typeof tick.unref === "function") tick.unref()
     return () => { clearTimeout(boot); clearInterval(tick) }
   }, "dsh-invest: live-watch auto")
+
+  ctx.effect(() => {
+    // 公众号日报每日 08:45 采集；失败按 30s/2min/5min 退避，不在频控时每分钟硬撞。
+    // 未配置不消耗时段；睡眠/唤醒漏拍可补跑。node --test 下 effect 会立即执行，必须早退。
+    if (process.env.NODE_TEST_CONTEXT || process.env.DSH_INVEST_WECHAT === "0") return () => {}
+    const scheduledCollect = wechat.createWechatScheduler(
+      () => wechat.collect({}),
+      (date) => runWechatSummaries(date),
+    )
+    const maybeCollect = async () => {
+      const cfg = await wechat.loadConfig()
+      if (!wechat.isWechatConfigured(cfg)) return
+      await scheduledCollect()
+    }
+    const boot = setTimeout(() => { void maybeCollect() }, 40000)
+    const tick = setInterval(() => { void maybeCollect() }, 30000)
+    if (typeof boot.unref === "function") boot.unref()
+    if (typeof tick.unref === "function") tick.unref()
+    return () => { clearTimeout(boot); clearInterval(tick) }
+  }, "dsh-invest: wechat daily")
 
   ctx.effect(() => {
     const disposers = routes.map((route) => ctx.webServer.register(route))

@@ -272,8 +272,12 @@ export interface PreparedScreenshot {
   finalBytes: number;
 }
 
+// 后端视觉模型只认这三种；iPhone 相册直出是 HEIC，体积可能很小但原样透传会被拒，
+// 所以「体积够小」只是必要条件，还必须 mime 在白名单内才允许直接上传。
+const SCREENSHOT_SAFE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
 export async function prepareScreenshotForUpload(file: File): Promise<PreparedScreenshot> {
-  if (file.size <= SCREENSHOT_TARGET_BYTES) {
+  if (file.size <= SCREENSHOT_TARGET_BYTES && SCREENSHOT_SAFE_MIME.has(file.type)) {
     return { base64: await fileToBase64(file), mimeType: file.type, compressed: false, originalBytes: file.size, finalBytes: file.size };
   }
   const bitmap = await createImageBitmap(file);
@@ -420,7 +424,7 @@ function importSources(state: AppState): string {
      <div class="source-grid">
        <article class="source-card"><div class="source-card-head"><span class="source-icon">${icon('image', 19)}</span><div><h3>截图上传</h3><p>支持 PNG / JPEG / WebP，提交后由后端识别。</p></div></div>
          ${analysisBusy ? `<div class="inline-warning">${icon('alert', 15)}分析任务进行中，模型暂不可用，请稍后再导入截图</div>` : ''}
-         <label class="button button-secondary source-upload ${busy || analysisBusy ? 'is-disabled' : ''}">${state.holdingsImporting === 'screenshot' ? '<span class="spinner"></span>正在识别' : `${icon('upload', 14)}选择持仓截图`}<input type="file" data-holdings-file="screenshot" accept="image/png,image/jpeg,image/webp" ${busy || analysisBusy ? 'disabled' : ''} hidden /></label>
+         <label class="button button-secondary source-upload ${busy || analysisBusy ? 'is-disabled' : ''}">${state.holdingsImporting === 'screenshot' ? '<span class="spinner"></span>正在识别' : `${icon('upload', 14)}选择持仓截图`}<input type="file" data-holdings-file="screenshot" accept="image/*" ${busy || analysisBusy ? 'disabled' : ''} hidden /></label>
          <p class="field-help">识别可能需要 1–2 分钟，请勿重复提交；原图不留档，失败会显示后端具体原因。</p></article>
        <article class="source-card"><div class="source-card-head"><span class="source-icon">${icon('file', 19)}</span><div><h3>东财 CSV 上传</h3><p>上传交割单，后端按 GB18030 字节内容解析。</p></div></div>
          <label class="button button-secondary source-upload ${busy ? 'is-disabled' : ''}">${state.holdingsImporting === 'csv' ? '<span class="spinner"></span>正在解析' : `${icon('upload', 14)}选择东财 CSV`}<input type="file" data-holdings-file="csv" accept=".csv,text/csv" ${busy ? 'disabled' : ''} hidden /></label>

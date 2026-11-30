@@ -179,7 +179,7 @@ test('实盘绩效：缺 totals 视为不可用，不冒充空数据', async () 
 test('两条路由都只许 GET 且仅 loopback', async () => {
   for (const route of ['/dsh-invest/api/strategy-trials', '/dsh-invest/api/real-performance']) {
     assert.equal((await call(route, { method: 'POST' })).status, 405, route + ' POST')
-    assert.equal((await call(route, { remote: '10.0.0.7' })).status, 403, route + ' 非 loopback')
+    assert.equal((await call(route, { remote: '203.0.113.7' })).status, 403, route + ' 非 loopback')
   }
 })
 
