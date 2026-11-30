@@ -741,7 +741,7 @@ function apply(ctx, config) {
   const emptyWatch = (code, name) => ({
     code, name: name || code, state: "观察",
     watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: "", thesis: "", stance: "观察", target: null, stop: null, created_at: null, last_conclusion_ts: null },
-    position: { cost: null, shares: null, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+    position: { cost: null, shares: null, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null, target_qty: null, stop_qty: null, target_2: null, target_2_qty: null, target_3: null, target_3_qty: null },
     monitor: { current_price: null, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: "", last_signal_at: null },
   })
   // 结论流水不带 name，观察档案建档时 name 会退化成代码；读写时统一用 names.json 补全
@@ -809,6 +809,16 @@ function apply(ctx, config) {
     if (target !== null && (cost === null || target > cost) && value >= target) return `不低于止盈目标 ${target}，不能作为止损价`
     return ""
   }
+  // 加仓区间校验：只保证「正价格 + 下沿 < 上沿」。
+  // 不拿清仓线/现价当门槛——加仓区本来就落在现价下方，越拦越空（2026-11-30 用户决定）。
+  const addZoneIssue = (low, high) => {
+    const lo = wNum(low), hi = wNum(high)
+    if (lo !== null && lo <= 0) return "加仓下沿必须是正价格"
+    if (hi !== null && hi <= 0) return "加仓上沿必须是正价格"
+    if (lo !== null && hi !== null && lo >= hi) return `加仓下沿 ${lo} 不低于上沿 ${hi}`
+    return ""
+  }
+
   /** 存量脏数据（止盈 ≤ 成本 / ≤ 止损）不得再参与止盈信号比对 */
   const positionLevelSane = (pos) => {
     const target = wNum(pos.target), stop = wNum(pos.stop), cost = wNum(pos.cost)
@@ -934,6 +944,22 @@ function apply(ctx, config) {
             pos[field] = b[field]
             changed = true
           }
+        }
+        // 加仓区间：持有期结论里的买区就是回踩加仓区。原来只在「观察」态写，
+        // 一转为持有就再也不更新，加仓区间永远是「待补录」（2026-11-30 补）。
+        const lo = typeof b.buy_low === "number" ? b.buy_low : null
+        const hi = typeof b.buy_high === "number" ? b.buy_high : null
+        if (lo !== null || hi !== null) {
+          const issue = addZoneIssue(lo !== null ? lo : pos.add_low, hi !== null ? hi : pos.add_high)
+          if (issue) {
+            const ignored = Array.isArray(pos.sync_ignored) ? pos.sync_ignored : (pos.sync_ignored = [])
+            ignored.unshift({ ts: now, field: "add", value: lo !== null ? lo : hi, stance, reason: issue })
+            pos.sync_ignored = ignored.slice(0, 6)
+          } else {
+            if (lo !== null) pos.add_low = lo
+            if (hi !== null) pos.add_high = hi
+          }
+          changed = true
         }
         if (b.invalidate_if) it.watch.invalidate_if = String(b.invalidate_if).slice(0, 300)
         it.watch.last_conclusion_ts = now
@@ -5956,7 +5982,7 @@ function apply(ctx, config) {
           // 持有区字段（stop/target/add/trim/trailing）
           if (body.position && typeof body.position === "object") {
             const pos = it.position
-            for (const k of ["cost", "shares", "stop", "target", "add_low", "add_high", "trim_line", "trailing_stop"]) {
+            for (const k of ["cost", "shares", "stop", "target", "add_low", "add_high", "trim_line", "trailing_stop", "target_qty", "stop_qty", "target_2", "target_2_qty", "target_3", "target_3_qty"]) {
               if (body.position[k] !== undefined) pos[k] = wNum(body.position[k])
             }
           }

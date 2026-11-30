@@ -349,3 +349,20 @@ test('合法止盈（高于成本与止损）照常触发提醒，行为不回�
   assert.ok(targetAlert, '合法止盈目标仍应触发提醒')
   assert.match(targetAlert.message, /止盈提醒/)
 })
+test('watchlist/update 支持保存分批止盈与执行股数（白名单不得静默丢弃）', async (t) => {
+  const h = makeHarness([watchItem('600004.SH', '分批样例', '持有', {}, { cost: 10, shares: 1000, stop: 9, target: 12 })])
+  t.after(h.cleanup)
+
+  const saved = await h.call('POST', '/dsh-invest/api/watchlist/update', {
+    code: '600004.SH',
+    position: { target_qty: 500, target_2: 13.5, target_2_qty: 300, target_3: 15, target_3_qty: 200, stop_qty: 400 },
+  })
+  assert.equal(saved.status, 200)
+  const pos = h.readWatchlistFile().items[0].position
+  assert.equal(pos.target_qty, 500, '止盈执行股数必须落库')
+  assert.equal(pos.stop_qty, 400, '止损股数必须落库')
+  assert.equal(pos.target_2, 13.5)
+  assert.equal(pos.target_2_qty, 300)
+  assert.equal(pos.target_3, 15)
+  assert.equal(pos.target_3_qty, 200)
+})

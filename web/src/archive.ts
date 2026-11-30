@@ -7,7 +7,7 @@ import { codeEntries, recordsForCode, reportForRun, runsForCode, sortConclusions
 import { latestReportForCode } from './run-history';
 import type { AppState } from './state';
 import type { ConclusionRecord, WatchAlert, WatchlistItem } from './types';
-import { alertMessageWithQty, alertQty, alertQtyIsCurrent, exitQtyLabel, positionTargetSane, watchDistance, watchDistLabel, watchDistSwitch } from './watch-metrics';
+import { alertMessageWithQty, alertQty, alertQtyIsCurrent, exitQtyLabel, positionTargetSane, targetPlan, watchDistance, watchDistLabel, watchDistSwitch } from './watch-metrics';
 
 /** 提醒类型 → 中文标签（止盈/止损/买入…） */
 const ALERT_KIND_LABEL: Record<string, string> = {
@@ -154,6 +154,9 @@ function monitorPanel(state: AppState, code: string): string {
     <button class="button button-secondary" data-action="quick-check" data-code="${escapeHtml(code)}">${icon('sparkles', 14)} 个股快检</button>
     <button class="button button-secondary" data-action="watch-toggle-edit">${state.watchEditOpen ? '收起编辑' : '编辑规则'}</button>
   </div>`;
+  // 分批止盈计划：只在持有态算；观察期还没有持仓股数，算金额没有意义
+  const plan = it.state === '持有' ? targetPlan(it) : null;
+  const stopLossNote = plan && plan.stopLoss !== null ? '（全清约亏 ' + formatNumber(Math.abs(plan.stopLoss)) + ' 元）' : '';
   const facts: Array<[string, string]> = it.state === '观察'
     ? [['买入区间', (w.buy_low !== null && w.buy_high !== null) ? (w.buy_low + ' ~ ' + w.buy_high) : '待补录'],
        ['理想买点 / 购买仓位数', v(w.ideal_buy) + ' / ' + (typeof w.buy_qty === 'number' && Number.isFinite(w.buy_qty) ? w.buy_qty + ' 股' : '待定')],
@@ -165,7 +168,7 @@ function monitorPanel(state: AppState, code: string): string {
        ['建仓线 / 理想买点', ((w.buy_low !== null && w.buy_high !== null) ? (w.buy_low + ' ~ ' + w.buy_high) : '待补录') + ' / ' + v(w.ideal_buy)],
        // 止盈价倒挂（低于成本/止损）时直接标注，不当作正常目标展示（v0.53.0）
        ['止盈目标 / 卖出', ((p.target !== null && !positionTargetSane(it)) ? `${v(p.target)}（价位异常）` : v(p.target)) + ' · ' + exitQtyLabel(p.target_qty, p.shares)],
-       ['止损价 / 止损量', v(p.stop) + ' · ' + exitQtyLabel(p.stop_qty, p.shares)],
+       ['止损价 / 止损量', v(p.stop) + ' · ' + exitQtyLabel(p.stop_qty, p.shares) + stopLossNote],
        ['加仓区间', (p.add_low !== null && p.add_high !== null) ? (p.add_low + ' ~ ' + p.add_high) : '待补录'],
        ['减仓线 / 移动止盈', v(p.trim_line) + ' / ' + v(p.trailing_stop)],
        ['失效条件', w.invalidate_if || '—']];
@@ -175,7 +178,20 @@ function monitorPanel(state: AppState, code: string): string {
     : '';
   const ignored = Array.isArray(p.sync_ignored) ? p.sync_ignored.slice(0, 3) : [];
   const ignoredBar = ignored.length
-    ? `<div class="watch-sync-ignored"><small>近期有 ${ignored.length} 条结论价位因语义异常未写入（如低于成本的止盈价），原始值保留在结论库：</small>${ignored.map((g) => `<small>${escapeHtml(g.field === 'target' ? '目标' : '止损')} ${escapeHtml(String(g.value))}（${escapeHtml(g.reason)}）</small>`).join('')}</div>`
+    ? `<div class="watch-sync-ignored"><small>近期有 ${ignored.length} 条结论价位因语义异常未写入（如低于成本的止盈价），原始值保留在结论库：</small>${ignored.map((g) => `<small>${escapeHtml(({ target: '目标', stop: '止损', add: '加仓' } as Record<string, string>)[g.field] || g.field)} ${escapeHtml(String(g.value))}（${escapeHtml(g.reason)}）</small>`).join('')}</div>`
+    : '';
+  // 分批止盈计划表：价位 × 股数 → 金额与盈亏，顺带暴露「没排完 / 排超了」（2026-11-30）
+  const planHtml = plan && plan.tiers.length
+    ? '<div class="watch-plan"><div class="watch-plan-head"><span>分批止盈计划</span><small>'
+      + (plan.totalAmount !== null ? '合计卖出 ' + plan.totalQty + ' 股 / ' + formatNumber(plan.totalAmount) + ' 元' : '填了价位与股数后自动算金额')
+      + (plan.restQty !== null && plan.restQty > 0 ? ' · 未排 ' + plan.restQty + ' 股' : '')
+      + (plan.overQty > 0 ? ' · 超排 ' + plan.overQty + ' 股' : '') + '</small></div>'
+      + '<div class="table-scroll"><table class="data-table"><thead><tr><th>档位</th><th>价位</th><th>卖出股数</th><th>卖出金额</th><th>相对成本盈亏</th></tr></thead><tbody>'
+      + plan.tiers.map((t) => '<tr' + (t.issue ? ' class="plan-issue"' : '') + '><td>第 ' + t.tier + ' 档' + (t.issue ? ' <small>' + escapeHtml(t.issue) + '</small>' : '') + '</td><td>'
+        + escapeHtml(v(t.price)) + '</td><td>' + escapeHtml(v(t.qty)) + '</td><td>'
+        + (t.amount === null ? '—' : formatNumber(t.amount)) + '</td><td>'
+        + (t.pnl === null ? '—' : (t.pnl >= 0 ? '+' : '') + formatNumber(t.pnl)) + '</td></tr>').join('')
+      + '</tbody></table></div></div>'
     : '';
   const factsHtml = `<div class="watch-facts">${facts.map(([k, value]) => `<div class="watch-fact"><small>${escapeHtml(k)}</small><strong>${escapeHtml(value)}</strong></div>`).join('')}</div>`;
   const signalHtml = alerts.length
@@ -200,7 +216,11 @@ function monitorPanel(state: AppState, code: string): string {
       ${watchField('成本', 'pos.cost', p.cost)}
       ${watchField('股数', 'pos.shares', p.shares)}
       ${watchField('目标价（止盈）', 'pos.target', p.target)}
-      ${watchField('止盈卖出股数', 'pos.target_qty', p.target_qty, '留空＝整仓')}
+      ${watchField('止盈卖出股数', 'pos.target_qty', p.target_qty, '留空＝吃下其余（无后续档即整仓）')}
+      ${watchField('第2档止盈价', 'pos.target_2', p.target_2, '留空＝不分批')}
+      ${watchField('第2档股数', 'pos.target_2_qty', p.target_2_qty, '留空＝这一档不排')}
+      ${watchField('第3档止盈价', 'pos.target_3', p.target_3)}
+      ${watchField('第3档股数', 'pos.target_3_qty', p.target_3_qty, '留空＝这一档不排')}
       ${watchField('止损股数', 'pos.stop_qty', p.stop_qty, '留空＝整仓')}
       ${watchField('止损价', 'pos.stop', p.stop)}
       ${watchField('加仓下沿', 'pos.add_low', p.add_low)}
@@ -213,7 +233,7 @@ function monitorPanel(state: AppState, code: string): string {
       <button class="button button-secondary" data-action="watch-toggle-edit">取消</button>
     </div></div>` : '';
   const modeRow = `<div class="watch-mode-row">${watchDistSwitch(mode, 'watch-mode-archive')}<span class="field-help">正值＝尚有空间；切换后「监控规则」优先级与距离同步变化，观察标的按买入区间计算</span></div>`;
-  return `<section class="panel watch-monitor">${head}${top}${modeRow}${levelWarning}${factsHtml}${ignoredBar}${signalHtml}${editForm}</section>`;
+  return `<section class="panel watch-monitor">${head}${top}${modeRow}${levelWarning}${factsHtml}${planHtml}${ignoredBar}${signalHtml}${editForm}</section>`;
 }
 
 function archiveDetail(state: AppState): string {

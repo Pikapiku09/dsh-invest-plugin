@@ -87,6 +87,84 @@ export function positionTargetSane(it: WatchlistItem): boolean {
   return true;
 }
 
+/** 分批止盈的一档：价、该档股数、卖出金额、相对成本盈亏 */
+export interface TargetTier {
+  tier: 1 | 2 | 3;
+  price: number | null;
+  qty: number | null;
+  amount: number | null;
+  pnl: number | null;
+  /** 价位顺序或语义异常：照常算钱，但界面标红（不阻止保存） */
+  issue: string;
+}
+
+export interface TargetPlan {
+  tiers: TargetTier[];
+  /** 已排股数 / 金额 / 盈亏（有价有量的档位合计） */
+  totalQty: number;
+  totalAmount: number | null;
+  totalPnl: number | null;
+  /** 未排股数 = 持仓 − 已排；>0 表示还有票没排计划 */
+  restQty: number | null;
+  /** 超排股数 = 已排 − 持仓；>0 表示计划卖超了 */
+  overQty: number;
+  /** 止损全清亏损（负数）；缺成本或止损价时 null */
+  stopLoss: number | null;
+}
+
+/**
+ * 分批止盈计划：第 1 档＝target（留空股数时吃下「其余」——没有 2/3 档即整仓），
+ * 第 2/3 档留空股数＝这一档不排。金额＝价×股，盈亏＝(价−成本)×股。
+ * 只做算术与提示，价位顺序异常不阻止保存（用户 2026-11-30 明确要求）。
+ */
+export function targetPlan(it: WatchlistItem): TargetPlan {
+  const pos = it.position || {};
+  const shares = positive(pos.shares);
+  const cost = positive(pos.cost);
+  const laterQty = (positive(pos.target_2_qty) ?? 0) + (positive(pos.target_3_qty) ?? 0);
+  const firstQty = positive(pos.target_qty) ?? (shares !== null ? Math.max(shares - laterQty, 0) : null);
+  const raw: Array<[1 | 2 | 3, number | null, number | null]> = [
+    [1, positive(pos.target), firstQty],
+    [2, positive(pos.target_2), positive(pos.target_2_qty)],
+    [3, positive(pos.target_3), positive(pos.target_3_qty)],
+  ];
+  const tiers: TargetTier[] = [];
+  let prev = 0;
+  let totalQty = 0;
+  let totalAmount = 0;
+  let totalPnl = 0;
+  let priced = false;
+  for (const [tier, price, qty] of raw) {
+    if (price === null && qty === null) continue;
+    let issue = '';
+    if (price === null) issue = '缺价位';
+    else if (prev > 0 && price <= prev) issue = '低于上一档 ' + prev;
+    else if (tier === 1 && !positionTargetSane(it)) issue = '价位倒挂（低于成本或止损）';
+    let amount: number | null = null;
+    let pnl: number | null = null;
+    if (price !== null && qty !== null) {
+      amount = r2(price * qty);
+      if (cost !== null) pnl = r2((price - cost) * qty);
+      priced = true;
+      totalQty += qty;
+      totalAmount += amount;
+      if (pnl !== null) totalPnl += pnl;
+    }
+    if (price !== null) prev = price;
+    tiers.push({ tier, price, qty, amount, pnl, issue });
+  }
+  const stop = positive(pos.stop);
+  return {
+    tiers,
+    totalQty,
+    totalAmount: priced ? r2(totalAmount) : null,
+    totalPnl: priced && cost !== null ? r2(totalPnl) : null,
+    restQty: shares !== null ? Math.max(shares - totalQty, 0) : null,
+    overQty: shares !== null ? Math.max(totalQty - shares, 0) : 0,
+    stopLoss: stop !== null && cost !== null && shares !== null ? r2((stop - cost) * shares) : null,
+  };
+}
+
 /** 返回距离百分点；缺现价 / 缺阈值 / 非观察持有状态 → null */
 export function watchDistance(it: WatchlistItem, mode: WatchDistMode): number | null {
   const price = positive(it.monitor?.current_price);

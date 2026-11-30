@@ -67,6 +67,14 @@
 .watch-fact { display: flex; flex-direction: column; gap: 4px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); min-width: 0; }
 .watch-fact small { color: var(--muted); font-size: 11px; }
 .watch-fact strong { font-size: 13px; font-weight: 600; line-height: 1.45; word-break: break-word; }
+.watch-plan { margin-bottom: 14px; }
+.watch-plan-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 7px; }
+.watch-plan-head span { font-size: 12px; font-weight: 600; }
+.watch-plan-head small { color: var(--muted); font-size: 11px; }
+.watch-plan .data-table { min-width: 0; }
+.watch-plan .data-table td, .watch-plan .data-table th { padding: 7px 9px; font-size: 12px; }
+.watch-plan tr.plan-issue td { color: #e0876a; }
+.watch-plan tr.plan-issue small { color: #e0876a; font-size: 11px; }
 .watch-alerts { display: flex; flex-direction: column; gap: 7px; }
 .watch-alert { display: flex; justify-content: space-between; gap: 12px; padding: 8px 11px; border-radius: 8px; font-size: 12px; line-height: 1.5; }
 .watch-alert small { color: var(--muted); flex-shrink: 0; }

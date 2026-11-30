@@ -131,3 +131,35 @@ test('持有结论写入价位做语义校验：非法值拒绝并留审计，�
   const lines = fs.readFileSync(conclusionsPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
   assert.equal(lines.filter((l) => l.code === '600011.SH').length, 2)
 })
+test('持有期结论的买区写进加仓区间，顺序异常只拒写并留审计', async () => {
+  fs.writeFileSync(watchlistPath, JSON.stringify({
+    version: 1, updated_at: new Date().toISOString(),
+    items: [{
+      code: '600011.SH', name: '华能国际', state: '持有',
+      watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: '', thesis: '', stance: '持有', target: 9.5, stop: 6.8, created_at: null, last_conclusion_ts: null },
+      position: { cost: 7.375, shares: 2500, stop: 7.5, target: 9.5, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+      monitor: { current_price: 7.79, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+    }],
+  }, null, 2), 'utf8')
+  try { fs.rmSync(conclusionsPath, { force: true }) } catch { /* ignore */ }
+
+  // 买区 7.0~7.2 低于清仓线 7.5：用户 2026-11-30 明确要求照常写入，不拿清仓线当门槛
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"600011.SH","stance":"持有","buy_low":7.0,"buy_high":7.2,"thesis":"回踩加仓","invalidate_if":"无"}')
+  await run({ mode: '个股', question: '华能国际回踩加仓位', roles: ['深度'] })
+  let it = findItem('600011.SH')
+  assert.equal(it.position.add_low, 7.0, '低于清仓线的加仓下沿也应写入')
+  assert.equal(it.position.add_high, 7.2)
+  assert.equal(it.state, '持有', '加仓区同步不得改变档案状态')
+
+  // 下沿 ≥ 上沿：拒写、保留原值、写一条 field=add 的审计
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"600011.SH","stance":"减仓","buy_low":7.4,"buy_high":7.1,"thesis":"区间写反","invalidate_if":"无"}')
+  await run({ mode: '个股', question: '华能国际加仓区复核', roles: ['深度'] })
+  it = findItem('600011.SH')
+  assert.equal(it.position.add_low, 7.0, '非法区间不得覆盖原值')
+  assert.equal(it.position.add_high, 7.2)
+  const ignored = (it.position.sync_ignored || []).filter((row) => row.field === 'add')
+  assert.equal(ignored.length, 1, '应留一条加仓区审计：' + JSON.stringify(it.position.sync_ignored))
+  assert.match(String(ignored[0].reason), /上沿/)
+})
