@@ -993,6 +993,8 @@ export interface WatchPositionSyncIgnored {
 
 export interface WatchPosition {
   cost: number | null; shares: number | null; stop: number | null; target: number | null;
+  /** 止盈卖出股数 / 止损舍弃股数：留空＝整仓（shares）。只有价位没有量无法直接下单（2026-11-30 补） */
+  target_qty?: number | null; stop_qty?: number | null;
   add_low: number | null; add_high: number | null; trim_line: number | null; trailing_stop: number | null;
   sync_ignored?: WatchPositionSyncIgnored[];
 }

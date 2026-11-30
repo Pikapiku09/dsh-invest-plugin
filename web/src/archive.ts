@@ -7,7 +7,7 @@ import { codeEntries, recordsForCode, reportForRun, runsForCode, sortConclusions
 import { latestReportForCode } from './run-history';
 import type { AppState } from './state';
 import type { ConclusionRecord, WatchAlert, WatchlistItem } from './types';
-import { alertMessageWithQty, alertQty, alertQtyIsCurrent, positionTargetSane, watchDistance, watchDistLabel, watchDistSwitch } from './watch-metrics';
+import { alertMessageWithQty, alertQty, alertQtyIsCurrent, exitQtyLabel, positionTargetSane, watchDistance, watchDistLabel, watchDistSwitch } from './watch-metrics';
 
 /** 提醒类型 → 中文标签（止盈/止损/买入…） */
 const ALERT_KIND_LABEL: Record<string, string> = {
@@ -161,9 +161,11 @@ function monitorPanel(state: AppState, code: string): string {
        ['结论目标 / 止损', v(w.target) + ' / ' + v(w.stop)],
        ['失效条件', w.invalidate_if || '—'], ['核心逻辑', w.thesis || '—']]
     : [['成本 / 股数', v(p.cost) + ' / ' + (p.shares !== null ? p.shares + ' 股' : '—')],
+       // 建仓线在持有期同样要可见：只知止盈止损、不知当初买在哪，就判断不了该减还是该扛
+       ['建仓线 / 理想买点', ((w.buy_low !== null && w.buy_high !== null) ? (w.buy_low + ' ~ ' + w.buy_high) : '待补录') + ' / ' + v(w.ideal_buy)],
        // 止盈价倒挂（低于成本/止损）时直接标注，不当作正常目标展示（v0.53.0）
-       ['止盈目标', p.target !== null && !positionTargetSane(it) ? `${v(p.target)}（价位异常）` : v(p.target)],
-       ['止损价', v(p.stop)],
+       ['止盈目标 / 卖出', ((p.target !== null && !positionTargetSane(it)) ? `${v(p.target)}（价位异常）` : v(p.target)) + ' · ' + exitQtyLabel(p.target_qty, p.shares)],
+       ['止损价 / 止损量', v(p.stop) + ' · ' + exitQtyLabel(p.stop_qty, p.shares)],
        ['加仓区间', (p.add_low !== null && p.add_high !== null) ? (p.add_low + ' ~ ' + p.add_high) : '待补录'],
        ['减仓线 / 移动止盈', v(p.trim_line) + ' / ' + v(p.trailing_stop)],
        ['失效条件', w.invalidate_if || '—']];
@@ -198,6 +200,8 @@ function monitorPanel(state: AppState, code: string): string {
       ${watchField('成本', 'pos.cost', p.cost)}
       ${watchField('股数', 'pos.shares', p.shares)}
       ${watchField('目标价（止盈）', 'pos.target', p.target)}
+      ${watchField('止盈卖出股数', 'pos.target_qty', p.target_qty, '留空＝整仓')}
+      ${watchField('止损股数', 'pos.stop_qty', p.stop_qty, '留空＝整仓')}
       ${watchField('止损价', 'pos.stop', p.stop)}
       ${watchField('加仓下沿', 'pos.add_low', p.add_low)}
       ${watchField('加仓上沿', 'pos.add_high', p.add_high)}
@@ -231,7 +235,7 @@ function archiveDetail(state: AppState): string {
     return `<tr data-action="open-run" data-id="${escapeHtml(run.id)}" tabindex="0" class="clickable-row"><td class="table-date">${formatDateTime(run.ts_local || run.created_at, true)}</td><td><span class="mode-tag">${escapeHtml(run.mode || '—')}</span></td><td>${escapeHtml(truncate(run.question || '—', 42))}</td><td>${formatDuration(run.elapsed_ms)}</td><td>${runStatusBadge(run)}</td><td class="table-action"><span class="row-actions">${askButton}<button class="icon-button small" data-action="open-run" data-id="${escapeHtml(run.id)}" title="打开报告全文" aria-label="打开报告全文">${icon('external', 14)}</button></span></td></tr>`;
   }).join('');
   const latestReport = latestReportForCode(state.index, code);
-  return `<div class="archive-detail"><section class="panel symbol-summary"><div><div class="symbol-code">${escapeHtml(displayName)} <small>${escapeHtml(code)}</small></div><p>${position ? `${escapeHtml(displayName)} · ${position.shares !== undefined ? `持仓 ${formatNumber(position.shares)} 股` : '在持仓账本中'} · 成本 ${escapeHtml(position.cost ?? '—')}` : '当前不在实时持仓账本中'}</p></div><div class="symbol-metrics"><span><b>${records.length}</b> 条结论</span><span><b>${runs.length}</b> 次相关运行</span>${records[0] ? '<span class="symbol-stance">' + stanceBadge(records[0].stance) + '</span><div class="symbol-levels"><span>目标 <b>' + escapeHtml(records[0].target ?? '—') + '</b></span><span>止损 <b>' + escapeHtml(records[0].stop ?? '—') + '</b></span></div>' : ''}</div>
+  return `<div class="archive-detail"><section class="panel symbol-summary"><div><div class="symbol-code">${escapeHtml(displayName)} <small>${escapeHtml(code)}</small></div><p>${position ? `${escapeHtml(displayName)} · ${position.shares !== undefined ? `持仓 ${formatNumber(position.shares)} 股` : '在持仓账本中'} · 成本 ${escapeHtml(position.cost ?? '—')}` : '当前不在实时持仓账本中'}</p></div><div class="symbol-metrics"><span><b>${records.length}</b> 条结论</span><span><b>${runs.length}</b> 次相关运行</span>${records[0] ? '<span class="symbol-stance">' + stanceBadge(records[0].stance) + '</span><div class="symbol-levels"><span>结论目标 <b>' + escapeHtml(records[0].target ?? '—') + '</b></span><span>结论止损 <b>' + escapeHtml(records[0].stop ?? '—') + '</b></span></div>' : ''}</div>
     <div class="symbol-actions"><button class="button button-secondary" data-action="ask-latest-report" data-code="${escapeHtml(code)}" ${latestReport ? '' : 'disabled title="该标的还没有归档报告"'}>${icon('chat', 15)}个股知识库</button><button class="button button-secondary" data-action="compare-add" data-code="${escapeHtml(code)}" title="把这只票填进「个股知识库 → 对比」的空槽，再选一只即可同口径对比">${icon('layers', 15)}加入对比</button></div></section>
     ${monitorPanel(state, code)}
     <div class="fund-page-actions"><button class="button button-secondary" data-action="fundamentals-refresh" data-code="${escapeHtml(code)}" title="强制重拉全市场快照后重算该标的的基本面评级（首次可能较慢）">${icon('chart', 15)}刷新基本面</button></div>

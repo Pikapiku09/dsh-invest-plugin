@@ -20,6 +20,29 @@ export function alertQty(alert: WatchAlert, items: WatchlistItem[]): number | nu
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
 }
 
+/**
+ * 止盈/止损的执行股数文案：填了用填的，没填按整仓并注明，两者都缺才说待录。
+ * 只有价位没有数量时，「止盈 17.06」这句无法转成下单动作。
+ */
+export function exitQtyLabel(planned: number | null | undefined, shares: number | null | undefined): string {
+  const total = typeof shares === 'number' && Number.isFinite(shares) && shares > 0 ? shares : null;
+  const explicit = typeof planned === 'number' && Number.isFinite(planned) && planned > 0 ? planned : null;
+  const use = explicit ?? total;
+  if (use === null) return '股数待录';
+  if (total === null) return `${use} 股`;
+  const pct = Math.round((use / total) * 100);
+  return pct < 100 ? `${use} 股（${pct}%）` : `${use} 股（整仓）`;
+}
+
+/** 止盈/止损类提醒补一句「要动多少股」，其余类型不追加 */
+function exitSuffix(alert: WatchAlert, items: WatchlistItem[]): string {
+  if (alert.kind !== 'target' && alert.kind !== 'stop') return '';
+  const pos = items.find((candidate) => candidate.code === alert.code)?.position;
+  if (!pos) return '';
+  const label = exitQtyLabel(alert.kind === 'target' ? pos.target_qty : pos.stop_qty, pos.shares);
+  return label === '股数待录' ? '' : ` → ${alert.kind === 'target' ? '卖出' : '止损'} ${label}`;
+}
+
 /** 该提醒是否为「历史提醒 + 当前仓位」的补全值（需在界面上标注「当前」） */
 export function alertQtyIsCurrent(alert: WatchAlert): boolean {
   return !(typeof alert.qty === 'number' && Number.isFinite(alert.qty));
@@ -28,10 +51,11 @@ export function alertQtyIsCurrent(alert: WatchAlert): boolean {
 /** 提醒正文：历史提醒缺仓位数时追加「当前持仓 N 股」；新提醒原文已含则不重复 */
 export function alertMessageWithQty(alert: WatchAlert, items: WatchlistItem[]): string {
   const message = String(alert.message || '');
-  if (/仓位数/.test(message)) return message;
+  const suffix = exitSuffix(alert, items);
+  if (/仓位数/.test(message)) return message + suffix;   // 原文的「仓位数」是持仓总量，仍需补执行股数
   const qty = alertQty(alert, items);
-  if (qty === null) return message;
-  return message + (BUY_KINDS.has(alert.kind) ? `（计划买入 ${qty} 股 · 当前档案）` : `（当前持仓 ${qty} 股）`);
+  if (qty === null) return message + suffix;
+  return message + (BUY_KINDS.has(alert.kind) ? `（计划买入 ${qty} 股 · 当前档案）` : `（当前持仓 ${qty} 股）`) + suffix;
 }
 
 export const WATCH_DIST_MODES: { id: WatchDistMode; label: string }[] = [
