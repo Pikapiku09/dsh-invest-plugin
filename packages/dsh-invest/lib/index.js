@@ -3901,7 +3901,7 @@ function apply(ctx, config) {
     const market = await marketRegime()
     const wl = await readWatchlist()
     const list = (Array.isArray(wl.items) ? wl.items : []).filter((it) =>
-      it && /^\d{6}\.(SH|SZ|BJ)$/.test(String(it.code || "").toUpperCase()) && it.state !== "已移除")
+      it && /^\d{6}\.(SH|SZ|BJ)$/.test(String(it.code || "").toUpperCase()) && (it.state === "观察" || it.state === "持有"))
     const concl = await liveLatestConclusions(list.map((it) => it.code))
     const ledger = await readHoldingsDoc()
     const acc = ledger && ledger.account && typeof ledger.account === "object" ? ledger.account : {}

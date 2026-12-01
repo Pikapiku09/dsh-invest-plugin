@@ -206,6 +206,30 @@ test('GET /decisions：价格已涨出买区上沿 → 计划失效，不改成�
   assert.equal(json.items[0].action, '计划失效')
 })
 
+test('已清仓 / 已移除不进今日行动卡：档案状态不该继续派执行动作', async (t) => {
+  freeze(t)
+  // 现象：三只早已清仓的票仍在行动卡里要求「接受/放弃」——档案已标已清仓，决策层只挡了已移除
+  const mk = (code, name, state) => {
+    const it = watchItem(code, name,
+      { buy_low: 9.5, buy_high: 10.5, stop: 9, target: 13, stance: '看多', buy_qty: 500, watch_until: futureYmd(5), trigger: { kind: 'zone', low: 9.5, high: 10.5, reference: null } },
+      {}, { current_price: 10, refreshed_at: nowIso() })
+    it.state = state
+    return it
+  }
+  const h = makeHarness({
+    items: [
+      mk('600519.SH', '贵州茅台', '持有'),
+      mk('603606.SH', '东方电缆', '已清仓'),
+      mk('600011.SH', '华能国际', '已移除'),
+    ],
+  })
+  t.after(h.cleanup)
+  const { status, json } = await h.call('GET', '/dsh-invest/api/decisions')
+  assert.equal(status, 200)
+  // 在管 = 持有 / 观察：清仓与移除的标的只留在档案里，不再进执行队列
+  assert.deepEqual(json.items.map((it) => it.code), ['600519.SH'])
+})
+
 test('POST /decisions/confirm：只记意向、不改账本；同签名重复确认不重复写', async (t) => {
   freeze(t)
   const h = makeHarness()
