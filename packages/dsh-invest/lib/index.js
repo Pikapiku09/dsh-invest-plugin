@@ -7,17 +7,62 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, renderThemeExposure, renderThemeBudget } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, renderThemeExposure, renderThemeBudget } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
 import { buildCuratePrompt, sanitizeCurated, validateCurated, rawTimelineMarkdown } from "./stock-curator.js"
 import {
   DAO_COACH_LABEL, normalizeDaoStore, upsertDaoItem, deleteDaoItem, selectDaoEntries,
-  buildDaoBlock, buildDaoBlocks, daoStats, buildCoachPrompt, buildDistillPrompt, parseDistillJson, draftFromText,
+  buildDaoBlock, buildDaoBlocks, daoStats, buildCoachPrompt, buildDistillPrompt, parseDistillJson, parseDistillDrafts,
+  routeDaoPerspective, normalizeCoachPersona, draftFromText,
 } from "./dao.js"
 import { num, dedupeByCode, latestDisclosedPeriod, buildFundamentals, CAVEAT, MIN_PEERS } from "./fundamentals.js"
 import * as wechat from "./wechat.js"
+import { evaluateAction, PILOT_PCT, SINGLE_STOCK_CAP_PCT, LOT_SIZE, SNAPSHOT_MAX_AGE_MS, SNAPSHOT_MAX_FUTURE_MS } from "./decision.js"
+import { regimeAt as marketRegimeAt, rhythmOf } from "./market-regime.js"
+import { createStopReview, markReviewed, mergeStopReviews, dueStopReviews, reviewStatus } from "./stop-review.js"
+import { computeOpportunityCost } from "./opportunity.js"
+
+// ── 今日行动卡：签名与触发判定（纯函数；接口、盘中 tick、日检共用同一口径） ──
+// 签名 = 标的 + 结论时间 + 触发区间 + 有效期。任一变化即「计划版本变更」：
+// 旧意向不会被套用到新计划上，幂等键也因此天然隔离新旧计划。
+// 行动推导公式版本：口径变了就换版本号，历史意向才能判断「当时按哪套算法算的」
+export const DECISION_FORMULA_VERSION = "action-v1"
+
+export function decisionSignature(code, conclusion) {
+  const c = conclusion && typeof conclusion === "object" ? conclusion : {}
+  const t = c.trigger && typeof c.trigger === "object" ? c.trigger : {}
+  const part = (v) => (v === null || v === void 0 ? "" : String(v))
+  return [String(code || "").toUpperCase(), part(c.ts), part(t.kind), part(t.low), part(t.high), part(c.watch_until)].join("|")
+}
+
+// 触发判定只认「带真实抓取时间的可信报价」：at 缺失/不可解析一律不匹配，
+// 不拿当前时间冒充新鲜度（否则收盘后或行情故障时会造出可执行假信号）。
+export function decisionTriggerMatch(input) {
+  const src = input && typeof input === "object" ? input : {}
+  const out = { matched: false, reason: "", signature: String(src.signature || ""), price: null, at: null }
+  const trigger = src.trigger && typeof src.trigger === "object" ? src.trigger : null
+  if (!trigger || (trigger.kind !== "zone" && trigger.kind !== "pullback_confirm")) { out.reason = "trigger_invalid"; return out }
+  const low = Number(trigger.low)
+  const high = Number(trigger.high)
+  if (!Number.isFinite(low) || !Number.isFinite(high) || low <= 0 || high <= 0 || low > high) { out.reason = "trigger_invalid"; return out }
+  if (src.requireSession === true && src.inSession !== true) { out.reason = "off_session"; return out }
+  const price = Number(src.price)
+  if (!Number.isFinite(price) || price <= 0) { out.reason = "quote_missing"; return out }
+  out.price = price
+  if (!src.at) { out.reason = "quote_time_unknown"; return out }
+  const atMs = Date.parse(src.at)
+  const nowMs = Date.parse(src.now)
+  if (!Number.isFinite(atMs) || !Number.isFinite(nowMs)) { out.reason = "quote_time_unknown"; return out }
+  out.at = String(src.at)
+  if (nowMs - atMs > SNAPSHOT_MAX_AGE_MS) { out.reason = "quote_stale"; return out }
+  if (atMs - nowMs > SNAPSHOT_MAX_FUTURE_MS) { out.reason = "quote_future"; return out }
+  if (price < low) { out.reason = "below_zone"; return out }
+  if (price > high) { out.reason = "above_zone"; return out }
+  out.matched = true
+  return out
+}
 
 // 插件配置：路由预置档 + 按角色覆盖（写在 profile 的 cordis.patch.yml 的 - id: invest → config）
 const Config = z.object({
@@ -306,6 +351,10 @@ function apply(ctx, config) {
   // 超时会 dispose 子代理并自动回退原文。运行时可在 settings.json 用 "summaryTimeoutMs"（毫秒）覆盖，改配置无需重启插件。
   const SUMMARY_TIMEOUT_MS = STAGE_TIMEOUT_MS
   const CONCLUSIONS_LOG = BASE_DIR + "/.dsh-invest/store/conclusions.jsonl"
+  // 今日行动卡的意向与评估留痕：kind=intent 是用户决策（只记意向，不改账本），kind=eval 是每次重算快照
+  const DECISIONS_LOG = BASE_DIR + "/.dsh-invest/store/decisions.jsonl"
+  // 止损人工复核（P2）：只记「为什么不按机械止损」，不改档案止损价、不改账本
+  const STOP_REVIEWS_FILE = BASE_DIR + "/.dsh-invest/store/stop-reviews.json"
   // 标的档案（观察 + 持仓统一监控）：code 唯一，状态机 观察→持有→已清仓→已移除
   const WATCHLIST_FILE = BASE_DIR + "/.dsh-invest/store/watchlist.json"
   // 监控提醒事件日志（每次触发的信号追加，供工作台内提醒与防重复）
@@ -350,7 +399,6 @@ function apply(ctx, config) {
   }
   // 主题集中度 → Markdown 段（实现在 pure.js 的 renderThemeExposure，便于单测断言真实注入文本）
   const formatThemeExposure = (doc, positions, totalAsset) => renderThemeExposure(doc, positions, totalAsset, THEMES_FILE)
-
 
   // 读取账本 → 紧凑 Markdown 摘要（不存在/损坏时返回空串，绝不阻断流水线）
   const readHoldingsBlock = async () => {
@@ -660,9 +708,13 @@ function apply(ctx, config) {
   // 选股师给的候选会被总判断师的 3 条完全覆盖，是真实的数据遗漏点。
   // 新口径：**收集所有成功阶段**的结构化结论，同一标的后出现的阶段覆盖前面的（下游更权威），
   // 去重后最多 20 个标的；同时记录 runId / stage / report，保证每条回测数据都可溯源。
+  // 返回诊断 { written, failed, error, syncError, issues }：以前返回条数，写失败/同步失败都被
+  // catch 静默吞成 0，用户看不出「结论存了没有、档案跟上没有」。现在失败原因必须回传给调用方与 runLog。
   const persistConclusions = async (mode, question, callId, outputs, reports, policy) => {
+    const diag = { written: 0, failed: 0, error: "", syncError: "", issues: [] }
+    const note = (msg) => { if (diag.issues.length < 8 && diag.issues.indexOf(msg) < 0) diag.issues.push(msg) }
     const fs = hostService(ctx, "fs")
-    if (fs === void 0) return 0
+    if (fs === void 0) { diag.error = "fs 服务不可用"; return diag }
     const byCode = new Map()
     let anyBlock = false
     for (const o of outputs) {
@@ -670,14 +722,19 @@ function apply(ctx, config) {
       const parsed = parseConclusionBlocks(o.text)
       if (!parsed.length) continue
       anyBlock = true
-      for (const b of parsed) {
-        const code = String(b.code || "").trim().toUpperCase()
-        if (!/^\d{6}\.(SH|SZ|BJ)$/.test(code)) continue
+      for (const raw of parsed) {
+        // 归一在写库前一次做掉：立场别名、期限、触发条件结构，下游不再各猜一遍
+        const { conclusion: b, issues } = normalizeConclusion(raw)
+        const tag = String(raw && raw.code || "").trim().toUpperCase()
+        for (const s of issues) note((tag ? tag + "：" : "") + s)
+        if (!b) { diag.failed += 1; continue }
+        const code = b.code
+        if (!/^\d{6}\.(SH|SZ|BJ)$/.test(code)) { diag.failed += 1; note(code + "：不是个股代码，不建档案"); continue }
         // 后出现的阶段覆盖同标的的旧结论（总判断 > 深度 > 选股）
         byCode.set(code, { block: b, stage: o.stage })
       }
     }
-    if (!anyBlock || !byCode.size) return 0
+    if (!anyBlock || !byCode.size) return diag
     const cNum = (v, lo, hi) => {
       const n = Number(v)
       return (Number.isFinite(n) && n >= lo && n <= hi) ? Math.round(n * 100) / 100 : null
@@ -689,6 +746,9 @@ function apply(ctx, config) {
       return JSON.stringify({
         ts: new Date().toISOString(), mode, question: String(question).slice(0, 200), callId,
         code, stance: b.stance || "未明",
+        // 执行契约（P0）：期限与触发条件落库，行动层据此判断「等什么、等到哪天」
+        watch_until: b.watch_until || null,
+        trigger: b.trigger || null,
         // 来源实例（v0.48.0）：多人共享数据时区分「谁的判断」；旧记录无此字段，回测时归本机
         instance: inst.id,
         // 置信度（v0.45.0 新增）：模型自评 0-1，用于回测做校准分析；历史记录没有此字段
@@ -712,18 +772,25 @@ function apply(ctx, config) {
         const prefix = existing && !existing.endsWith("\n") ? existing + "\n" : existing
         await fs.writeText(target, prefix + lines.join("\n") + "\n", void 0, void 0, policy)
       })
-      // 同步标的档案：只取下游（更权威）阶段的若干条，避免选股候选一次塞几十条进档案
-      try {
-        const STAGE_RANK = { "总判断师": 5, "股票深度分析师": 4, "波段池管理师": 3, "选股分析师": 2, "市场重点消息获取师": 1 }
-        const forSync = entries
-          .slice()
-          .sort((a, b) => (STAGE_RANK[b[1].stage] || 0) - (STAGE_RANK[a[1].stage] || 0))
-          .slice(0, 6)
-          .map(([, it]) => it.block)
-        await syncWatchlistFromConclusions(forSync)
-      } catch (e) { /* 档案同步失败不阻断结论落库 */ }
-      return lines.length
-    } catch (e) { return 0 }
+    } catch (e) {
+      diag.error = String(e && e.message ? e.message : e).slice(0, 200)
+      return diag
+    }
+    diag.written = lines.length
+    // 同步标的档案：只取下游（更权威）阶段的若干条，避免选股候选一次塞几十条进档案
+    // 同步失败不阻断结论落库，但必须带回 syncError（以前静默吞掉，档案没跟上用户毫无感知）
+    try {
+      const STAGE_RANK = { "总判断师": 5, "股票深度分析师": 4, "波段池管理师": 3, "选股分析师": 2, "市场重点消息获取师": 1 }
+      const forSync = entries
+        .slice()
+        .sort((a, b) => (STAGE_RANK[b[1].stage] || 0) - (STAGE_RANK[a[1].stage] || 0))
+        .slice(0, 6)
+        .map(([, it]) => it.block)
+      await syncWatchlistFromConclusions(forSync)
+    } catch (e) {
+      diag.syncError = String(e && e.message ? e.message : e).slice(0, 200)
+    }
+    return diag
   }
 
   // ============ 标的档案（watchlist）：观察 + 持仓统一监控 ============
@@ -740,7 +807,7 @@ function apply(ctx, config) {
   // 空档案骨架
   const emptyWatch = (code, name) => ({
     code, name: name || code, state: "观察",
-    watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: "", thesis: "", stance: "观察", target: null, stop: null, created_at: null, last_conclusion_ts: null },
+    watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: "", thesis: "", stance: "观察", target: null, stop: null, watch_until: null, trigger: null, created_at: null, last_conclusion_ts: null },
     position: { cost: null, shares: null, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null, target_qty: null, stop_qty: null, target_2: null, target_2_qty: null, target_3: null, target_3_qty: null, target_basis: null, stop_basis: null },
     monitor: { current_price: null, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: "", last_signal_at: null },
   })
@@ -839,8 +906,23 @@ function apply(ctx, config) {
     const qtyText = (qty, label) => label + " " + (qty === null ? "待定" : qty + " 股")
     const buyQty = wNum(w.buy_qty)
     if (it.state === "观察") {
-      const lo = wNum(w.buy_low), hi = wNum(w.buy_high)
-      if (lo !== null && hi !== null && p >= lo && p <= hi) {
+      // 期限：观察计划过期后不再报买入；存盘口径可能是 2026-12-31 或 20261231
+      const until = String(w.watch_until || "")
+      const untilYmd = /^\d{4}-\d{2}-\d{2}$/.test(until) ? until.replace(/-/g, "") : (/^\d{8}$/.test(until) ? until : "")
+      // 严格日历：2026-99-99 / 2026-02-30 这类「像日期」的脏值必须拒绝，否则期限形同虚设
+      const calendarOk = (ymd) => {
+        if (!/^\d{8}$/.test(ymd)) return false
+        const iso = ymd.slice(0, 4) + "-" + ymd.slice(4, 6) + "-" + ymd.slice(6, 8)
+        const ms = Date.parse(iso + "T12:00:00+08:00")
+        return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === iso
+      }
+      const expired = Boolean(untilYmd) && (!calendarOk(untilYmd) || untilYmd < localYmd())
+      // 有 trigger 就按 trigger 区间；没有才退回旧买区。脏区间（0/负/倒挂/相等）一律不推买入
+      const trig = (w.trigger && typeof w.trigger === "object") ? w.trigger : null
+      const lo = trig ? wNum(trig.low) : wNum(w.buy_low)
+      const hi = trig ? wNum(trig.high) : wNum(w.buy_high)
+      const zoneOk = lo !== null && hi !== null && lo > 0 && hi > 0 && lo < hi
+      if (!expired && zoneOk && p >= lo && p <= hi) {
         return { key: it.code + "|buy|" + localYmd(), kind: "buy", level: "good", qty: buyQty, message: "【买入提醒】" + nm + " " + it.code + " 现价 " + p + " 落入买入区间 [" + lo + ", " + hi + "]，理想买点 " + f2(wNum(w.ideal_buy)) + "，" + qtyText(buyQty, "购买仓位数") + "。" }
       }
       // 失效：观察标的若设了止损/失效价且现价跌破 → 观察失效（用 watch.stop 作为失效价锚）
@@ -918,8 +1000,13 @@ function apply(ctx, config) {
         w.stance = stance || w.stance
         w.last_conclusion_ts = now
         if (!w.created_at) w.created_at = now
-        if (typeof b.buy_low === "number") w.buy_low = b.buy_low
-        if (typeof b.buy_high === "number") w.buy_high = b.buy_high
+        // 执行契约跟着新一轮计划整体替换：期限、触发条件，以及与之对齐的旧买区。
+        // 新一轮没给触发条件时旧买区必须清空，否则日检会继续按过期买区报警。
+        const trig = (b.trigger && typeof b.trigger === "object") ? b.trigger : null
+        w.trigger = trig
+        w.watch_until = b.watch_until || null
+        if (trig) { w.buy_low = trig.low; w.buy_high = trig.high }
+        else { w.buy_low = null; w.buy_high = null }
         if (typeof b.target === "number") w.target = b.target
         if (typeof b.stop === "number") w.stop = b.stop
         if (b.thesis) w.thesis = String(b.thesis).slice(0, 200)
@@ -2049,14 +2136,9 @@ function apply(ctx, config) {
   // 参数问题（400）与模型问题（503）必须分开：前者改输入就能过，后者重试/换模型才有用
   const daoInputError = (message) => Object.assign(new Error(message), { code: "DAO_INPUT" })
 
-  // 对话人格只认「教练」或五个角色简码，避免前端塞进任意 persona 文本
-  const daoPersona = (raw) => {
-    const value = String(raw || "").trim()
-    if (!value || value === "教练" || value === DAO_COACH_LABEL) return { name: DAO_COACH_LABEL, role: "" }
-    const role = ROLE_MAP[value]
-    if (!role) throw daoInputError("未知的对话人格：" + value.slice(0, 20))
-    return { name: role.name, role: role.code }
-  }
+  // 前台只有一个「悟道教练」入口：历史 persona 值一律归一到教练，不再报 400；
+  // 真正的视角由 routeDaoPerspective(问题) 在 daoChat/daoDistill 内决定。
+  const daoPersona = (raw) => ({ name: normalizeCoachPersona(raw), role: "" })
 
   const daoMessages = (raw) => (Array.isArray(raw) ? raw : [])
     .filter((turn) => turn && typeof turn.text === "string" && turn.text.trim())
@@ -2142,32 +2224,43 @@ function apply(ctx, config) {
     const list = daoMessages(messagesRaw)
     const last = list[list.length - 1]
     if (!last || last.role !== "user") throw daoInputError("请先输入要聊的内容")
-    const persona = daoPersona(personaRaw)
+    // 前台只有一个入口，实际视角按问题自动路由；旧 persona 入参仅作兼容，不参与决策
+    const perspective = routeDaoPerspective(last.text)
+    void daoPersona(personaRaw)
     const cfg = await daoConfig()
     // 教练要能指出「这条纪律是你自己写的」，所以给它看全部条目（按置顶/最近取前 12 条，字数在 prompt 层再收）
     const entries = (await readDaoStore()).items.slice(0, 12)
     const guide = await readDaoGuide()
     const prompt = buildCoachPrompt({
-      personaName: persona.name, personaRole: persona.role,
+      personaName: perspective.personaName, personaRole: perspective.personaRole,
       entries, messages: list.slice(0, -1), question: last.text,
       guide: guide.text,
     })
     const started = Date.now()
     const answer = await runDaoPrompt(prompt, "悟道对话", cfg.timeoutMs, daoAgentOptions(cfg, "chat"))
-    return { answer: String(answer || "").trim(), elapsedMs: Date.now() - started, persona: persona.name }
+    return { answer: String(answer || "").trim(), elapsedMs: Date.now() - started, persona: perspective.personaName }
   }
 
   const daoDistill = async (personaRaw, messagesRaw) => {
     const list = daoMessages(messagesRaw)
     if (!list.length) throw daoInputError("对话为空，没有可沉淀的内容")
-    const persona = daoPersona(personaRaw)
+    // 草稿来源保留实际视角：按对话里最后一次用户提问路由，而不是一律写「悟道教练」
+    const lastUser = list.slice().reverse().find((turn) => turn.role === "user")
+    const perspective = routeDaoPerspective(lastUser ? lastUser.text : (list[list.length - 1] || {}).text)
+    void daoPersona(personaRaw)
     const cfg = await daoConfig()
-    const prompt = buildDistillPrompt({ personaName: persona.name, messages: list.slice(-6) })
+    const prompt = buildDistillPrompt({ personaName: perspective.personaName, messages: list.slice(-6) })
     const text = await runDaoPrompt(prompt, "悟道沉淀", cfg.timeoutMs, daoAgentOptions(cfg, "distill"))
-    // 模型偶尔不按 JSON 交付：降级成「首行标题 + 全文正文」的草稿，用户还能改
-    const draft = parseDistillJson(text) || draftFromText(text)
-    if (!draft) throw daoInputError("模型没有返回可用的条目草稿，请重试或手动填写")
-    return { draft }
+    // 一次提炼 1-3 条：数组/包裹对象/代码块都认，坏草稿当场剔除
+    let drafts = parseDistillDrafts(text, { persona: perspective.personaName })
+    if (!drafts.length) {
+      // 模型偶尔完全不按 JSON 交付：降级成「首行标题 + 全文正文」的一条草稿，用户还能改
+      const fallback = draftFromText(text)
+      if (fallback) drafts = [Object.assign(fallback, { source: "chat", persona: perspective.personaName })]
+    }
+    if (!drafts.length) throw daoInputError("模型没有返回可用的条目草稿，请重试或手动填写")
+    // draft 只是首条副本，给旧前端留短期兼容；新前端读 drafts
+    return { drafts, draft: drafts[0], persona: perspective.personaName }
   }
 
   // ===== 悟道对话任务（v0.81.0）=====
@@ -2192,13 +2285,13 @@ function apply(ctx, config) {
 
   const daoJobView = (job) => (job.status === "running"
     ? { id: job.id, status: "running", elapsedMs: Date.now() - job.startedAt }
-    : { id: job.id, status: job.status, answer: job.answer, elapsedMs: job.elapsedMs, error: job.error })
+    : { id: job.id, status: job.status, answer: job.answer, elapsedMs: job.elapsedMs, error: job.error, persona: job.persona })
 
   /** 起一个后台对话任务：立刻返回任务本身，答案算完后写回 job */
   const startDaoJob = (persona, messages) => {
     pruneDaoJobs()
     const id = "job_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
-    const job = { id, status: "running", startedAt: Date.now(), finishedAt: 0, answer: "", elapsedMs: 0, error: "" }
+    const job = { id, status: "running", startedAt: Date.now(), finishedAt: 0, answer: "", elapsedMs: 0, error: "", persona: "" }
     DAO_JOBS.set(id, job)
     Promise.resolve()
       .then(() => daoChat(persona, messages))
@@ -2206,6 +2299,7 @@ function apply(ctx, config) {
         job.status = "done"
         job.answer = String((result && result.answer) || "")
         job.elapsedMs = Number((result && result.elapsedMs) || 0)
+        job.persona = String((result && result.persona) || "")
       })
       .catch((error) => {
         job.status = "error"
@@ -2547,7 +2641,7 @@ function apply(ctx, config) {
     { id: "portfolio-review", name: "组合体检", description: "持仓消息风险 + 逐只诊断 + 调仓建议", mode: "总判断", roles: ["消息", "深度", "总判断"], preset: "inherit", needsCode: false, placeholder: "", question: "复盘当前持仓账本：先排查持仓相关风险消息，再逐只核对成本、趋势、估值与止损，最后给出持有/加仓/减仓/离场及调仓优先级，并明确与上次结论的差异。{input}" },
     { id: "morning-news", name: "早盘异动", description: "隔夜消息与大盘 → 影响标的行情", mode: "消息", roles: ["消息", "选股"], preset: "fast", needsCode: false, placeholder: "", question: "扫描隔夜消息、政策、大盘情绪及持仓/近期关注标的异动，随后补充受影响标的的最新行情与相对强弱，按可信度和影响排序。{input}" },
     { id: "swing-weekly", name: "波段周检", description: "双池准入复核 → 纸面决策（v3.0）", mode: "波段池", roles: ["波段", "总判断"], sequence: ["波段", "总判断"], preset: "inherit", needsCode: false, placeholder: "", question: "执行本周波段池周检（纪律 v3.0，状态 S1 纸面前向验证：只记纸面虚拟买卖点，不投入任何资金，输出一律标【纸面】）：\n① 读取 .dsh-invest/波段池_持仓.md 台账；\n② 按**所属池**逐一复核准入——反转池 R：R1 估值分位（近 3 年日历窗 PE/PB ≤30%）/ R2 周线止跌 / R3 基本面不恶化；动量池 M：M1 周收盘站上 30 周线且 20 周线斜率≥0 / M2 突破周量≥前 4 周均量 1.5 倍 / M3 收盘距 30 周线≤+35%；\n③ 逐只给纸面指令（继续持有/加仓≤1次/减仓/清仓/移出观察/换池），并校验高价股硬闸 P_max=单票上限%×总资产÷100（反转池 20%、动量池 15%），股价超限即不可建仓，禁止用\"只买一手\"绕过；\n④ 对拟持有标的给出三行模板（买入理由/失效条件/时间盒）与赔率=(目标−成本)/(成本−止损)，赔率<3:1 一律挂观察；\n⑤ 更新台账，并把本次周检写入「周检记录」；\n⑥ 最后尝试推送 NAS：powershell -File E:\\Dsh_WorkSapce\\Dify_Agents\\scripts\\swing-weekly.ps1（NAS 离线时脚本自动降级为本地镜像，失败不得阻断周检）。\n纪律：出场取「或」——−15% 硬止损 / 动量池周收盘破 30 周线 / 自峰值回撤 20% / 满 126 交易日收割；反转池用逻辑止损+估值止损替代趋势止损；严禁固定百分比移动止盈；持仓合计≤4 只；每月最多 1 次调仓。{input}" },
-    { id: "watch-daily", name: "观察仓日检", description: "观察仓批量刷新 → 触发者逐只判断是否买入（默认每日自动）", mode: "个股", roles: ["深度", "总判断"], sequence: ["深度", "总判断"], preset: "balanced", needsCode: false, placeholder: "", question: "执行观察仓日检：只处理标的档案中 state=观察 的标的，不重跑全市场选股。\n① 用 pwsh 读取台账 " + BASE_DIR + "/.dsh-invest/store/watchlist.json（关键字段：code/name/state、watch.buy_low/buy_high/ideal_buy/stop/invalidate_if/thesis、monitor.current_price）；台账不存在或观察仓为空时，直接说明「观察仓为空」并结束，不要改跑全市场选股。\n② 对每只用 Tushare 日线（daily，最近 60 个交易日）+ 最新价格复核：现价是否已进入买入区间、原买入逻辑（thesis）是否仍成立、失效条件（invalidate_if）是否已被触发。\n③ 每只结论只能三选一：**可买**（给建议买入价、首批股数、止损、赔率=(目标−成本)/(成本−止损)）/ **继续观察**（给等待价与触发条件）/ **放弃**（给理由，建议移出观察）。\n④ 多只可买时按赔率排序，并校验仓位约束：单票≤25%、单日新增≤总仓位 50%；赔率<3:1 一律归入继续观察。\n⑤ 报告按「可买 / 继续观察 / 放弃」三段分组，先给结论表再给理由，全文不超过 1000 字。\n⑥ 每只标的各输出一行【结论结构化】JSON（code/stance/target/stop/buy_low/buy_high/thesis/invalidate_if），stance 取 看多/观察/拒绝。\n{input}" },
+    { id: "watch-daily", name: "观察仓日检", description: "观察仓批量刷新 → 触发者逐只判断是否买入（默认每日自动）", mode: "个股", roles: ["深度", "总判断"], sequence: ["深度", "总判断"], preset: "balanced", needsCode: false, placeholder: "", question: "执行观察仓日检：只处理标的档案中 state=观察 的标的，不重跑全市场选股。\n① 用 pwsh 读取台账 " + BASE_DIR + "/.dsh-invest/store/watchlist.json（关键字段：code/name/state、watch.buy_low/buy_high/ideal_buy/stop/invalidate_if/thesis、monitor.current_price）；台账不存在或观察仓为空时，直接说明「观察仓为空」并结束，不要改跑全市场选股。\n② 对每只用 Tushare 日线（daily，最近 60 个交易日）+ 最新价格复核：现价是否已进入买入区间、原买入逻辑（thesis）是否仍成立、失效条件（invalidate_if）是否已被触发。\n③ 每只结论只给一个立场，六态全用、并写清执行含义：**看多**=计划买入（即「可买」，给建议买入价、首批股数、止损、赔率=(目标−成本)/(成本−止损)）/ **观察**=等触发（给等待价与触发条件）/ **持有**=已持有，不新买 / **减仓**=只减不加 / **离场**=清仓不买 / **拒绝**=原计划失效、建议移出观察。\n④ 多只可买时按赔率排序，并校验仓位约束：单票≤25%、单日新增≤总仓位 50%；赔率<3:1 一律归入继续观察。\n⑤ 报告按六态分组（看多可买 / 观察等待 / 持有 / 减仓 / 离场 / 拒绝），先给结论表再给理由，全文不超过 1000 字。\n⑥ 每只标的各输出一行【结论结构化】JSON（code/stance/target/stop/watch_until/trigger/thesis/invalidate_if）：stance 取 看多/观察/持有/减仓/离场/拒绝；watch_until 为 YYYY-MM-DD 观察期限；trigger 为结构化触发条件 {kind, low, high, reference}，kind 取 zone（买区 low/high）或 pullback_confirm（另带突破参考位 reference），无可靠触发条件时 trigger 置 null，不得编造。\n{input}" },
     { id: "market-screen-full", name: "海选·全流程", description: "选股 → 消息核验 → 深度 → 总判断（四角色严格串行）", mode: "选股", roles: ["选股", "消息", "深度", "总判断"], sequence: ["选股", "消息", "深度", "总判断"], preset: "balanced", needsCode: false, placeholder: "", question: "全市场海选全流程（四阶段严格串行，每层只做自己那段，不要重复上游已取的数据）：\n【只要新标的】候选池必须排除账户当前持仓（已持有标的不得进入候选、评分与买入计划）。\n① 选股：扫全市场，候选池 ≤8 只，逐只给评分/入场区间/止损/建议仓位（单票≤25%）。\n② 消息：只针对这 ≤8 只候选及其所属主线做定向消息核验（催化、风险、情绪阶段），显式标注「消息面无支撑」的标的；只做信息整理，不给买卖结论。\n③ 深度：只对评分最高的 3-4 只做技术/资金/财务深度诊断，给出失效条件；不要展开未被选中的标的。\n④ 总判断：在组合层面给出最终 ≤3 只的优先级排序、仓位分配、相关性与调仓顺序（结合当前持仓避免重复暴露），并说明与上次结论的差异。{input}" },
   ]
   const jobStore = Object.create(null)
@@ -3527,6 +3621,8 @@ function apply(ctx, config) {
     // 规则层触发集合：只有「进入买区」「跌破失效价」两种需要再做买入判断
     const hits = r.fired.filter((a) => a && a.state === "观察" && (a.kind === "buy" || a.kind === "invalidate"))
     const base = { checkedAt: localHm(), watchCount: watchOnly.length, refreshed: r.refreshed, fetchedAt: r.fetchedAt }
+    // 日检也要重算「今日行动」：无触发同样要更新（否则行动卡停在昨天的口径）
+    try { await recordDecisionEval("watch-daily", { requireSession: false }) } catch (e) { /* 留痕失败不阻断日检 */ }
     if (!hits.length) {
       const st = await patchWatchDaily({ lastRunAt: new Date().toISOString(), lastTrigger: trigger, lastStatus: "no-trigger", lastTriggered: [], lastJobId: "", lastNote: "观察 " + watchOnly.length + " 只，本次无触发" })
       return Object.assign({ status: "no-trigger" }, base, st)
@@ -3686,6 +3782,280 @@ function apply(ctx, config) {
     if (n === null) return null
     const p = Math.pow(10, d === void 0 ? 2 : d)
     return Math.round(n * p) / p
+  }
+  // ============ 今日行动卡（P1）：结论 + 档案 + 账本 + 报价 → 六态行动 ============
+  // 只做推导，不写账本、不下单；用户意向单独落 decisions.jsonl，事后可复算。
+  const readDecisionRecords = async () => {
+    const fs = hostService(ctx, "fs")
+    if (fs === void 0) return []
+    let text = ""
+    try { text = await fs.readText(await fs.resolve(DECISIONS_LOG)) } catch (e) { return [] }
+    const out = []
+    for (const line of String(text || "").split(/\r?\n/).filter((l) => l.trim())) {
+      try { out.push(JSON.parse(line)) } catch (e) { /* 跳过坏行 */ }
+    }
+    return out
+  }
+  // 同签名只认最近一次意向：旧计划的「接受」不得套到新计划上
+  const latestIntentBySignature = (records) => {
+    const out = new Map()
+    for (const r of records || []) {
+      if (!r || r.kind !== "intent" || !r.signature) continue
+      const prev = out.get(r.signature)
+      if (!prev || String(r.ts || "") > String(prev.ts || "")) out.set(r.signature, r)
+    }
+    return out
+  }
+  // 主题集中度门禁：表缺失/未校验 → 不通过；所属主题已达上限 → 不通过（多主题取最严）
+  const themeCheckOf = (code, exposure) => {
+    if (!exposure || !exposure.checked) return { ok: false, reason: "主题集中度未校验（缺 themes.json 或主题表为空）" }
+    const names = (exposure.members && exposure.members[String(code || "").toUpperCase()]) || []
+    if (!names.length) return { ok: false, reason: "标的不在任何主题内，无法校验集中度" }
+    for (const name of names) {
+      const row = (exposure.themes || []).find((t) => t.name === name)
+      if (!row || row.weight_pct === null || row.cap_pct === null) continue
+      if (row.weight_pct >= row.cap_pct) {
+        return { ok: false, reason: "主题「" + name + "」已占 " + row.weight_pct + "%，达上限 " + row.cap_pct + "%：同主题取最严值" }
+      }
+    }
+    return { ok: true, reason: "" }
+  }
+  // 市场节奏（P2）：上证指数日线 → 上行/下行/震荡/未知 → 节奏档。
+  // 取数失败或陈旧一律「未知」：宁可少做，也不把未知当中性放行。
+  const DECISION_REGIME = { "上行": "进攻", "震荡": "中性", "下行": "防御", "未知": "未知" }
+  // 行动卡与提示词不能为了一行市场状态卡在网络上：只读指数日线缓存，
+  // 没有缓存就直接「未知」（degraded），由用户手动刷新数据时再补。
+  const readCachedBars = async (code) => {
+    const { readdirSync, readFileSync } = await import("node:fs")
+    const dir = BASE_DIR + "/.dsh-invest/cache/pack"
+    const prefix = "daily_" + String(code || "").replace(/\./g, "_") + "_"
+    let best = ""
+    try {
+      for (const f of readdirSync(dir)) {
+        if (f.startsWith(prefix) && f.endsWith(".json") && f > best) best = f
+      }
+    } catch (e) { return [] }
+    if (!best) return []
+    try {
+      const rows = JSON.parse(readFileSync(dir + "/" + best, "utf8")).rows
+      return Array.isArray(rows) ? rows : []
+    } catch (e) { return [] }
+  }
+  const readCachedIndexBars = () => readCachedBars(BACKTEST_IDX_CODE)
+  const marketRegime = async () => {
+    const now = new Date()
+    const at = now.toISOString()
+    const bars = await readCachedIndexBars()
+    const last = Array.isArray(bars) && bars.length ? bars[bars.length - 1] : null
+    const lastDate = last ? String(last.trade_date || "").replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3") : null
+    const state = lastDate ? marketRegimeAt(bars, lastDate, { live: true, now: at }) : "未知"
+    const rhythm = rhythmOf(state)
+    return { state, rhythm, degraded: state === "未知", basis: BACKTEST_IDX_CODE, bars: Array.isArray(bars) ? bars.length : 0, lastDate, at }
+  }
+  const marketRegimeBlock = async () => {
+    const m = await marketRegime()
+    if (m.degraded) return "【市场节奏（上证）】数据不可用或已陈旧，状态=未校验。只按既有单票计划与止损执行；不得新增加仓，也不得把「未知」当作中性或防御。"
+    return "【市场节奏（上证 " + (m.lastDate || "—") + "）】" + m.state + "；操作频率 " + m.rhythm.frequency + "；允许加仓：" + (m.rhythm.allowAdd ? "是" : "否") + "。节奏只调节频率与加仓，不得突破单票 20%、同链/主题集中、赔率 ≥3:1、追高与连亏停手等硬约束。"
+  }
+  const readStopReviews = async () => {
+    const doc = await readJsonFile(STOP_REVIEWS_FILE, { items: [] })
+    return Array.isArray(doc.items) ? doc.items : []
+  }
+  const writeStopReviews = async (items) => { await writeJsonFile(STOP_REVIEWS_FILE, { version: 1, items }) }
+  // 机会成本（P2）：观察/拒绝/放弃全样本，只有真实触发才纸面成交；费用滑点、5/20 日、相对上证。
+  const buildOpportunity = async (opts) => {
+    const options = opts || {}
+    const limit = Math.min(300, Math.max(1, Number(options.limit) || 200))
+    const all = await readConclusionRecords()
+    const recent = all.slice(-limit)
+    const codes = Array.from(new Set(recent.map((c) => String(c.code || "").toUpperCase()))).slice(0, 20)
+    // 只用已缓存的日线，不在请求里逐个联网拉 400 日：缺缓存就标不可评估，
+    // 由取数流程（刷新数据/回测）先把 K 线补进 cache/pack。
+    const dailyByCode = {}
+    const noBars = []
+    for (const code of codes) {
+      const rows = await readCachedBars(code)
+      dailyByCode[code] = rows
+      if (!rows.length) noBars.push(code)
+    }
+    const indexDaily = await readCachedIndexBars()
+    const ledger = await readHoldingsDoc()
+    const acc = ledger && ledger.account && typeof ledger.account === "object" ? ledger.account : {}
+    const wl = await readWatchlist()
+    const names = new Map((Array.isArray(wl.items) ? wl.items : []).map((it) => [String(it.code || "").toUpperCase(), it.name || ""]))
+    // 机会成本按结论日推演；结论日志的时间字段是 ts，pure 模块读 created_at/date，必须显式映射
+    const conclusions = recent.map((c) => Object.assign({}, c, {
+      name: names.get(String(c.code || "").toUpperCase()) || c.name || "",
+      created_at: c.created_at || c.ts || null,
+    }))
+    const out = computeOpportunityCost({
+      conclusions, dailyByCode, indexDaily, now: new Date().toISOString(),
+      totalAsset: liveNum(acc.total_asset),
+    })
+    return Object.assign({ ok: true, generatedAt: new Date().toISOString(), scope: { scanned: recent.length, total: all.length, codes: codes.length, noBars: noBars.length, noBarsList: noBars, indexBars: indexDaily.length, limit, truncated: all.length > recent.length } }, out)
+  }
+  const buildDecisions = async (opts) => {
+    const options = opts || {}
+    const now = new Date()
+    const session = liveSession(now)
+    const market = await marketRegime()
+    const wl = await readWatchlist()
+    const list = (Array.isArray(wl.items) ? wl.items : []).filter((it) =>
+      it && /^\d{6}\.(SH|SZ|BJ)$/.test(String(it.code || "").toUpperCase()) && it.state !== "已移除")
+    const concl = await liveLatestConclusions(list.map((it) => it.code))
+    const ledger = await readHoldingsDoc()
+    const acc = ledger && ledger.account && typeof ledger.account === "object" ? ledger.account : {}
+    const totalAsset = liveNum(acc.total_asset)
+    const cash = liveNum(acc.cash !== undefined ? acc.cash : acc.available_cash)
+    const positions = (Array.isArray(ledger && ledger.positions) ? ledger.positions : []).filter((p) => {
+      if (!p || !String(p.code || "").trim()) return false
+      if (p.pool && String(p.pool) !== "实盘") return false
+      const sh = liveNum(p.shares)
+      return sh !== null && sh > 0
+    })
+    const exposure = computeThemeExposure(positions, await readThemesDoc(), totalAsset)
+    const intents = latestIntentBySignature(await readDecisionRecords())
+    const nowIso = now.toISOString()
+    const items = []
+    for (const it of list) {
+      const code = String(it.code || "").toUpperCase()
+      const w = (it && it.watch) || {}
+      const m = (it && it.monitor) || {}
+      const latest = concl[code] || null
+      // 结论优先；没有结构化结论时退回档案里的最后一版计划（仍要过同一套硬门槛）
+      const conclusion = latest || {
+        ts: w.last_conclusion_ts || null, stance: w.stance || null,
+        buy_low: w.buy_low, buy_high: w.buy_high, stop: w.stop, target: w.target,
+        watch_until: w.watch_until || null, trigger: w.trigger || null,
+        thesis: w.thesis || "", invalidate_if: w.invalidate_if || "", counter_case: "",
+      }
+      const quote = { price: liveNum(m.current_price), at: m.refreshed_at || null }
+      const signature = decisionSignature(code, conclusion)
+      const trig = decisionTriggerMatch({
+        trigger: conclusion.trigger, signature, price: quote.price, at: quote.at,
+        now: nowIso, requireSession: options.requireSession === true, inSession: session.inSession,
+      })
+      const intent = intents.get(signature)
+      const userDecision = intent && ["接受", "放弃", "延后复核"].includes(intent.decision) ? intent.decision : "未决"
+      const manualChecks = { 用户复核: userDecision === "接受" }
+      const triggerObj = conclusion.trigger && typeof conclusion.trigger === "object" ? conclusion.trigger : null
+      if (triggerObj && triggerObj.kind === "pullback_confirm" && (triggerObj.reference === null || triggerObj.reference === void 0 || triggerObj.reference === "")) {
+        manualChecks["确认突破参考位"] = false
+      }
+      const themeCheck = themeCheckOf(code, exposure)
+      manualChecks["主题集中度"] = themeCheck.ok
+      const result = evaluateAction({
+        item: { code, name: it.name || code },
+        conclusion,
+        account: { total_asset: totalAsset, cash, holdings: positions },
+        now: nowIso,
+        quote,
+        triggered: { matched: trig.matched === true, signature, price: quote.price, at: quote.at },
+        manualChecks,
+        regime: DECISION_REGIME[market.state] || "未知",
+        userDecision,
+      })
+      const reasons = result.reasons.slice()
+      if (!themeCheck.ok && themeCheck.reason) reasons.push(themeCheck.reason)
+      // 看空立场（减仓/离场/拒绝）不因价格落进买区就变可买：只能维持计划失效，等重新研究
+      const bearish = ["减仓", "离场", "拒绝"].includes(String(conclusion.stance || ""))
+      let action = result.action
+      let planQty = result.planQty
+      let planAmount = result.planAmount
+      if (bearish && !result.blockers.length && action !== "计划失效" && action !== "不交易") {
+        action = "计划失效"
+        planQty = null
+        planAmount = null
+        reasons.push("研究结论立场为「" + conclusion.stance + "」，不建仓；价格进入买区不改变看空判断，需重新研究")
+      }
+      items.push({
+        code, name: it.name || code, signature,
+        conclusionTs: conclusion.ts || null,
+        action,
+        userDecision: result.userDecision,
+        blockers: result.blockers,
+        reasons,
+        planQty,
+        planAmount,
+        reviewAt: result.reviewAt,
+        price: quote.price,
+        matched: trig.matched === true,
+        triggerReason: trig.reason || "",
+        trigger: triggerObj,
+        watch_until: conclusion.watch_until || null,
+        stop: liveNum(conclusion.stop),
+        target: liveNum(conclusion.target),
+        target_basis: w.target_basis || null,
+        stop_basis: w.stop_basis || null,
+        thesis: String(conclusion.thesis || ""),
+        counter_case: String(conclusion.counter_case || ""),
+        invalidate_if: String(conclusion.invalidate_if || ""),
+        // 复算字段：当时用的报价时间、公式版本与预算口径（费用/滑点未计，现金预留 0）
+        quoteAt: quote.at || null,
+        formulaVersion: DECISION_FORMULA_VERSION,
+        pilot_pct: PILOT_PCT * 100,
+        single_stock_cap_pct: SINGLE_STOCK_CAP_PCT,
+        lot_size: LOT_SIZE,
+        cash_reserve_pct: 0,
+        fees_included: false,
+        regime: market.state,
+        rhythm: market.rhythm,
+        regime_degraded: market.degraded,
+      })
+    }
+    return {
+      ok: true,
+      generatedAt: nowIso,
+      account: {
+        total_asset: totalAsset, cash,
+        position_pct: (totalAsset !== null && totalAsset > 0 && cash !== null)
+          ? Math.round(((totalAsset - cash) / totalAsset) * 10000) / 100 : null,
+      },
+      items,
+      emptyAction: "不交易",
+      market: { state: market.state, rhythm: market.rhythm, degraded: market.degraded, basis: market.basis, lastDate: market.lastDate, at: market.at },
+      session: { inSession: session.inSession, label: session.label },
+    }
+  }
+  // 留痕：每次判定写一行 eval（盘中/日检/手动都落，事后能复算当时的口径）
+  const recordDecisionEval = async (source, opts) => {
+    try {
+      const doc = await buildDecisions(opts)
+      const fs = hostService(ctx, "fs")
+      if (fs === void 0) return doc
+      await appendJsonlLine(await fs.resolve(DECISIONS_LOG), {
+        kind: "eval", source, ts: doc.generatedAt, inSession: doc.session.inSession,
+        items: doc.items.map((x) => ({
+          code: x.code, name: x.name, signature: x.signature, action: x.action,
+          userDecision: x.userDecision, planQty: x.planQty, matched: x.matched,
+          price: x.price, quoteAt: x.quoteAt, formulaVersion: x.formulaVersion,
+          pilot_pct: x.pilot_pct, single_stock_cap_pct: x.single_stock_cap_pct,
+          lot_size: x.lot_size, cash_reserve_pct: x.cash_reserve_pct, fees_included: x.fees_included,
+          blockers: x.blockers,
+        })),
+      })
+      return doc
+    } catch (e) { return null }
+  }
+  // 意向只记账，不动账本；快照留当时的输入，便于事后核对「当时看到的是什么」
+  const writeDecisionIntent = async (item, decision, reason) => {
+    const fs = hostService(ctx, "fs")
+    if (fs === void 0) throw new Error("fs unavailable")
+    const rec = {
+      kind: "intent", ts: new Date().toISOString(), code: item.code, signature: item.signature,
+      decision, reason: reason === void 0 ? "" : String(reason),
+      snapshot: {
+        action: item.action, planQty: item.planQty, planAmount: item.planAmount, price: item.price,
+        matched: item.matched, trigger: item.trigger, watch_until: item.watch_until, stop: item.stop,
+        target: item.target, conclusionTs: item.conclusionTs, quoteAt: item.quoteAt,
+        formulaVersion: item.formulaVersion, pilot_pct: item.pilot_pct,
+        single_stock_cap_pct: item.single_stock_cap_pct, lot_size: item.lot_size,
+        cash_reserve_pct: item.cash_reserve_pct, fees_included: item.fees_included,
+        blockers: item.blockers, reasons: item.reasons,
+      },
+    }
+    await appendJsonlLine(await fs.resolve(DECISIONS_LOG), rec)
+    return rec
   }
   // 今日已触发信号（从 last_signal_key 还原，key 形如 code|kind|ymd）
   const liveTodaySignal = (it) => {
@@ -3890,6 +4260,8 @@ function apply(ctx, config) {
           code: ev.code, name: ev.name, eventKind: ev.kind, qty: ev.qty === void 0 ? null : ev.qty, message: ev.message,
         })
       }
+      // 每次 tick 都重算今日行动并留痕（未触发也写，才看得出「当时为什么不买」）
+      try { await recordDecisionEval("live-tick", { requireSession: true }) } catch (e) { /* 留痕失败不阻断盯盘 */ }
       // 解释层（可选）：只有开关打开 + 事件达门槛 + 当日配额未用完才调模型。
       // 放在播报之前，播报里可以带一句人话解释；解释失败绝不影响规则层产出（规则层已经落盘了）。
       let explainText = ""
@@ -5945,6 +6317,111 @@ function apply(ctx, config) {
       },
     },
     {
+      // 今日行动卡：结论 + 档案 + 账本 + 报价 → 六态行动（只读，不写账本）
+      // requireSession：非交易时段不产生有效触发（收盘后不得假装还能买）
+      kind: "exact",
+      path: "/dsh-invest/api/decisions",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try { writeJson(res, 200, await buildDecisions({ requireSession: true })) }
+        catch (e) { writeJson(res, 500, { error: String(e && e.message ? e.message : e).slice(0, 300) }) }
+      },
+    },
+    {
+      // 用户意向：接受/放弃/延后复核只落 decisions.jsonl，不改账本、不下单
+      kind: "exact",
+      path: "/dsh-invest/api/decisions/confirm",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const body = await readRequestJson(req)
+          const code = String(body.code || "").trim().toUpperCase()
+          if (!/^\d{6}\.(SH|SZ|BJ)$/.test(code)) { writeJson(res, 400, { error: "股票代码格式错误：" + code }); return }
+          const signature = String(body.signature || "").trim()
+          if (!signature) { writeJson(res, 400, { error: "缺少 signature：请刷新行动卡后重新确认" }); return }
+          const decision = String(body.decision || "").trim()
+          if (!["接受", "放弃", "延后复核"].includes(decision)) { writeJson(res, 400, { error: "decision 只能取：接受/放弃/延后复核" }); return }
+          const reason = String(body.reason === void 0 || body.reason === null ? "" : body.reason).trim()
+          if (!reason && (decision === "放弃" || decision === "延后复核")) {
+            writeJson(res, 400, { error: "选择「" + decision + "」必须写明理由" }); return
+          }
+          // 签名必须对得上当前计划：计划已变（新结论/新触发/新期限）时旧卡作废
+          const doc = await buildDecisions({ requireSession: true })
+          const item = doc.items.find((x) => x.code === code && x.signature === signature)
+          if (!item) { writeJson(res, 400, { error: "签名已失效（计划已变更），请刷新行动卡后重新确认" }); return }
+          const records = await readDecisionRecords()
+          for (let i = records.length - 1; i >= 0; i -= 1) {
+            const r = records[i]
+            if (!r || r.kind !== "intent" || r.signature !== signature || r.decision !== decision) continue
+            writeJson(res, 200, { ok: true, duplicate: true, decision, intent: r })
+            return
+          }
+          const intent = await writeDecisionIntent(item, decision, reason)
+          writeJson(res, 200, { ok: true, duplicate: false, decision, intent })
+        } catch (e) { writeJson(res, 400, { error: String(e && e.message ? e.message : e).slice(0, 300) }) }
+      },
+    },
+    {
+      // 止损人工复核（P2）：只记「为什么不按机械止损」，不改档案止损价、不改账本
+      // GET 返回全部记录与到期项；POST 新建（closed 缺省）或标记已复核（closed:true）
+      kind: "exact",
+      path: "/dsh-invest/api/stop-reviews",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        try {
+          const items = await readStopReviews()
+          const now = new Date().toISOString()
+          if (req.method === "GET") {
+            const withStatus = items.map((x) => Object.assign({}, x, { status: reviewStatus(x, now) }))
+            writeJson(res, 200, { ok: true, generatedAt: now, items: withStatus, due: dueStopReviews(items, now) })
+            return
+          }
+          if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+          const body = await readRequestJson(req)
+          const code = String(body.code || "").trim().toUpperCase()
+          const signature = String(body.planSignature || body.plan_signature || body.signature || "").trim()
+          if (body.closed === true) {
+            const idx = items.findIndex((x) => x && x.code === code && x.plan_signature === signature && x.closed !== true)
+            if (idx < 0) { writeJson(res, 404, { error: "没有找到该计划的待复核记录：" + code + " / " + signature }); return }
+            const marked = markReviewed(items[idx], now)
+            if (!marked.ok) { writeJson(res, 400, { error: (marked.issues || []).join("；") }); return }
+            items[idx] = marked.review
+            await writeStopReviews(items)
+            writeJson(res, 200, { ok: true, review: marked.review, status: marked.status })
+            return
+          }
+          // 计划标识必须对得上当前行动卡：换计划后旧签名不能再挂一条延期记录
+          const doc = await buildDecisions({ requireSession: false })
+          if (!doc.items.some((x) => x.code === code && x.signature === signature)) {
+            writeJson(res, 400, { error: "planSignature 已失效（计划已变更），请刷新今日行动卡后再记录" }); return
+          }
+          const created = createStopReview({
+            code, reason: body.reason, newInvalidCondition: body.newInvalidCondition,
+            reviewUntil: body.reviewUntil, planSignature: signature, now,
+          })
+          if (!created.ok) { writeJson(res, 400, { error: created.issues.join("；"), issues: created.issues }); return }
+          const merged = mergeStopReviews(items, created.review)
+          await writeStopReviews(merged)
+          writeJson(res, 200, { ok: true, review: created.review, status: created.status, issues: created.issues, truncated: created.truncated })
+        } catch (e) { writeJson(res, 400, { error: String(e && e.message ? e.message : e).slice(0, 300) }) }
+      },
+    },
+    {
+      // 观察类机会成本（P2）：结论日志 × 日线 → 触发率、5/20 日收益、相对上证、放弃成本
+      kind: "exact",
+      path: "/dsh-invest/api/opportunity",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const url = new URL(req.url, "http://127.0.0.1")
+          writeJson(res, 200, await buildOpportunity({ limit: queryParam(url, "limit") }))
+        } catch (e) { writeJson(res, 500, { error: String(e && e.message ? e.message : e).slice(0, 300) }) }
+      },
+    },
+    {
       // 标的档案：更新监控规则（state/买入区间/止盈止损/加仓/减仓/notify）或新增档案
       kind: "exact",
       path: "/dsh-invest/api/watchlist/update",
@@ -5981,6 +6458,27 @@ function apply(ctx, config) {
             if (body.watch.invalidate_if !== undefined) w.invalidate_if = String(body.watch.invalidate_if).slice(0, 300)
             if (body.watch.stop !== undefined) w.stop = wNum(body.watch.stop)
             if (body.watch.target !== undefined) w.target = wNum(body.watch.target)
+            // 执行契约（P0）：期限与触发条件必须显式校验后保存；非法值 400 退回，绝不静默丢弃
+            if (body.watch.watch_until !== undefined) {
+              const raw = body.watch.watch_until
+              if (raw === null || raw === "") w.watch_until = null
+              else {
+                const norm = normalizeYmd(raw)
+                if (!norm) { writeJson(res, 400, { error: "watch_until 不是合法日期（要 YYYY-MM-DD）：" + String(raw) }); return }
+                w.watch_until = norm
+              }
+            }
+            if (body.watch.trigger !== undefined) {
+              if (body.watch.trigger === null) { w.trigger = null }
+              else {
+                const issues = []
+                const trig = normalizeTrigger(body.watch.trigger, null, null, issues)
+                if (!trig || issues.length) { writeJson(res, 400, { error: "trigger 不合法：" + (issues.join("；") || "结构无法识别") }); return }
+                w.trigger = trig
+                w.buy_low = trig.low
+                w.buy_high = trig.high
+              }
+            }
           }
           // 持有区字段（stop/target/add/trim/trailing）
           if (body.position && typeof body.position === "object") {
@@ -6523,6 +7021,8 @@ function apply(ctx, config) {
       // 历史上的 ReferenceError: summaryText is not defined 被 finally 里的空 catch 吞掉，
       // 导致 2026-11-06 之后所有运行日志静默停写（已修复，见 v0.34.0 CHANGELOG）。
       let summaryText = null
+      // 结论落库诊断（written/failed/error/syncError/issues）：以前失败被静默吞成 0，用户看不到
+      let conclusionsPersist = null
       let summaryEnabled = PLUGIN_CONFIG.summary !== false && process.env.DSH_INVEST_SUMMARY !== "0"
       try {
       // 2026-10-28 修复（第二版）：插件已在 inject 中声明 subagents，属性访问 ctx.subagents 取得的才是
@@ -6652,6 +7152,8 @@ function apply(ctx, config) {
       const historyBlock = await readHistoryBlock(question, context, mode)
       // 公众号日报（全民操盘手预测图 / 投资明见技术分析）：外部观点，注入所有角色作辅助参考
       const wechatBrief = await wechat.brief().catch(() => null)
+      // P2：市场节奏注入所有阶段（只调节奏，不替代硬门槛；数据陈旧时明确标未校验）
+      const marketBlock = await marketRegimeBlock()
       // 「悟道」预计算：读一次条目库，按本次角色各挑一份（置顶优先、字数封顶）；
       // 空库时块为空串，下面按需注入，不影响任何既有运行。
       const daoStore = await readDaoStore()
@@ -6664,6 +7166,7 @@ function apply(ctx, config) {
         const parts = ["用户问题：" + question]
         if (context) parts.push("【对话上下文（记忆）】" + context + "\n请结合上述上下文继续分析，保持口径一致。")
         parts.push(anchorLine)
+        if (marketBlock) parts.push(marketBlock)
         // 「悟道」纪律放在账本/历史之前：后面这些块又长又多，纪律排在后段容易被模型忽略
         if (daoBlocks[s.code]) parts.push(daoBlocks[s.code])
         if (s.code === "选股" && screeningExclusion) parts.push(screeningExclusion)
@@ -6958,8 +7461,8 @@ function apply(ctx, config) {
         }
       }
       for (const c of roleCodes) routeMap[c] = formatRoute(chosenRoutes[c])
-      await persistConclusions(mode, question, callId, outputs, reports, policy)
-      return { mode, stages: outputs.map((o) => o.stage), charts: Array.from(allCharts), reports, reportError, outputs, routes: routeMap, routeNotes }
+      conclusionsPersist = await persistConclusions(mode, question, callId, outputs, reports, policy)
+      return { mode, stages: outputs.map((o) => o.stage), charts: Array.from(allCharts), reports, reportError, outputs, routes: routeMap, routeNotes, conclusionsPersist }
       } finally {
         // 防内存泄漏：流水线结束（无论成败）即清理进度条目
         if (callId) delete progressStore[callId]
@@ -6979,6 +7482,7 @@ function apply(ctx, config) {
             routeNotes,
             charts: allCharts.size,
             reports: reports.length,
+            conclusions: conclusionsPersist ? { written: conclusionsPersist.written, failed: conclusionsPersist.failed, error: conclusionsPersist.error, syncError: conclusionsPersist.syncError } : null,
             summary: summaryText ? "ok" : (summaryEnabled ? "failed-fallback" : "off"),
           }) + "\n"
         } catch (e) {

@@ -7,6 +7,8 @@ import { codeEntries, recordsForCode, reportForRun, runsForCode, sortConclusions
 import { latestReportForCode } from './run-history';
 import type { AppState } from './state';
 import type { ConclusionRecord, WatchAlert, WatchlistItem } from './types';
+import { triggerSummary, watchUntilSummary } from './watch-execution';
+import { renderStopReviewBlock } from './p2-view';
 import { alertMessageWithQty, alertQty, alertQtyIsCurrent, exitQtyLabel, levelHit, positionTargetSane, targetPlan, watchDistance, watchDistLabel, watchDistSwitch } from './watch-metrics';
 
 /** 提醒类型 → 中文标签（止盈/止损/买入…） */
@@ -163,8 +165,12 @@ function monitorPanel(state: AppState, code: string): string {
     const s = String(text || '').trim();
     return [label, s || '待补（结论未给技术依据）', s ? undefined : 'watch-fact-warn'];
   };
+  const triggerText = triggerSummary(w.trigger);
+  const watchUntilText = watchUntilSummary(w.watch_until);
   const facts: Array<[string, string, string?]> = it.state === '观察'
     ? [['买入区间', (w.buy_low !== null && w.buy_high !== null) ? (w.buy_low + ' ~ ' + w.buy_high) : '待补录'],
+       ['触发条件', triggerText.text, triggerText.missing ? 'watch-fact-warn' : undefined],
+       ['有效期', watchUntilText.text, watchUntilText.missing ? 'watch-fact-warn' : undefined],
        ['理想买点 / 购买仓位数', v(w.ideal_buy) + ' / ' + (typeof w.buy_qty === 'number' && Number.isFinite(w.buy_qty) ? w.buy_qty + ' 股' : '待定')],
        ['失效价', v(w.stop)],
        ['结论目标 / 止损', v(w.target) + ' / ' + v(w.stop)],
@@ -222,6 +228,15 @@ function monitorPanel(state: AppState, code: string): string {
     <div class="watch-edit-grid">
       ${watchField('买入区间下沿', 'buy_low', w.buy_low, '如 51.5')}
       ${watchField('买入区间上沿', 'buy_high', w.buy_high, '如 53.5')}
+      ${watchField('结论有效期', 'watch_until', w.watch_until, 'YYYY-MM-DD，留空＝待补')}
+      <label class="watch-field"><span>触发类型</span><select data-field="watch-edit-trigger.kind" data-watch-field="trigger.kind">
+        <option value=""${!w.trigger?.kind ? ' selected' : ''}>待补</option>
+        <option value="zone"${w.trigger?.kind === 'zone' ? ' selected' : ''}>进入回踩买入区</option>
+        <option value="pullback_confirm"${w.trigger?.kind === 'pullback_confirm' ? ' selected' : ''}>突破后回到确认区</option>
+      </select></label>
+      ${watchField('触发区间下沿', 'trigger.low', w.trigger?.low)}
+      ${watchField('触发区间上沿', 'trigger.high', w.trigger?.high)}
+      ${watchField('突破参考位', 'trigger.reference', w.trigger?.reference, '无可靠值留空，不编造')}
       ${watchField('理想买点', 'ideal_buy', w.ideal_buy)}
       ${watchField('计划买入股数', 'buy_qty', w.buy_qty, '如 500（买入提醒标注购买仓位数）')}
       ${watchField('失效价', 'stop', w.stop, '跌破触发观察失效')}
@@ -274,6 +289,13 @@ function archiveDetail(state: AppState): string {
   return `<div class="archive-detail"><section class="panel symbol-summary"><div><div class="symbol-code">${escapeHtml(displayName)} <small>${escapeHtml(code)}</small></div><p>${position ? `${escapeHtml(displayName)} · ${position.shares !== undefined ? `持仓 ${formatNumber(position.shares)} 股` : '在持仓账本中'} · 成本 ${escapeHtml(position.cost ?? '—')}` : '当前不在实时持仓账本中'}</p></div><div class="symbol-metrics"><span><b>${records.length}</b> 条结论</span><span><b>${runs.length}</b> 次相关运行</span>${records[0] ? '<span class="symbol-stance">' + stanceBadge(records[0].stance) + '</span><div class="symbol-levels"><span>结论目标 <b>' + escapeHtml(records[0].target ?? '—') + '</b></span><span>结论止损 <b>' + escapeHtml(records[0].stop ?? '—') + '</b></span></div>' : ''}</div>
     <div class="symbol-actions"><button class="button button-secondary" data-action="ask-latest-report" data-code="${escapeHtml(code)}" ${latestReport ? '' : 'disabled title="该标的还没有归档报告"'}>${icon('chat', 15)}个股知识库</button><button class="button button-secondary" data-action="compare-add" data-code="${escapeHtml(code)}" title="把这只票填进「个股知识库 → 对比」的空槽，再选一只即可同口径对比">${icon('layers', 15)}加入对比</button></div></section>
     ${monitorPanel(state, code)}
+    ${renderStopReviewBlock(state.stopReviews?.items || [], code, {
+      signature: state.decisions?.items?.find((item) => item.code === code)?.signature || '',
+      draft: state.stopReviewDrafts[code],
+      saving: state.stopReviewSaving && state.selectedCode === code,
+      error: state.stopReviewError,
+      notice: state.stopReviewNotice,
+    })}
     <div class="fund-page-actions"><button class="button button-secondary" data-action="fundamentals-refresh" data-code="${escapeHtml(code)}" title="强制重拉全市场快照后重算该标的的基本面评级（首次可能较慢）">${icon('chart', 15)}刷新基本面</button></div>
     ${renderFundamentalsCard(state)}
     ${state.archiveNotice ? `<div class="inline-warning">${icon('alert', 15)}${escapeHtml(state.archiveNotice)}</div>` : ''}

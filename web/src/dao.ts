@@ -2,7 +2,8 @@ import { emptyState, sectionHeading } from './components';
 import { escapeHtml } from './format';
 import { icon } from './icons';
 import { renderMarkdown } from './markdown';
-import { DAO_KINDS, DAO_PERSONAS, DAO_ROLES } from './state';
+import { DAO_KINDS, DAO_PERSONA, DAO_ROLES } from './state';
+import { injectLabel, personaLabel } from './dao-distill';
 import type { AppState } from './state';
 import type { DaoEntry, DaoKind, DaoRole } from './types';
 import spaceBg from './assets/dao-space.webp';
@@ -148,7 +149,10 @@ function threadHtml(state: AppState): string {
   const turns = state.daoThread.map((turn, index) => {
     const assistant = turn.role === 'assistant';
     // 用时贴在气泡右下角：慢不丢人，糊里糊涂地慢才丢人
-    const meta = assistant && turn.elapsedMs ? `<div class="dao-turn-meta">用时 ${(turn.elapsedMs / 1000).toFixed(1)}s</div>` : '';
+    // 视角 + 用时：慢不丢人，糊里糊涂地慢才丢人；上一轮是谁在说也要看得见
+    const metaParts = assistant ? [escapeHtml(personaLabel(turn.persona))] : [];
+    if (assistant && turn.elapsedMs) metaParts.push(`用时 ${(turn.elapsedMs / 1000).toFixed(1)}s`);
+    const meta = metaParts.length ? `<div class="dao-turn-meta">${metaParts.join(' · ')}</div>` : '';
     // data-dao-turn：回答到达后要滚到「这条回答的开头」。不能只看 :last-child，pending 气泡也在末尾
     return `<div class="dao-turn dao-turn-${turn.role}" data-dao-turn="${index}">
         <div class="dao-bubble${assistant ? ' dao-markdown' : ''}">${assistant ? renderMarkdown(turn.text) : escapeHtml(turn.text).replace(/\n/g, '<br/>')}${meta}</div>
@@ -162,40 +166,53 @@ function threadHtml(state: AppState): string {
   return `<div class="dao-thread-inner">${turns}${pending}</div>`;
 }
 
-/** 从对话里提炼出来的草稿：在对话框上方以「可打标签的卡片」出现，确认才入库 */
-function draftCard(state: AppState): string {
-  const draft = state.daoDraft;
-  if (draft.id || !draft.body) return '';
-  return `<div class="dao-draft">
-    <div class="dao-draft-head">${icon('sparkles', 14)}<span>这段可以留下来</span>
-      <button class="text-button" data-action="dao-cancel">不要</button>
-    </div>
-    <input class="dao-draft-title" data-field="dao-title" value="${escapeHtml(draft.title)}" maxlength="60" placeholder="给它起个名字，例如：跌破 20 日线先减半" />
-    <p class="dao-draft-body">${escapeHtml(draft.body.slice(0, 240))}${draft.body.length > 240 ? '…' : ''}</p>
-    <div class="dao-draft-tags">
-      <span class="dao-filter-label">类型</span>
-      ${DAO_KINDS.map((kind) => `<button class="dao-chip${draft.kind === kind ? ' active' : ''}" data-action="dao-kind" data-kind="${kind}">${kind}</button>`).join('')}
-    </div>
-    <div class="dao-draft-tags">
-      <span class="dao-filter-label">给谁</span>
-      ${DAO_ROLES.map((role) => `<button class="dao-chip${draft.tags.includes(role) ? ' active' : ''}" data-action="dao-tag" data-tag="${role}">${role}</button>`).join('')}
-    </div>
-    ${state.daoNotice ? `<p class="dao-notice">${escapeHtml(state.daoNotice)}</p>` : ''}
-    <div class="dao-draft-actions">
-      <button class="button button-primary" data-action="dao-save"${state.daoSaving ? ' disabled' : ''}>${state.daoSaving ? '入库中…' : '入库'}</button>
-    </div>
-  </div>`;
+/**
+ * 蒸馏出来的待审草稿：一次最多 3 条，逐条可改可删，确认哪条才入库哪条。
+ * 正文给全量——只露 240 字等于让人签一份没读过的合同。
+ */
+function draftCards(state: AppState): string {
+  // 最后一条入库后列表空了，但「已入库」的提示必须留着：否则最后一击没有任何落点
+  if (!state.daoDrafts.length) {
+    return state.daoNotice ? '<div class="dao-draft-list"><p class="dao-notice">' + escapeHtml(state.daoNotice) + '</p></div>' : '';
+  }
+  const cards = state.daoDrafts.map((draft, index) => {
+    const saving = state.daoDraftSavingIndex === index;
+    return `<div class="dao-draft" data-draft-index="${index}">
+      <div class="dao-draft-head">${icon('sparkles', 14)}<span>第 ${index + 1} 条 / 共 ${state.daoDrafts.length} 条</span>
+        <button class="text-button danger" data-action="dao-draft-remove" data-index="${index}">${icon('trash', 12)}删除</button>
+      </div>
+      <div class="dao-draft-origin">
+        <span>来源：${draft.source === 'manual' ? '手动补写' : '这段对话'}</span>
+        <span>视角：${escapeHtml(personaLabel(draft.persona))}</span>
+        <span>注入：${escapeHtml(injectLabel(draft.tags))}</span>
+      </div>
+      <input class="dao-draft-title" data-field="dao-draft-title" data-index="${index}" value="${escapeHtml(draft.title)}" maxlength="60" placeholder="给它起个名字，例如：跌破 20 日线先减半" />
+      <div class="dao-draft-tags">
+        <span class="dao-filter-label">类型</span>
+        ${DAO_KINDS.map((kind) => `<button class="dao-chip${draft.kind === kind ? ' active' : ''}" data-action="dao-draft-kind" data-index="${index}" data-kind="${kind}">${kind}</button>`).join('')}
+      </div>
+      <div class="dao-draft-tags">
+        <span class="dao-filter-label">注入给谁（自动带的，可改；不选=通用）</span>
+        ${DAO_ROLES.map((role) => `<button class="dao-chip${draft.tags.includes(role) ? ' active' : ''}" data-action="dao-draft-tag" data-index="${index}" data-tag="${role}">${role}</button>`).join('')}
+      </div>
+      <textarea class="dao-draft-text" data-field="dao-draft-body" data-index="${index}" rows="6" maxlength="4000" aria-label="第 ${index + 1} 条草稿正文">${escapeHtml(draft.body)}</textarea>
+      <div class="dao-draft-actions">
+        <button class="button button-primary" data-action="dao-draft-confirm" data-index="${index}"${saving ? ' disabled' : ''}>${saving ? '入库中…' : '确认入库'}</button>
+      </div>
+    </div>`;
+  }).join('');
+  return `<div class="dao-draft-list">${cards}${state.daoNotice ? `<p class="dao-notice">${escapeHtml(state.daoNotice)}</p>` : ''}</div>`;
 }
 
 function composer(state: AppState, showReveal: boolean): string {
-  const persona = DAO_PERSONAS.find((item) => item.value === state.daoPersona)?.label || '悟道教练';
+  const persona = personaLabel(DAO_PERSONA);
   // 上次的对话默认收起来：进来先看见星环和一条干净的输入条。
   // 想看才点——灰色文字按钮，不抢视线。
   const reveal = showReveal
     ? `<button class="dao-reveal" data-action="dao-reveal-thread" title="展开上一次的对话记录">${icon('chat', 13)}查看上次内容<span class="dao-reveal-count">${state.daoThread.length} 条</span></button>`
     : '';
   return `<div class="dao-composer-wrap">
-    ${draftCard(state)}
+    ${draftCards(state)}
     <div class="dao-bar">
       <textarea class="dao-bar-input" data-field="dao-chat" rows="1" placeholder="和${escapeHtml(persona)}说说你的判断、犹豫或者复盘…" title="Enter 发送，Shift+Enter 换行" aria-label="悟道对话输入">${escapeHtml(state.daoChatDraft)}</textarea>
       <button class="dao-send" data-action="dao-send"${state.daoChatLoading ? ' disabled' : ''} title="发送（Enter）">
@@ -203,10 +220,7 @@ function composer(state: AppState, showReveal: boolean): string {
       </button>
     </div>
     <div class="dao-under">
-      <label class="dao-persona" title="换个人格跟你说话">
-        ${icon('chat', 13)}
-        <select data-field="dao-persona">${DAO_PERSONAS.map((item) => `<option value="${escapeHtml(item.value)}"${item.value === state.daoPersona ? ' selected' : ''}>${escapeHtml(item.label)}</option>`).join('')}</select>
-      </label>
+      <span class="dao-persona" title="悟道只有这一位教练：追问、拆解，再陪你落到纪律">${icon('chat', 13)}${escapeHtml(persona)}</span>
       <span class="dao-under-spacer"></span>
       <button class="text-button" data-action="dao-distill"${state.daoThread.length < 2 || state.daoDistilling ? ' disabled' : ''}>${state.daoDistilling ? '提炼中…' : '沉淀为条目'}</button>
       <button class="text-button" data-action="dao-clear-thread"${state.daoThread.length ? '' : ' disabled'}>${icon('trash', 12)}清空</button>
@@ -230,7 +244,7 @@ export function renderDao(state: AppState): string {
   const hasThread = state.daoThread.length > 0 || state.daoChatLoading;
   // 只有真的有对话才谈得上「展开」；没有对话时永远居中
   const open = state.daoThreadOpen && hasThread;
-  const empty = !hasThread && !state.daoDraft.body;
+  const empty = !hasThread && !state.daoDrafts.length;
   const classes = [
     'dao-stage',
     empty ? 'is-empty' : '',

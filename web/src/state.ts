@@ -3,8 +3,9 @@ import type {
   ConclusionRecord, HoldingsDraftResponse, HoldingsResponse, IndexResponse, Job,
   ModelSettingsResponse, TaskTemplate, WorkbenchView, WatchlistResponse, LedgerColKey, BacktestResponse, ConclusionAuditResponse, WatchDailyStatus, StrategyHealthResponse, SectorHeatmapResponse, TrialsResponse, RealPerformanceResponse,
   StockNoteMeta, StockNoteDetail, UpdateCheckResponse, FundamentalsResponse,
-  LiveWatchResponse, CompareResponse,
-  DaoEntry, DaoStats, DaoDraft, DaoTurn, DaoKind, DaoRole,
+  LiveWatchResponse, CompareResponse, DecisionsResponse,
+  StopReviewsResponse, OpportunityResponse, StopReviewDraft,
+  DaoEntry, DaoStats, DaoDraft, DaoTurn, DaoKind, DaoRole, DaoDistillDraft,
   WechatDailyResponse, WechatIssueIndex,
 } from './types';
 import type { WatchDistMode } from './watch-metrics';
@@ -21,15 +22,8 @@ const DAO_THREAD_STORE = 'dsh-invest.daoThread';
 export const DAO_KINDS: DaoKind[] = ['纪律', '反思', '复盘', '心得'];
 /** 悟道角色标签（不含「通用」：不选标签即通用，所有角色都会带上） */
 export const DAO_ROLES: DaoRole[] = ['选股', '消息', '深度', '总判断', '波段'];
-/** 悟道对话人格：教练负责追问与拆解，分析师人格负责按本角色视角给反馈 */
-export const DAO_PERSONAS: Array<{ value: string; label: string }> = [
-  { value: '教练', label: '悟道教练' },
-  { value: '选股', label: '选股分析师' },
-  { value: '消息', label: '消息分析师' },
-  { value: '深度', label: '深度分析师' },
-  { value: '总判断', label: '总判断师' },
-  { value: '波段', label: '波段池管理师' },
-];
+/** 悟道对话只有一位教练：人格固定，不再让用户在下拉里挑分析视角 */
+export const DAO_PERSONA = '教练';
 
 export function emptyDaoDraft(): DaoDraft {
   return { id: '', kind: '纪律', title: '', body: '', tags: [], pinned: false };
@@ -45,7 +39,7 @@ export function readDaoThread(): { persona: string; turns: DaoTurn[] } {
     const raw = window.localStorage.getItem(DAO_THREAD_STORE);
     if (!raw) return { persona: '教练', turns: [] };
     const parsed = JSON.parse(raw) as { persona?: unknown; turns?: unknown };
-    const persona = typeof parsed?.persona === 'string' ? parsed.persona : '教练';
+    const persona = DAO_PERSONA;
     const turns = Array.isArray(parsed?.turns)
       ? (parsed.turns as DaoTurn[])
         .filter((turn) => turn && typeof turn.text === 'string')
@@ -56,6 +50,7 @@ export function readDaoThread(): { persona: string; turns: DaoTurn[] } {
             text: String(turn.text).slice(0, 20000),
             ts: Number(turn.ts) || Date.now(),
             ...(Number.isFinite(elapsed) && elapsed > 0 ? { elapsedMs: elapsed } : {}),
+            ...(typeof turn.persona === 'string' && turn.persona ? { persona: turn.persona } : {}),
           };
         })
         .slice(-40)
@@ -378,6 +373,26 @@ export interface AppState {
   liveWatchSaving: boolean;
   liveWatchTicking: boolean;
   liveWatchError: string;
+  /** 今日行动卡：概览第一屏的执行视图（只读判定 + 人工意向） */
+  decisions: DecisionsResponse | null;
+  decisionsLoading: boolean;
+  decisionsError: string;
+  /** 正在提交意向的结论键（code|signature）；空串 = 空闲 */
+  decisionSaving: string;
+  /** 每张行动卡上已填的理由（键同 decisionSaving）：轮询重绘后不丢草稿 */
+  decisionReasons: Record<string, string>;
+  /** P2：止损人工复核记录（只记录理由，不改档案止损价） */
+  stopReviews: StopReviewsResponse | null;
+  stopReviewsLoading: boolean;
+  stopReviewSaving: boolean;
+  stopReviewError: string;
+  stopReviewNotice: string;
+  /** 按标的代码分开的草稿：切标的不会把另一只的理由带过去 */
+  stopReviewDrafts: Record<string, StopReviewDraft>;
+  /** P2：观察类机会成本（判断质量页） */
+  opportunity: OpportunityResponse | null;
+  opportunityLoading: boolean;
+  opportunityError: string;
   /** 盘中快问：正在等 LLM 的标的代码；空串 = 空闲 */
   liveAsking: string;
   /** 该标的最近一次快问的回答（只留一条，避免面板无限长） */
@@ -405,9 +420,13 @@ export interface AppState {
   daoSaving: boolean;
   /** 保存/删除后的轻提示（页面内展示，不弹 toast 也能看见） */
   daoNotice: string;
-  /** 对话人格：'教练' 或角色简码 */
+  /** 单教练模式：固定 '教练'，保留字段只是为了避免大改存储格式 */
   daoPersona: string;
   daoThread: DaoTurn[];
+  /** 蒸馏出来的待审草稿（0-3 条）：逐条改完再入库，不进库就不影响注入 */
+  daoDrafts: DaoDistillDraft[];
+  /** 正在入库的草稿下标；-1 表示没有 */
+  daoDraftSavingIndex: number;
   daoChatDraft: string;
   daoChatLoading: boolean;
   daoChatError: string;
@@ -458,12 +477,15 @@ export const state: AppState = {
   watchDistMode: 'target', ledgerColumns: readLedgerColumns(), ledgerSort: readLedgerSort(),
   watchDaily: null, watchDailyLoading: false, watchDailySaving: false, watchDailyRunning: false,
   liveWatch: null, liveWatchLoading: false, liveWatchSaving: false, liveWatchTicking: false,
-  liveWatchError: '', liveAsking: '', liveAnswer: null,
+  liveWatchError: '', decisions: null, decisionsLoading: false, decisionsError: '', decisionSaving: '', decisionReasons: {},
+  stopReviews: null, stopReviewsLoading: false, stopReviewSaving: false, stopReviewError: '', stopReviewNotice: '', stopReviewDrafts: {},
+  opportunity: null, opportunityLoading: false, opportunityError: '',
+  liveAsking: '', liveAnswer: null,
   fundamentals: null, fundamentalsLoading: false, fundamentalsError: '',
   daoEntries: [], daoStats: null, daoUpdatedAt: '', daoLoading: false, daoError: '',
   daoQuery: '', daoKindFilter: '全部', daoRoleFilter: '全部', daoDraft: emptyDaoDraft(),
   daoSaving: false, daoNotice: '',
-  daoPersona: DAO_PERSISTED.persona, daoThread: DAO_PERSISTED.turns,
+  daoPersona: DAO_PERSONA, daoThread: DAO_PERSISTED.turns, daoDrafts: [], daoDraftSavingIndex: -1,
   daoChatDraft: '', daoChatLoading: false, daoChatError: '', daoDistilling: false, daoDockOpen: false,
   daoThreadOpen: false, daoSlideIn: false,
 };

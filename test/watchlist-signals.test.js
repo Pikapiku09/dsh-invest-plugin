@@ -208,6 +208,36 @@ test('持仓确认写入后，标的档案同步股数/成本与状态机', asyn
   assert.equal(pa.position.shares, 0)
 })
 
+test('观察计划过期后不再发买入提醒，也不按旧买区继续报警', async (t) => {
+  const h = makeHarness([
+    // 现价 10.5 仍在买区，但计划早就过了期限
+    watchItem('600003.SH', '过期计划', '观察', { buy_low: 10, buy_high: 11, watch_until: '2020-01-01' }),
+    // 同价、同买区，期限未到 → 正常提醒
+    watchItem('600013.SH', '有效计划', '观察', { buy_low: 10, buy_high: 11, watch_until: '2099-12-31' }),
+  ])
+  t.after(h.cleanup)
+
+  const { json } = await h.call('POST', '/dsh-invest/api/watchlist/refresh', {})
+  const codes = json.alerts.filter((alert) => alert.kind === 'buy').map((alert) => alert.code)
+  assert.ok(!codes.includes('600003.SH'), '过期计划不得再发买入提醒：' + JSON.stringify(codes))
+  assert.ok(codes.includes('600013.SH'), '有效期内的计划照常提醒：' + JSON.stringify(codes))
+})
+
+test('有 trigger 时按 trigger 区间判定，不另猜旧买区', async (t) => {
+  const h = makeHarness([
+    // 旧买区 [9,9.5] 不含 10.5，但 trigger 区间 [10,11] 含 → 应提醒
+    watchItem('600003.SH', 'trigger 命中', '观察', { buy_low: 9, buy_high: 9.5, trigger: { kind: 'zone', low: 10, high: 11, reference: null } }),
+    // 旧买区 [10,11] 含 10.5，但 trigger 区间 [20,21] 不含 → 不提醒
+    watchItem('600013.SH', 'trigger 未命中', '观察', { buy_low: 10, buy_high: 11, trigger: { kind: 'zone', low: 20, high: 21, reference: null } }),
+  ])
+  t.after(h.cleanup)
+
+  const { json } = await h.call('POST', '/dsh-invest/api/watchlist/refresh', {})
+  const codes = json.alerts.filter((alert) => alert.kind === 'buy').map((alert) => alert.code)
+  assert.ok(codes.includes('600003.SH'), 'trigger 命中应提醒：' + JSON.stringify(codes))
+  assert.ok(!codes.includes('600013.SH'), 'trigger 未命中不得按旧买区提醒：' + JSON.stringify(codes))
+})
+
 test('持仓股数被修改后，档案股数随之更新（同日二次确认）', async (t) => {
   const h = makeHarness([watchItem('600519.SH', '贵州茅台', '持有', {}, { cost: 1500, shares: 200 })])
   t.after(h.cleanup)

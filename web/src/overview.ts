@@ -4,8 +4,11 @@ import { icon } from './icons';
 import { allRunRows } from './run-history';
 import { reportForRun, sortConclusions } from './selectors';
 import type { AppState } from './state';
-import type { ConclusionRecord, IndexResponse, LiveHoldingRow, LiveLogEntry, LiveSignalRef, LiveWatchRow, RunRecord, WatchAlert, WatchlistItem } from './types';
+import type { ConclusionRecord, DecisionItem, IndexResponse, LiveHoldingRow, LiveLogEntry, LiveSignalRef, LiveWatchRow, RunRecord, WatchAlert, WatchlistItem } from './types';
 import { alertMessageWithQty, alertQty, positionTargetSane, watchDistance, watchDistSwitch, type WatchDistMode } from './watch-metrics';
+import { acceptBlockedReason, planText, visibleDecisions } from './decision';
+import { triggerSummary, watchUntilSummary } from './watch-execution';
+import { renderMarketStrip, renderStopReviewDue } from './p2-view';
 
 function stockName(index: IndexResponse, code?: string): string {
   return code ? (index.codes?.[code]?.name || code) : '未识别标的';
@@ -136,6 +139,86 @@ function watchPanel(state: AppState): string {
     + summary + watchDistSwitch(mode, 'watch-mode-overview') + badLevelBar + unreadBar + table + '</section>';
 }
 
+/**
+ * 今日行动卡（P1）：把「结论 → 现在该不该动」放在概览第一屏。
+ *
+ * 设计取舍：
+ * - 只列判定结果与计划，不给新建议；接受/放弃/延后只是记录人的意向，绝不改账本。
+ * - 高频区最多 3 张，按 禁止执行 → 可试仓 → 待人工确认 → 计划失效 → 等待触发 排序。
+ * - 数量/金额缺失显示「待定」，触发条件/有效期复用档案页同一套文案与「待补」口径。
+ * - 完整依据折叠，原始时间线仍留在盘中盯盘面板里，不重复铺开。
+ */
+const DECISION_TONE: Record<string, string> = { 禁止执行: 'bad', 可试仓: 'good', 待人工确认: 'warn', 计划失效: 'muted', 等待触发: 'info' };
+
+function decisionCard(it: DecisionItem, saving: string, reason: string): string {
+  const signature = String(it.signature || '');
+  const busy = saving === it.code + '|' + signature;
+  const tone = DECISION_TONE[String(it.action)] || 'info';
+  const trigger = triggerSummary(it.trigger);
+  const until = watchUntilSummary(it.watch_until);
+  const plan = planText(it.planQty, it.planAmount);
+  const basis = (text: string | null | undefined): string => {
+    const value = String(text || '').trim();
+    return value ? '<small>' + escapeHtml(truncate(value, 40)) + '</small>' : '<small class="muted">依据待补</small>';
+  };
+  const blockers = (it.blockers || []).filter(Boolean);
+  const reasons = (it.reasons || []).filter(Boolean);
+  const deadline = it.reviewAt ? escapeHtml(formatDateTime(it.reviewAt, true)) : escapeHtml(until.text);
+  const intent = it.userDecision ? '<span class="decision-intent">已记意向：' + escapeHtml(String(it.userDecision)) + '</span>' : '';
+  const acceptBlocked = acceptBlockedReason(String(it.action || ''));
+  const actionButtons = ['接受', '放弃', '延后复核'].map((label) => {
+    const blocked = label === '接受' ? acceptBlocked : null;
+    return '<button class="button ' + (label === '接受' ? 'button-primary' : 'button-secondary')
+      + '" data-action="decision-confirm" data-decision="' + label + '" data-code="' + escapeHtml(it.code) + '" data-signature="' + escapeHtml(signature) + '"'
+      + (busy || blocked ? ' disabled' : '') + (blocked ? ' title="' + escapeHtml(blocked) + '"' : '')
+      + '>' + escapeHtml(busy ? '记录中…' : label) + '</button>';
+  }).join('');
+  return '<article class="decision-card decision-' + tone + '">'
+    + '<div class="decision-card-head"><div class="decision-stock"><strong>' + escapeHtml(it.name || it.code) + '</strong>'
+    + '<span class="mono">' + escapeHtml(it.code) + '</span></div>'
+    + '<span class="decision-action">' + escapeHtml(String(it.action || '未判定')) + '</span>' + intent + '</div>'
+    + '<div class="decision-facts">'
+    + '<span>现在条件 <b class="' + (trigger.missing ? 'watch-fact-warn' : '') + '">' + escapeHtml(trigger.text) + '</b></span>'
+    + '<span>计划 <b>' + escapeHtml(plan.qty) + ' / ' + escapeHtml(plan.amount) + '</b></span>'
+    + '<span>现价 <b>' + escapeHtml(val(it.price)) + '</b></span>'
+    + '<span>止损 <b>' + escapeHtml(val(it.stop)) + '</b>' + basis(it.stop_basis) + '</span>'
+    + '<span>目标 <b>' + escapeHtml(val(it.target)) + '</b>' + basis(it.target_basis) + '</span>'
+    + '<span>复核 <b>' + deadline + '</b>' + (until.missing ? '<small class="watch-fact-warn">有效期' + escapeHtml(until.text) + '</small>' : '') + '</span>'
+    + '</div>'
+    + (blockers.length ? '<div class="decision-blockers">' + icon('alert', 14) + '<span>' + escapeHtml(blockers.slice(0, 4).join('；')) + '</span></div>' : '')
+    + '<p class="decision-counter">反方：' + escapeHtml(String(it.counter_case || '').trim() || '结论未给反方，按未验证处理') + '</p>'
+    + '<details class="decision-detail" data-field="decision-detail-' + escapeHtml(signature) + '"><summary>完整依据</summary>'
+    + '<p>' + escapeHtml(String(it.thesis || '结论未给核心逻辑').trim()) + '</p>'
+    + (reasons.length ? '<ul>' + reasons.map((r) => '<li>' + escapeHtml(r) + '</li>').join('') + '</ul>' : '')
+    + (it.invalidate_if ? '<p>失效条件：' + escapeHtml(String(it.invalidate_if)) + '</p>' : '')
+    + '</details>'
+    + '<input class="decision-reason" data-field="decision-reason" data-code="' + escapeHtml(it.code) + '" data-signature="' + escapeHtml(signature) + '"'
+    + ' value="' + escapeHtml(reason) + '" maxlength="120" placeholder="写一句理由（放弃 / 延后复核必填，接受可选）" aria-label="本次意向的理由" />'
+    + '<div class="decision-actions">' + actionButtons + '</div>'
+    + (acceptBlocked ? '<small class="decision-accept-hint">' + escapeHtml(acceptBlocked) + '</small>' : '')
+    + '<small class="decision-note">接受 / 放弃 / 延后只是记录你的意向，不会生成委托，也不改账本。</small>'
+    + '</article>';
+}
+
+function decisionPanel(state: AppState): string {
+  const doc = state.decisions;
+  const head = sectionHeading('今日行动', '研究结论落到执行：只列现在该处理的事 · 排序 禁止执行 → 可试仓 → 待人工确认 → 计划失效 → 等待触发',
+    '<button class="text-button" data-action="decision-refresh"' + (state.decisionsLoading ? ' disabled' : '') + '>' + icon('refresh', 14) + (state.decisionsLoading ? ' 刷新中…' : ' 刷新') + '</button>');
+  if (!doc) {
+    return '<section class="panel decision-panel" id="overview-decisions">' + head
+      + (state.decisionsLoading ? '<p class="muted compact">正在读取今日行动…</p>'
+        : emptyState('行动卡尚未就绪', state.decisionsError
+          ? '行动接口读取失败：' + state.decisionsError + '（改动 index.js 后需重启 DSH GUI 才生效）'
+          : '服务端判定接口就绪后，这里会按执行档位列出今天要处理的标的。', 'sparkles'))
+      + '</section>';
+  }
+  const cards = visibleDecisions(doc.items || [], 3);
+  const body = cards.length
+    ? '<div class="decision-grid">' + cards.map((it) => decisionCard(it, state.decisionSaving, state.decisionReasons[it.code + '|' + String(it.signature || '')] || '')).join('') + '</div>'
+    : emptyState('今日没有可执行候选', String(doc.emptyAction || '').trim() || '不交易：没有满足条件的标的时，空仓也是决策。', 'layers');
+  return '<section class="panel decision-panel" id="overview-decisions">' + head + renderMarketStrip(doc.market) + body
+    + '<p class="decision-meta">判定生成于 ' + escapeHtml(doc.generatedAt ? formatDateTime(doc.generatedAt, true) : '—') + '</p></section>';
+}
 
 /**
  * 盘中盯盘（live-watch）：把「现价 vs 账本计划」的事实差距放在概览第一屏。
@@ -336,5 +419,6 @@ export function renderOverview(state: AppState): string {
   // 概览第一屏给「现在怎么样了」（盘中盯盘），其次才是「上次分析」。
   // 行业暴露面板已移除：热力快照从未生成过，且 4 只持仓里 2 只是 ETF 无行业分类，
   // 面板长期停在一句「跑脚本生成快照」的提示上，占位置不产生信息。API 与生成脚本保留备用。
-  return header + warning + livePanel(state) + lastAnalysis + recentRuns;
+  // 第一屏：今日行动（要不要动）→ 盘中盯盘（现在怎么样）→ 上次分析（最近判断）→ 最近运行（追溯）
+  return header + warning + renderStopReviewDue(state.stopReviews) + decisionPanel(state) + livePanel(state) + lastAnalysis + recentRuns;
 }

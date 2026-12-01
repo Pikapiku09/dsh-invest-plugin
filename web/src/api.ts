@@ -3,6 +3,8 @@ import type {
   HoldingsQuotesResponse, HoldingsRefreshQuotesResponse, HoldingsResponse, IndexResponse, Job, ModelSettingsResponse, ModelSettingsSaveInput,
   HoldingPosition, HoldingsAccount, StockResolveResponse, TaskTemplate,
   WatchlistResponse, WatchlistUpdateInput, WatchlistRefreshResponse, WatchDailyStatus, WatchlistUpdateResponse,
+  DecisionsResponse, DecisionConfirmInput, DecisionConfirmResponse,
+  StopReviewsResponse, StopReviewInput, OpportunityResponse,
   StockNotesResponse, StockNoteDetail, StockAskResponse, StockChartsResponse, FundamentalsResponse, BacktestResponse, ConclusionAuditResponse, BackfillResponse, ImportResponse, UpdateCheckResponse, WhatsNewResponse, StrategyHealthResponse, SectorHeatmapResponse, TrialsResponse, RealPerformanceResponse,
   LiveWatchResponse, LiveTickResponse, CompareResponse, CompareLogItem,
   DaoPayload, DaoEntry, DaoChatResponse, DaoDistillResponse, DaoKind, DaoRole,
@@ -181,6 +183,17 @@ export const api = {
   watchlistRefresh: () => post<WatchlistRefreshResponse>(`${BASE}/watchlist/refresh`, {}),
   watchlistUpdate: (input: WatchlistUpdateInput) =>
     post<WatchlistUpdateResponse>(`${BASE}/watchlist/update`, input),
+  // ===== 今日行动卡（P1）：只读判定 + 人工意向（绝不改账本）=====
+  decisions: () => request<DecisionsResponse>(`${BASE}/decisions`),
+  decisionConfirm: (input: DecisionConfirmInput) =>
+    post<DecisionConfirmResponse>(`${BASE}/decisions/confirm`, input),
+  // ===== P2：止损人工复核 / 观察类机会成本（只记录与统计，不碰账本）=====
+  stopReviews: () => request<StopReviewsResponse>(`${BASE}/stop-reviews`),
+  stopReviewCreate: (input: StopReviewInput) => post<StopReviewsResponse>(`${BASE}/stop-reviews`, input),
+  stopReviewClose: (code: string, planSignature: string) =>
+    post<StopReviewsResponse>(`${BASE}/stop-reviews`, { code, planSignature, closed: true }),
+  /** 机会成本要扫结论库 × 日线缓存，慢是正常的：给 3 分钟，不设超时会把页面卡死 */
+  opportunity: () => request<OpportunityResponse>(`${BASE}/opportunity`, undefined, 180_000),
   watchlistAlertsRead: (key?: string) =>
     post<{ ok: boolean; marked: number }>(`${BASE}/watchlist/alerts/read`, key ? { key } : {}),
   // ===== 观察仓日检（每日自动）=====
@@ -224,7 +237,7 @@ export const api = {
     post<{ ok: boolean; jobId: string; status: string }>(`${BASE}/dao/chat`, { ...input, async: true }),
   /** 查一次对话任务：running / done / error */
   daoChatJob: (id: string) =>
-    request<{ id: string; status: 'running' | 'done' | 'error'; answer?: string; elapsedMs?: number; error?: string }>(
+    request<{ id: string; status: 'running' | 'done' | 'error'; answer?: string; elapsedMs?: number; persona?: string; error?: string }>(
       `${BASE}/dao/job?id=${encodeURIComponent(id)}`, undefined, 15_000,
     ),
   /** 把一段对话沉淀成条目草稿（用户确认后再走 daoEntry 入库） */

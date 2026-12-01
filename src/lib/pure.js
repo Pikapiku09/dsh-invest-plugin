@@ -245,6 +245,108 @@ function parseConclusionBlocks(text) {
   return out
 }
 
+// 结论归一（P0 执行契约）：立场别名收敛、期限校验、触发条件结构化
+// 为什么集中在一处：结论库同时有「看多/买入」「观察/观望」「减仓/回避」等写法，
+// 消费方（方向统计、档案同步、行动层）各猜一遍必然对不上；期限与触发条件此前根本没结构，
+// 行动层无法判断「等什么、等到哪天」。诊断信息随值返回，调用方决定是写库还是报给用户。
+const STANCE_ALIASES = {
+  看多: '看多', 买入: '看多', 加仓: '看多', 看涨: '看多', 增持: '看多', 做多: '看多',
+  观察: '观察', 观望: '观察', 中性: '观察', 等待: '观察', 关注: '观察',
+  持有: '持有', 继续持有: '持有', 持仓: '持有',
+  减仓: '减仓', 减持: '减仓', 回避: '减仓', 降低仓位: '减仓',
+  离场: '离场', 卖出: '离场', 清仓: '离场', 退出: '离场',
+  拒绝: '拒绝', 拒绝买入: '拒绝', 不买: '拒绝', 放弃: '拒绝',
+}
+const TRIGGER_KINDS = ['zone', 'pullback_confirm']
+
+const pad2 = (n) => (n < 10 ? '0' : '') + n
+
+// 只接受真实存在的日历日；2026-02-30 / 2026-13-01 / 「下周三」一律拒绝，不猜
+function normalizeYmd(raw) {
+  const s = String(raw == null ? '' : raw).trim()
+  // 带分隔符（2026-12-31 / 2026/12/31 / 2026年12月31日）或纯 8 位（20261231）；
+  // 6 位（202611）既不是完整日期也没有分隔，不许按 2026-01-01 猜
+  const m = s.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/) || s.match(/^(\d{4})(\d{2})(\d{2})$/)
+  if (!m) return null
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3])
+  if (mo < 1 || mo > 12 || d < 1) return null
+  const dt = new Date(y, mo - 1, d)
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null
+  return y + '-' + pad2(mo) + '-' + pad2(d)
+}
+
+const toNum = (v) => {
+  if (v === null || v === undefined || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
+// 触发条件：zone（价格落到区间）/ pullback_confirm（突破后回踩确认，须带 reference 参考位）
+// 无依据不造条件：买区与 trigger 都没有时返回 null，不算错误
+function normalizeTrigger(raw, buyLow, buyHigh, issues) {
+  let src = raw
+  if (src === undefined || src === null) {
+    const low = toNum(buyLow), high = toNum(buyHigh)
+    if (low === null && high === null) return null
+    src = { kind: 'zone', low, high }
+  }
+  if (typeof src === 'string') {
+    try { src = JSON.parse(src) } catch (e) { issues.push('trigger 无法解析为对象，已丢弃'); return null }
+  }
+  if (!src || typeof src !== 'object' || Array.isArray(src)) { issues.push('trigger 不是对象，已丢弃'); return null }
+  const kind = String(src.kind || '').trim()
+  if (TRIGGER_KINDS.indexOf(kind) < 0) { issues.push('trigger.kind 只能是 ' + TRIGGER_KINDS.join('/') + '，收到「' + kind + '」，已丢弃'); return null }
+  const rawRef = src.reference
+  const refProvided = rawRef !== undefined && rawRef !== null && String(rawRef).trim() !== ''
+  const low = toNum(src.low), high = toNum(src.high), reference = toNum(rawRef)
+  if (low === null || high === null) { issues.push('trigger 缺少 low/high 价格，已丢弃'); return null }
+  // 非正价格会变成「现价永远落在区间内」的假买入信号，必须挡在入库前
+  if (!(low > 0) || !(high > 0)) { issues.push('trigger 价格必须大于 0，收到 low=' + low + '、high=' + high + '，已丢弃'); return null }
+  if (low >= high) { issues.push('trigger 区间下沿 ' + low + ' 不小于上沿 ' + high + '，已丢弃'); return null }
+  // 缺参考位只是信息不全：保留区间，reference 留空，让计划照常入库
+  if (kind === 'pullback_confirm' && !refProvided) return { kind, low, high, reference: null }
+  // 0/-5/NaN/Infinity 不是突破位：按无参考位处理，区间照常保留，只留非致命诊断
+  if (kind === 'pullback_confirm' && !(reference > 0)) {
+    issues.push('trigger.reference 不是有效正数（收到 ' + String(rawRef) + '），按无参考位处理，区间保留')
+    return { kind, low, high, reference: null }
+  }
+  return { kind, low, high, reference: kind === 'pullback_confirm' ? reference : null }
+}
+
+// 返回 { conclusion, issues }：conclusion 为 null 表示这条结论不可用（缺 code 等硬伤）
+function normalizeConclusion(obj) {
+  const issues = []
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { conclusion: null, issues: ['结论不是对象，已丢弃'] }
+  const code = String(obj.code || '').trim().toUpperCase()
+  if (!code) return { conclusion: null, issues: ['结论缺少 code，已丢弃'] }
+  const out = Object.assign({}, obj, { code })
+
+  const rawStance = String(obj.stance == null ? '' : obj.stance).trim()
+  const stance = STANCE_ALIASES[rawStance] || null
+  out.stance = stance
+  if (!stance) {
+    out.stance_raw = rawStance || null
+    issues.push('立场「' + (rawStance || '空') + '」不在六态内（看多/观察/持有/减仓/离场/拒绝）')
+  } else { delete out.stance_raw }
+
+  const rawUntil = obj.watch_until
+  if (rawUntil === undefined || rawUntil === null || String(rawUntil).trim() === '') out.watch_until = null
+  else {
+    const ymd = normalizeYmd(rawUntil)
+    out.watch_until = ymd
+    if (!ymd) issues.push('期限「' + String(rawUntil).slice(0, 20) + '」不是合法日期（要 YYYY-MM-DD）')
+  }
+
+  out.trigger = normalizeTrigger(obj.trigger, obj.buy_low, obj.buy_high, issues)
+  // 买区与最终 trigger 对齐：trigger 被丢（倒挂等）时买区一并置空，
+  // 否则库里留着半截旧区间，行动层仍会按它报警
+  // 只在观察/看多计划（或显式给了 trigger）时对齐；持有期的买区是加仓区，
+  // 由档案同步的区间校验与审计处理，不在这里抹平
+  const planStance = stance === '观察' || stance === '看多' || obj.trigger != null
+  if (out.trigger) { out.buy_low = out.trigger.low; out.buy_high = out.trigger.high }
+  else if (planStance && ('buy_low' in out || 'buy_high' in out)) { out.buy_low = null; out.buy_high = null }
+  return { conclusion: out, issues }
+}
 
 // 东财交割单 CSV 解析（成交流水）：取每只股票最新「股份余额」，成本按买入加权均价估算
 function parseEastmoneyCsv(text) {
@@ -512,4 +614,4 @@ function renderThemeBudget(themesDoc, positions, totalAsset, themesFile) {
   return out.join('\n')
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, parseEastmoneyCsv, cmpVersion, computeThemeExposure, renderThemeExposure, renderThemeBudget }
+if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, renderThemeExposure, renderThemeBudget }

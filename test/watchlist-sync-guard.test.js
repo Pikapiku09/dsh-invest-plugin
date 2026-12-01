@@ -193,3 +193,56 @@ test('结论的技术依据随止盈止损写入，缺依据则清空不残留�
   assert.equal(it.position.target_basis, null, '未给依据不得沿用旧依据')
   assert.equal(it.position.stop_basis, 'MA20 37.60 下方 0.5%', '本轮没碰止损，止损依据保持')
 })
+
+test('观察结论带上期限与触发条件，档案能直接回答「等什么、等到哪天」', async () => {
+  fs.writeFileSync(watchlistPath, JSON.stringify({ version: 1, updated_at: new Date().toISOString(), items: [] }, null, 2), 'utf8')
+  try { fs.rmSync(conclusionsPath, { force: true }) } catch { /* ignore */ }
+
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"002050.SZ","stance":"观望","watch_until":"2026-12-31","trigger":{"kind":"pullback_confirm","low":21.5,"high":22.2,"reference":21.3},"buy_low":21.5,"buy_high":22.2,"thesis":"等突破后回踩","invalidate_if":"放量跌破20"}')
+  const r = await run({ mode: '个股', question: '三花智控观察计划', roles: ['深度'] })
+  assert.ok(!r.error, String(r.error))
+
+  const it = findItem('002050.SZ')
+  assert.equal(it.state, '观察', '观望归一到观察态')
+  assert.equal(it.watch.watch_until, '2026-12-31')
+  assert.deepEqual(it.watch.trigger, { kind: 'pullback_confirm', low: 21.5, high: 22.2, reference: 21.3 })
+  assert.equal(it.watch.buy_low, 21.5)
+
+  // 结论库与档案同源：库里也是归一后的值
+  const line = fs.readFileSync(conclusionsPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))[0]
+  assert.equal(line.stance, '观察')
+  assert.equal(line.watch_until, '2026-12-31')
+  assert.equal(line.trigger.kind, 'pullback_confirm')
+})
+
+test('新一轮观察计划不带触发条件时，旧买区一并清空（避免按过期买区报警）', async () => {
+  fs.writeFileSync(watchlistPath, JSON.stringify({
+    version: 1, updated_at: new Date().toISOString(),
+    items: [{
+      code: '002050.SZ', name: '三花智控', state: '观察',
+      watch: { buy_low: 21.5, buy_high: 22.2, ideal_buy: null, buy_qty: 500, invalidate_if: '', thesis: '旧计划', stance: '观察', target: null, stop: null, watch_until: '2026-12-05', trigger: { kind: 'zone', low: 21.5, high: 22.2, reference: null }, created_at: null, last_conclusion_ts: null },
+      position: { cost: null, shares: null, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+      monitor: { current_price: 21.8, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+    }],
+  }, null, 2), 'utf8')
+  try { fs.rmSync(conclusionsPath, { force: true }) } catch { /* ignore */ }
+
+  // 只说「继续观察、暂不设价」：旧买区必须一起清掉，否则现价落进旧区间仍会天天发买入提醒
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"002050.SZ","stance":"观察","watch_until":"2026-12-31","thesis":"等三季报","invalidate_if":"放量跌破20"}')
+  await run({ mode: '个股', question: '三花智控继续观察', roles: ['深度'] })
+  const it = findItem('002050.SZ')
+  assert.equal(it.watch.buy_low, null, '无触发条件时旧买区下沿必须清空')
+  assert.equal(it.watch.buy_high, null, '无触发条件时旧买区上沿必须清空')
+  assert.equal(it.watch.trigger, null)
+  assert.equal(it.watch.watch_until, '2026-12-31')
+
+  // 有触发条件时，买区与触发区间一致
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"002050.SZ","stance":"观察","trigger":{"kind":"zone","low":20,"high":21},"thesis":"回踩买","invalidate_if":"跌破18"}')
+  await run({ mode: '个股', question: '三花智控回踩买点', roles: ['深度'] })
+  const it2 = findItem('002050.SZ')
+  assert.equal(it2.watch.buy_low, 20, '买区取 trigger 下沿')
+  assert.equal(it2.watch.buy_high, 21)
+})

@@ -55,6 +55,9 @@ export interface ConclusionRecord {
   diff?: unknown;
   changes?: unknown;
   source?: string;
+  /** 执行契约（P0）：结论有效期与触发条件，旧报告没有则为空 */
+  watch_until?: string | null;
+  trigger?: WatchTrigger | null;
 }
 
 export interface CodeIndexEntry {
@@ -973,8 +976,18 @@ export interface WatchAlert {
   read: boolean;
 }
 
+/** 执行触发条件（P0 契约）：zone=进入回踩买入区；pullback_confirm=突破后回到确认区（不等于追买）。
+ *  reference 无可靠数值时为 null，界面不得编造。 */
+export interface WatchTrigger {
+  kind: 'zone' | 'pullback_confirm';
+  low: number | null; high: number | null;
+  reference: number | null;
+}
+
 export interface WatchRules {
   buy_low: number | null; buy_high: number | null; ideal_buy: number | null;
+  /** 研究结论有效期与触发条件（旧档案没有这两项，展示为「待补」） */
+  watch_until?: string | null; trigger?: WatchTrigger | null;
   /** 观察期计划买入股数（触发买入提醒时用于标注购买仓位数；老档案可能没有该字段） */
   buy_qty?: number | null;
   invalidate_if: string; thesis: string; stance: string;
@@ -1018,6 +1031,110 @@ export interface WatchlistItem {
 export interface WatchlistResponse {
   updated_at: string; items: WatchlistItem[]; alerts: WatchAlert[]; unread: number;
 }
+
+
+// ===== P2：市场节奏 / 止损人工复核 / 观察类机会成本 =====
+/** 节奏档位：frequency 只调节操作频率，allowAdd 只是建议，不构成加仓许可 */
+export interface MarketRhythm { frequency: string; allowAdd: boolean }
+
+export interface MarketRegime {
+  state: string;
+  rhythm?: MarketRhythm | null;
+  /** true = 数据不可用或陈旧；前端必须写「未校验」，不得当作中性或防御 */
+  degraded?: boolean;
+  basis?: string | null; lastDate?: string | null; at?: string | null;
+}
+
+/** 止损复核的到期状态（服务端按本地日历日算） */
+export interface StopReviewStatus {
+  review_until?: string | null; overdue?: boolean; days_left?: number | null;
+  status?: string; degraded?: boolean;
+}
+
+export interface StopReviewRecord {
+  code: string; plan_signature: string; reason: string; new_invalid_condition: string;
+  review_until: string; created_at?: string; closed?: boolean; closed_at?: string | null;
+  status?: StopReviewStatus | null;
+}
+
+export interface StopReviewsResponse {
+  ok: boolean; generatedAt?: string; items?: StopReviewRecord[]; due?: StopReviewRecord[];
+}
+
+export interface StopReviewDraft { reason?: string; newInvalidCondition?: string; reviewUntil?: string }
+
+export interface StopReviewInput extends StopReviewDraft { code: string; planSignature: string }
+
+/** 机会成本计算覆盖范围：noBars = 没缓存日线的标的数，缺缓存就不该假装算过 */
+export interface OpportunityScope {
+  scanned?: number; total?: number; codes?: number; noBars?: number; noBarsList?: string[]; indexBars?: number;
+  limit?: number; truncated?: boolean;
+}
+
+export interface OpportunityAbandoned {
+  count?: number; measured?: number; basis?: string | null;
+  avgExcess5?: number | null; avgExcess20?: number | null;
+}
+
+export interface OpportunitySummary {
+  total?: number; evaluable?: number; filled?: number;
+  executionRate?: number | null; executionRateAll?: number | null;
+  notTriggered?: number; notDue?: number; pendingReturn?: number;
+  unfillable?: number; capitalBlocked?: number; holdingBlocked?: number; exitBlocked?: number;
+  unevaluable?: number; stoppedCount?: number;
+  avgRet5?: number | null; avgRet20?: number | null;
+  avgExcess5?: number | null; avgExcess20?: number | null; winRate5?: number | null;
+  opportunityCostBasis?: string | null;
+  byStatus?: Record<string, number>; byStance?: Record<string, number>;
+  abandoned?: OpportunityAbandoned | null;
+}
+
+export interface OpportunityResponse {
+  ok: boolean; generatedAt?: string;
+  scope?: OpportunityScope | null; samples?: unknown[]; summary?: OpportunitySummary | null;
+}
+
+// ===== 今日行动卡（P1）：研究结论 → 现在该不该动的执行视图 =====
+/** action 是服务端判定的执行档位；前端只按已知档位排序，未知档位排最后 */
+export type DecisionAction = '禁止执行' | '可试仓' | '待人工确认' | '计划失效' | '等待触发';
+export type DecisionIntent = '接受' | '放弃' | '延后复核';
+
+export interface DecisionItem {
+  code: string; name?: string;
+  /** 结论签名：人工意向绑定到这一条结论，旧结论不会顶掉新意向 */
+  signature: string; conclusionTs?: string | null;
+  action: DecisionAction | string;
+  userDecision?: DecisionIntent | string | null;
+  blockers?: string[]; reasons?: string[];
+  planQty?: number | null; planAmount?: number | null;
+  reviewAt?: string | null; price?: number | null;
+  trigger?: WatchTrigger | null; watch_until?: string | null;
+  stop?: number | null; target?: number | null;
+  target_basis?: string | null; stop_basis?: string | null;
+  thesis?: string | null; counter_case?: string | null; invalidate_if?: string | null;
+  /** 该标的所在市场节奏（P2）：仅作辅助展示，不改判定 */
+  regime?: string | null; rhythm?: MarketRhythm | null; regime_degraded?: boolean;
+}
+
+export interface DecisionsAccount {
+  total_asset?: number | null; cash?: number | null; position_pct?: number | null;
+}
+
+export interface DecisionsResponse {
+  ok: boolean; generatedAt?: string | null;
+  account?: DecisionsAccount | null;
+  items: DecisionItem[];
+  /** 市场节奏（P2）：degraded 时界面必须写「未校验」 */
+  market?: MarketRegime | null;
+  /** 没有可执行候选时的一句话，前端直接显示，不自己编 */
+  emptyAction?: string | null;
+}
+
+export interface DecisionConfirmInput {
+  code: string; signature: string; decision: DecisionIntent; reason: string;
+}
+
+export interface DecisionConfirmResponse { ok: boolean; decision?: string }
 
 export interface WatchlistUpdateInput {
   code: string; name?: string; state?: WatchState;
@@ -1527,6 +1644,8 @@ export interface DaoTurn {
   ts: number;
   /** 助手回合的耗时（毫秒）：让「慢」变成可见的数字，而不是模糊的体感 */
   elapsedMs?: number;
+  /** 本轮回答的视角（单教练后一律「悟道教练」）；历史回合可能没有 */
+  persona?: string;
 }
 
 export interface DaoChatResponse {
@@ -1536,9 +1655,23 @@ export interface DaoChatResponse {
   persona: { name: string; role: string };
 }
 
+/** 蒸馏出的单条待审草稿：正文全量，用户逐条改完再确认入库 */
+export interface DaoDistillDraft {
+  title: string;
+  body: string;
+  kind: DaoKind;
+  tags: DaoRole[];
+  /** 来源：对话沉淀 or 手动补写 */
+  source: 'chat' | 'manual';
+  /** 提炼时的视角，显示成「悟道教练」 */
+  persona: string;
+}
+
 export interface DaoDistillResponse {
   ok: true;
-  draft: { title: string; body: string; kind: DaoKind; tags: DaoRole[] };
+  drafts: DaoDistillDraft[];
+  /** 迁移期兼容旧服务端（只回单条）；前端优先读 drafts */
+  draft?: { title: string; body: string; kind: DaoKind; tags: DaoRole[] };
 }
 // ===== 公众号日报（近五期 + 双板块，2026-11-30）=====
 export interface WechatImage {

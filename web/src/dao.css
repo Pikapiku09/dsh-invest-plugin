@@ -599,20 +599,6 @@
   color: rgba(255, 255, 255, .5);
 }
 
-.dao-persona select {
-  padding: 3px 8px;
-  border: 1px solid rgba(255, 255, 255, .14);
-  border-radius: 999px;
-  background: rgba(10, 12, 16, .58);
-  color: #e8e8ee;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.dao-persona select:focus { outline: none; border-color: rgba(255, 255, 255, .38); }
-.dao-persona select option { background: #16161a; color: #e8e8ee; }
-
 .dao-under .text-button {
   display: inline-flex;
   align-items: center;
@@ -688,6 +674,39 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* 多草稿：最多 3 条，超过一屏就在列表内部滚动，别把输入条顶出视口 */
+.dao-draft-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(52vh, 520px);
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.dao-draft-origin {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, .46);
+}
+
+.dao-draft-text {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .04);
+  color: rgba(255, 255, 255, .82);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.7;
+  resize: vertical;
+}
+
+.dao-draft-text:focus { outline: none; border-color: rgba(255, 255, 255, .34); }
 
 .dao-draft-actions { display: flex; justify-content: flex-end; }
 

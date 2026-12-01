@@ -614,3 +614,60 @@
   .fund-dim-head { grid-template-columns: 64px minmax(60px, 1fr) 58px; gap: 8px; }
   .fund-dim-detail { padding-left: 0; }
 }
+
+/* ===== 今日行动卡（P1，v0.86.0）：概览第一屏「要不要动」 =====
+   档位配色沿用档案页：禁止执行=红、可试仓=绿、待人工确认=琥珀、计划失效=灰、等待触发=蓝。
+   只上色左边框与描边，不整块铺底——第一屏同时有盯盘面板，别抢成一团。 */
+.decision-panel { margin-bottom: 18px; }
+.decision-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.decision-card { display: flex; flex-direction: column; gap: 9px; min-width: 0; padding: 13px 14px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 11px; background: var(--surface-2, rgba(255,255,255,.02)); }
+.decision-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.decision-stock { display: flex; align-items: baseline; gap: 7px; min-width: 0; margin-right: auto; }
+.decision-stock strong { font-size: 14px; font-weight: 650; }
+.decision-stock .mono { color: var(--muted); font-size: 11px; }
+.decision-action { flex: none; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 1.6; }
+.decision-intent { flex: none; color: var(--text-2); font-size: 10px; }
+.decision-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; color: var(--text-2); font-size: 11.5px; line-height: 1.5; }
+.decision-facts > span { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.decision-facts b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; word-break: break-word; }
+.decision-facts small { color: var(--muted); font-size: 10.5px; }
+.decision-facts .watch-fact-warn { color: #e0876a; }
+.decision-blockers { display: flex; align-items: flex-start; gap: 6px; padding: 7px 9px; border: 1px solid rgba(238, 123, 132, .34); border-radius: 8px; background: rgba(238, 123, 132, .08); color: var(--text-2); font-size: 11px; line-height: 1.5; }
+.decision-blockers .icon { flex: none; margin-top: 1px; color: var(--red); }
+.decision-counter { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.decision-detail > summary { color: var(--muted); font-size: 11px; cursor: pointer; }
+.decision-detail p, .decision-detail li { margin: 5px 0 0; color: var(--text-2); font-size: 11px; line-height: 1.55; }
+.decision-detail ul { margin: 0; padding-left: 16px; }
+.decision-reason {
+  width: 100%;
+  margin-top: 4px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2, rgba(255, 255, 255, .04));
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+}
+
+.decision-reason:focus { outline: none; border-color: var(--accent, rgba(255, 255, 255, .34)); }
+
+.decision-accept-hint { color: var(--muted); font-size: 10px; line-height: 1.5; }
+
+.decision-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; }
+.decision-actions .button { padding: 4px 10px; font-size: 11px; }
+.decision-note { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.decision-meta { margin: 10px 0 0; color: var(--muted); font-size: 10.5px; }
+.decision-bad { border-left-color: var(--red); }
+.decision-bad .decision-action { border-color: rgba(238, 123, 132, .45); color: var(--red); }
+.decision-good { border-left-color: var(--mint); }
+.decision-good .decision-action { border-color: rgba(80, 200, 172, .45); color: var(--mint); }
+.decision-warn { border-left-color: var(--amber, #d9ae64); }
+.decision-warn .decision-action { border-color: rgba(217, 174, 100, .45); color: var(--amber, #d9ae64); }
+.decision-info { border-left-color: var(--accent); }
+.decision-info .decision-action { border-color: rgba(111, 159, 248, .45); color: var(--accent); }
+.decision-muted { opacity: .82; }
+.decision-muted .decision-action { color: var(--muted); }
+@media (max-width: 1180px) { .decision-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .decision-grid { grid-template-columns: 1fr; } .decision-facts { grid-template-columns: 1fr; } }
+

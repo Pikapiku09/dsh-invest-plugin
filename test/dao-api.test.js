@@ -19,6 +19,29 @@ process.env.DSH_INVEST_BASE_DIR = base
 const DAO_FILE = path.join(storeDir, 'dao.json')
 const DAO_BAK = path.join(storeDir, 'dao.bak.json')
 
+// 模型桩：默认按提示词返回对话/沉淀文本，fail=true 时模拟宿主模型不可用
+const model = { fail: false, answered: 0 }
+const sessions = [{ id: 'sess-dao', header: { cwd: base } }]
+const agentsApi = {
+  list: () => sessions.map((session) => ({ id: session.id, session, options: {} })),
+  get: (id) => sessions.filter((s) => s.id === id).map((session) => ({ id: session.id, session }))[0],
+  create: async () => { throw new Error('unused') },
+}
+const subagents = {
+  // 宿主接口是 start(mode, spec)；兼容早期直接 start(spec) 的写法，免得测试桩悄悄脱节
+  start(mode, maybeSpec) {
+    const spec = maybeSpec && typeof maybeSpec === "object" ? maybeSpec : (mode || {})
+    model.answered += 1
+    if (model.fail) return { result: Promise.reject(new Error('provider unavailable')) }
+    const prompt = Array.isArray(spec.prompt) ? spec.prompt.map((b) => (b && b.text) || '').join('\n') : String(spec.prompt || '')
+    const text = /提炼成|原子/.test(prompt)
+      ? '[{"title":"不要一次打满","body":"一次打满仓位后没有容错空间。","kind":"纪律","tags":["深度","消息"]},' +
+        '{"title":"追高即错","body":"追高本质是怕错过，等回踩再买。","kind":"反思","tags":["通用"]}]'
+      : '答案：先把「想冲」和判断分开。'
+    return { result: Promise.resolve({ output: [{ type: 'text', text }] }) }
+  },
+}
+
 const registered = []
 const fakeFs = {
   resolve: async (p) => p,
@@ -29,7 +52,13 @@ const fakeFs = {
   },
 }
 apply({
-  get(name) { return name === 'fs' ? fakeFs : undefined },
+  get(name) {
+    if (name === 'fs') return fakeFs
+    if (name === 'agents') return agentsApi
+    if (name === 'subagents') return subagents
+    if (name === 'llm') return { listProviders: () => [], listModels: async () => [], resolveCallConfig: async () => ({}) }
+    return undefined
+  },
   effect(fn) { fn() },
   webServer: { register: (route) => { registered.push(route); return () => {} } },
   tools: { register: () => () => {} },
@@ -37,12 +66,15 @@ apply({
 }, {})
 
 async function call(routePath, opts = {}) {
-  const route = registered.find((item) => item.path === routePath)
+  const route = registered.find((item) => item.path === routePath.split('?')[0])
   assert.ok(route, '路由未注册：' + routePath)
   const method = opts.method || (routePath.endsWith('/dao') ? 'GET' : 'POST')
+  // 宿主请求带 query 对象；这里如实模拟，否则 /dao/job?id=… 永远读不到 id
+  const queryPart = routePath.split('?')[1] || ''
   const req = {
     method,
     url: routePath,
+    query: Object.fromEntries(new URLSearchParams(queryPart)),
     socket: { remoteAddress: opts.remote || '127.0.0.1' },
     headers: { host: opts.host || 'localhost:3080', 'content-type': 'application/json' },
     on() {},
@@ -111,7 +143,7 @@ test('POST entry：带 id 即更新，created_at 保留、updated_at 刷新、�
   assert.equal(bak.items[0].title, ENTRY.title, '备份是写前的旧状态')
 })
 
-test('参数校验：空正文、非法 id、非法人格都返回 400 而不是 500', async () => {
+test('参数校验：空正文、非法 id 返回 400；历史 persona 值不再 400（统一归一为教练）', async () => {
   const empty = await call('/dsh-invest/api/dao/entry', { body: { title: '空' } })
   assert.equal(empty.status, 400)
   assert.match(empty.json.error, /正文不能为空/)
@@ -121,11 +153,14 @@ test('参数校验：空正文、非法 id、非法人格都返回 400 而不是
   assert.match(ghost.json.error, /不存在或已被删除/)
 
   const persona = await call('/dsh-invest/api/dao/chat', { body: { persona: '玉皇大帝', messages: [{ role: 'user', text: '在吗' }] } })
-  assert.equal(persona.status, 400)
-  assert.match(persona.json.error, /未知的对话人格/)
+  assert.notEqual(persona.status, 400, '前台只有一个教练，历史/未知 persona 值应归一而不是报参数错')
+  assert.equal(persona.status, 200)
+  assert.equal(persona.json.persona, '悟道教练')
 })
 
-test('chat / distill：模型不可用时是 503 且提示可读，不吞成 400', async () => {
+test('chat / distill：模型不可用时是 503 且提示可读，不吞成 400', async (t2) => {
+  model.fail = true
+  t2.after(() => { model.fail = false })
   const chat = await call('/dsh-invest/api/dao/chat', { body: { persona: '深度', messages: [{ role: 'user', text: '聊聊仓位' }] } })
   assert.equal(chat.status, 503)
   assert.match(chat.json.error, /模型暂不可用/)
@@ -149,6 +184,46 @@ test('坏文件：GET 降级成空库，页面不至于打不开', async () => {
   const r = await call('/dsh-invest/api/dao')
   assert.equal(r.status, 200)
   assert.deepEqual(r.json.items, [])
+})
+
+test('对话按问题自动选实际视角，并把来源回给前端', async () => {
+  const pick = await call('/dsh-invest/api/dao/chat', { body: { persona: '教练', messages: [{ role: 'user', text: '这周有哪些强势股可以买' }] } })
+  assert.equal(pick.status, 200)
+  assert.equal(pick.json.persona, '选股分析师', '后台自动路由的视角要如实回给前端')
+
+  const decision = await call('/dsh-invest/api/dao/chat', { body: { persona: '深度', messages: [{ role: 'user', text: '这只票现在该不该买，仓位怎么定' }] } })
+  assert.equal(decision.json.persona, '总判断师', '决策意图压过前端传来的旧 persona')
+
+  const general = await call('/dsh-invest/api/dao/chat', { body: { persona: '教练', messages: [{ role: 'user', text: '在吗' }] } })
+  assert.equal(general.json.persona, '悟道教练', '模棱两可就回通用教练')
+})
+
+test('沉淀返回 {drafts} 多条，旧 draft 只是首条副本', async () => {
+  const r = await call('/dsh-invest/api/dao/distill', { body: { persona: '教练', messages: [{ role: 'user', text: '帮我深度分析一下这份财报，我怎么复盘' }] } })
+  assert.equal(r.status, 200)
+  assert.ok(Array.isArray(r.json.drafts), '必须回 drafts 数组')
+  assert.equal(r.json.drafts.length, 2, '两条草稿不能粘成一条正文')
+  assert.equal(r.json.drafts[0].body, '一次打满仓位后没有容错空间。')
+  assert.equal(r.json.draft.title, r.json.drafts[0].title, '旧字段只是首条副本')
+  assert.deepEqual(r.json.drafts[0].tags, ['深度', '消息'], '标签上限 2')
+  assert.equal(r.json.drafts[0].persona, '深度分析师', '草稿来源保留实际视角')
+  assert.equal(r.json.drafts[1].persona, '深度分析师')
+  assert.equal(r.json.persona, '深度分析师')
+})
+
+test('异步对话任务回实际 persona', async () => {
+  const start = await call('/dsh-invest/api/dao/chat', { body: { persona: '教练', messages: [{ role: 'user', text: '周末有什么消息，政策面利好还是利空' }], async: true } })
+  assert.equal(start.status, 200)
+  assert.ok(start.json.jobId)
+  let view = null
+  for (let i = 0; i < 40; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const got = await call('/dsh-invest/api/dao/job?id=' + encodeURIComponent(start.json.jobId), { method: 'GET' })
+    view = got.json
+    if (view && view.status !== 'running') break
+  }
+  assert.equal(view.status, 'done')
+  assert.equal(view.persona, '消息获取师', '任务视图要带实际视角，而不是只写教练')
 })
 
 test('环回限制与方法限制', async () => {

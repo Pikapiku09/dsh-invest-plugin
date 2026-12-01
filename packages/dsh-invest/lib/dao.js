@@ -39,7 +39,8 @@ const normalizeTags = (tags) => {
   }
   // 通用就是「注入所有角色」，再挂具体角色没有额外含义，收敛成单标签更不容易误读
   if (out.includes("通用")) return ["通用"]
-  return out.slice(0, 3)
+  // 与前端草稿编辑一致：最多两个角色标签，条目与草稿同一口径
+  return out.slice(0, 2)
 }
 
 const newId = () => "dao_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
@@ -226,7 +227,7 @@ const buildCoachPrompt = (opts) => {
     .join("\n")
   const entries = briefEntries(o.entries, 2000)
   const identity = isCoach
-    ? "你是「悟道」交易教练，陪用户复盘交易认知与纪律。你的价值是把模糊的感受逼成可执行的动作，不是替用户选股。"
+    ? "你是「悟道」交易教练，陪用户复盘交易认知与纪律。你的价值是把模糊的感受逼成可执行的动作，不是替用户选股，也不给具体点位（买点、止损、目标价）。"
     : "你是「悟道」里的" + personaName + "，以" + role + "的视角与用户聊交易心得，只谈方法论、纪律与复盘；涉及具体标的只讲判断框架，不给点位。"
   return [
     identity,
@@ -238,6 +239,94 @@ const buildCoachPrompt = (opts) => {
   ].filter(Boolean).join("\n\n")
 }
 
+// P3 之后前台只剩一个教练身份：旧版还能传「深度」「总判断」「教练」等值，
+// 一律归一，免得路由层为历史值维护分支、模型因 persona 分叉换回分析口吻。
+const normalizeCoachPersona = (name) => DAO_COACH_LABEL
+
+// 自动视角路由：一句话只归到一个主视角，模棱两可一律回通用教练。
+// 为什么不并行：悟道答的是「我该怎么想」，多角色同台会把判断稀释成流水线；
+// 关键词只做保守提示，宁可选错口吻也不给用户安上他没要的分析师。
+const DAO_PERSPECTIVES = {
+  选股: { personaName: "选股分析师", personaRole: "选股" },
+  消息: { personaName: "消息获取师", personaRole: "消息" },
+  深度: { personaName: "深度分析师", personaRole: "深度" },
+  总判断: { personaName: "总判断师", personaRole: "总判断" },
+  波段: { personaName: "波段管理师", personaRole: "波段" },
+}
+const DAO_PERSPECTIVE_KEYWORDS = [
+  ["选股", ["选股", "海选", "强势股", "候选股", "候选名单", "买什么", "挑股", "筛股", "短线选股", "打板"]],
+  ["消息", ["消息", "新闻", "公告", "政策", "利好", "利空", "传闻", "事件驱动", "舆情", "题材", "突发"]],
+  ["深度", ["深度分析", "基本面", "财报", "估值", "护城河", "产业链", "商业模式", "业绩预告"]],
+  // 决策意图：止盈止损、加减仓、大盘、抄底这些问的都是「该不该动手」，天然归总判断
+  ["总判断", ["总判断", "该不该买", "该不该卖", "要不要买", "要不要卖", "值不值得", "仓位", "怎么操作", "能不能买", "能不能卖", "止损", "止盈", "加仓", "减仓", "加减仓", "补仓", "大盘", "抄底", "追高", "套牢", "被套", "解套", "割肉"]],
+  ["波段", ["波段", "波段池", "中长线", "中线", "持有几周", "拿几个月", "建池", "趋势票", "持股周期"]],
+]
+// 决策意图压过题材词：「政策利好能不能买」问的是要不要买，不是要一份消息综述
+const DAO_DECISION_WORDS = DAO_PERSPECTIVE_KEYWORDS.find(([role]) => role === "总判断")[1]
+const DAO_GENERAL_PERSPECTIVE = { personaName: DAO_COACH_LABEL, personaRole: "", roleTag: "通用" }
+
+// 草稿的来源人格：前台入口恒为教练，但后台自动路由选出的实际视角要保留进草稿，
+// 否则每条待审批都标着「悟道教练」，用户看不出这条经验是哪个视角说的话。
+// 只认五个实际视角（角色简码或显示名），通用/空/历史杂值一律回教练——宁缺勿错。
+const DAO_DRAFT_PERSONAS = {
+  选股: "选股分析师", 选股分析师: "选股分析师",
+  消息: "消息获取师", 消息获取师: "消息获取师",
+  深度: "深度分析师", 深度分析师: "深度分析师",
+  总判断: "总判断师", 总判断师: "总判断师",
+  波段: "波段管理师", 波段管理师: "波段管理师",
+}
+const normalizeDraftPersona = (name) => {
+  const tag = trimText(name, 20)
+  if (!tag || tag === "通用" || tag === DAO_COACH_LABEL) return DAO_COACH_LABEL
+  return DAO_DRAFT_PERSONAS[tag] || DAO_COACH_LABEL
+}
+
+const perspectiveOf = (role) => {
+  const meta = DAO_PERSPECTIVES[role]
+  return { personaName: meta.personaName, personaRole: meta.personaRole, roleTag: role }
+}
+
+// 命中计数：长词先占位，短词不再重复计分（「短线选股」已含「选股」、「波段池」已含「波段」），
+// 否则同一个词写得长一点，就能把同句里别的视角压下去。
+const countKeywordHits = (text, words) => {
+  const marked = new Array(text.length).fill(false)
+  let hits = 0
+  for (const word of words.slice().sort((a, b) => b.length - a.length)) {
+    let from = 0
+    for (;;) {
+      const at = text.indexOf(word, from)
+      if (at < 0) break
+      let covered = false
+      for (let i = at; i < at + word.length; i++) if (marked[i]) { covered = true; break }
+      if (!covered) {
+        hits++
+        for (let i = at; i < at + word.length; i++) marked[i] = true
+      }
+      from = at + word.length
+    }
+  }
+  return hits
+}
+
+// 同一句里命中多个角色时不投票并存：决策意图先定调，其余只取唯一最高分，打平即意图不明
+const routeDaoPerspective = (question) => {
+  const text = String(question == null ? "" : question).toLowerCase()
+  if (!text.trim()) return Object.assign({}, DAO_GENERAL_PERSPECTIVE)
+  // 「政策利好能不能买」问的是要不要动手，不是要一份消息综述：意图优先于内容词
+  if (DAO_DECISION_WORDS.some((word) => text.includes(word))) return perspectiveOf("总判断")
+  let best = ""
+  let bestScore = 0
+  let tied = false
+  for (const [role, words] of DAO_PERSPECTIVE_KEYWORDS) {
+    if (role === "总判断") continue // 已在上面按意图处理，不再参与打分
+    const score = countKeywordHits(text, words)
+    if (score > bestScore) { best = role; bestScore = score; tied = false }
+    else if (score === bestScore && score > 0) tied = true
+  }
+  if (!best || bestScore === 0 || tied) return Object.assign({}, DAO_GENERAL_PERSPECTIVE)
+  return perspectiveOf(best)
+}
+
 const buildDistillPrompt = (opts) => {
   const o = opts || {}
   const personaName = trimText(o.personaName, 20) || DAO_COACH_LABEL
@@ -245,8 +334,8 @@ const buildDistillPrompt = (opts) => {
     .map((turn) => (turn && turn.role === "assistant" ? "助手：" : "我：") + trimText(turn && turn.text, 1500))
     .join("\n\n")
   return [
-    "请把下面这段对话里最值得复用的一条经验，提炼成一条「悟道」条目，只输出 JSON，不要任何解释或代码块。",
-    '格式：{"title":"不超过 24 字","body":"不超过 300 字，第一人称，写清触发条件与具体做法","kind":"纪律或反思或复盘或心得","tags":["深度"]}',
+    "请把下面这段对话里最值得复用的经验，提炼成 1-3 条原子「悟道」条目（每条只讲一件事，宁少勿凑），只输出 JSON 数组，不要任何解释或代码块。",
+    '格式：[{"title":"不超过 24 字","body":"不超过 600 字，第一人称，写清触发条件与具体做法","kind":"纪律或反思或复盘或心得","tags":["深度"]}]',
     "tags 从 选股/消息/深度/总判断/波段/通用 里选，最多 2 个；与具体角色无关就填 通用。",
     "【对话（来源人格：" + personaName + "）】\n" + turns,
   ].filter(Boolean).join("\n\n")
@@ -271,6 +360,55 @@ const parseDistillJson = (text) => {
   } catch (e) { return null }
 }
 
+// 多条提炼的模型输出花样更多（数组/包裹对象/代码块/前后废话），但坏草稿必须当场剔除：
+// 草稿会直接进待审批列表，用户点一次「入库」就把垃圾写进每次运行都注入的 prompt。
+const draftFromRaw = (raw, persona) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const body = trimText(raw.body, DAO_ITEM_MAX_CHARS)
+  if (!body) return null
+  return {
+    title: trimText(raw.title, 60) || body.slice(0, 24),
+    body,
+    kind: DAO_KINDS.includes(raw.kind) ? raw.kind : "心得",
+    tags: normalizeTags(raw.tags),
+    source: "chat",
+    persona,
+  }
+}
+
+const draftsFromParsed = (parsed) => {
+  if (Array.isArray(parsed)) return parsed
+  if (parsed && typeof parsed === "object") {
+    for (const key of ["drafts", "items", "entries"]) {
+      if (Array.isArray(parsed[key])) return parsed[key]
+    }
+    return [parsed]
+  }
+  return []
+}
+
+// 只取第一个 [ 或 { 到最后一个 ] 或 }：模型习惯在 JSON 外面裹一句话或代码块
+const parseDistillDrafts = (text, opts) => {
+  const o = opts || {}
+  const persona = normalizeDraftPersona(o.persona)
+  const s = String(text || "")
+  const opens = [s.indexOf("["), s.indexOf("{")].filter((i) => i >= 0)
+  if (!opens.length) return []
+  const start = Math.min.apply(null, opens)
+  const end = Math.max(s.lastIndexOf("]"), s.lastIndexOf("}"))
+  if (end <= start) return []
+  let parsed
+  try { parsed = JSON.parse(s.slice(start, end + 1)) } catch (e) { return [] }
+  const out = []
+  for (const raw of draftsFromParsed(parsed)) {
+    const draft = draftFromRaw(raw, persona)
+    if (!draft) continue
+    out.push(draft)
+    if (out.length >= 3) break
+  }
+  return out
+}
+
 const draftFromText = (text) => {
   const body = trimText(text, DAO_ITEM_MAX_CHARS)
   if (!body) return null
@@ -284,5 +422,5 @@ export {
   DAO_COACH_LABEL,
   normalizeDaoStore, sanitizeDaoItem, upsertDaoItem, deleteDaoItem,
   selectDaoEntries, buildDaoBlock, buildDaoBlocks, daoStats,
-  briefEntries, buildCoachPrompt, buildDistillPrompt, parseDistillJson, draftFromText, localDate,
+  briefEntries, buildCoachPrompt, buildDistillPrompt, normalizeCoachPersona, routeDaoPerspective, parseDistillJson, parseDistillDrafts, draftFromText, localDate,
 }

@@ -124,4 +124,7 @@ test('观察仓日检 question 锁定观察仓范围，并带三选一与仓位�
   assert.match(job.question, /可买/)
   assert.match(job.question, /赔率/)
   assert.match(job.question, /单票≤25%/)
+  assert.match(job.question, /看多\/观察\/持有\/减仓\/离场\/拒绝/, '立场提示必须给全六态，不要只给三选一')
+  assert.match(job.question, /watch_until/, '日检结论要带观察期限')
+  assert.match(job.question, /trigger/, '日检结论要带结构化触发条件')
 })
