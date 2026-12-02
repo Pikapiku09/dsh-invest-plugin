@@ -174,6 +174,13 @@ function decisionCard(it: DecisionItem, saving: string, reason: string): string 
     const value = String(text || '').trim();
     return value ? '<small>' + escapeHtml(truncate(value, 40)) + '</small>' : '<small class="muted">依据待补</small>';
   };
+  // 口径只说非默认的那两种：默认盘中触价是多数，标出来只是噪音
+  const basisTypeTag = (type: string | null | undefined): string => {
+    const text = String(type || '').trim().toLowerCase();
+    if (text === 'close') return '<small class="decision-basis-type">收盘确认</small>';
+    if (text === 'trailing') return '<small class="decision-basis-type">移动止盈</small>';
+    return '';
+  };
   const reasons = (it.reasons || []).filter(Boolean);
   const blockers = blockerView(it);
   // 计划缺口走中性说明；只有真风险阻断才上红框，机器代号只放 title
@@ -207,8 +214,8 @@ function decisionCard(it: DecisionItem, saving: string, reason: string): string 
     + '<span>现在条件 <b class="' + (trigger.missing ? 'watch-fact-warn' : '') + '">' + escapeHtml(trigger.text) + '</b></span>'
     + '<span>计划 <b>' + escapeHtml(plan.qty) + ' / ' + escapeHtml(plan.amount) + '</b></span>'
     + '<span>现价 <b>' + escapeHtml(val(it.price)) + '</b></span>'
-    + '<span>止损 <b>' + escapeHtml(val(it.stop)) + '</b>' + basis(it.stop_basis) + '</span>'
-    + '<span>目标 <b>' + escapeHtml(val(it.target)) + '</b>' + basis(it.target_basis) + '</span>'
+    + '<span>止损 <b>' + escapeHtml(val(it.stop)) + '</b>' + basis(it.stop_basis) + basisTypeTag(it.stop_basis_type) + '</span>'
+    + '<span>目标 <b>' + escapeHtml(val(it.target)) + '</b>' + basis(it.target_basis) + basisTypeTag(it.target_basis_type) + '</span>'
     + '<span>复核 <b>' + (it.reviewAt ? escapeHtml(formatDateTime(it.reviewAt, true)) : escapeHtml(until.text)) + '</b>'
     + (until.missing ? '<small class="watch-fact-warn">有效期' + escapeHtml(until.text) + '</small>' : '') + '</span>'
     + '</div></div>';

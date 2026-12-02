@@ -44,6 +44,7 @@ export interface HoldingRiskLike {
   exec?: {
     stop?: number | null; target?: number | null
     stop_basis?: string | null; target_basis?: string | null
+    stop_basis_type?: string | null; target_basis_type?: string | null
     trim_line?: number | null; trailing_stop?: number | null; shares?: number | null
   } | null
   research?: { stop?: number | null; target?: number | null } | null

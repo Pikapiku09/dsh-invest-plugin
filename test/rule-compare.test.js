@@ -157,3 +157,58 @@ test('对照块：partial 采用状态单独成文案，不冒充「不改执行
   assert.ok(model.adoption.fields.some((f) => f.label === '止损' && f.value === '已采用'))
   assert.ok(model.adoption.fields.some((f) => f.label === '止盈' && f.value === '跳过'))
 })
+
+// ===== R1 复核提案（2026-12-02）：提案只组装事实，不写任何东西 =====
+test('提案：研究价、股数与来源都进提案对象，未填股数写「留空＝整仓」', () => {
+  const model = ruleCompareModel(makeItem(), conclusion)
+  const p = model.proposal
+  assert.equal(p.ready, true)
+  assert.equal(p.target, '21.5')
+  assert.equal(p.stop, '17.4')
+  assert.equal(p.targetQty, '', '没填分档股数时提案里也留空，不编数字')
+  assert.equal(p.stopQty, '')
+  assert.match(p.position, /单票上限 20%/)
+  assert.match(p.position, /试仓 5%/)
+  assert.match(p.position, /这是纪律上限/)
+  assert.match(p.position, /当前持仓 1,500 股/)
+  assert.match(p.source, /总判断师/)
+  assert.match(p.source, /结论 #175/)
+  assert.match(p.basis, /止损 盘中触价/)
+})
+
+test('提案：口径字段有值时要写进提案，不能一律当盘中触价', () => {
+  const item = makeItem()
+  item.position = { ...item.position, stop_basis_type: 'close', target_basis_type: 'close' }
+  const p = ruleCompareModel(item, conclusion).proposal
+  assert.match(p.basis, /止盈 收盘确认/)
+  assert.match(p.basis, /止损 收盘确认/)
+})
+
+test('提案：没有价格就说不出来，不假装能提案', () => {
+  const p = ruleCompareModel(makeItem(), { ...conclusion, target: null, stop: null }).proposal
+  assert.equal(p.ready, false)
+  assert.match(p.blocked, /没有给出价格/)
+})
+
+test('提案：报告原文的失效条件原样带出，并说明它不是结构化字段', () => {
+  const p = ruleCompareModel(makeItem(), conclusion).proposal
+  assert.match(p.invalidateIf, /收盘跌破 17\.40/)
+})
+
+test('提案渲染：按钮只是预填入口，文案明确「不保存」', () => {
+  const html = renderRuleCompare(makeItem(), conclusion)
+  assert.match(html, /data-action="watch-apply-proposal"/)
+  assert.match(html, /只预填，不保存/)
+  assert.match(html, /要再点「保存监控规则」才写入/)
+  // 没有价格时不出现按钮
+  const empty = renderRuleCompare(makeItem(), { ...conclusion, target: null, stop: null })
+  assert.doesNotMatch(empty, /data-action="watch-apply-proposal"/)
+  assert.match(empty, /无法生成提案/)
+})
+
+test('提案：持仓股数未知时写「待定」，不按 0 猜', () => {
+  const item = makeItem()
+  item.position = { ...item.position, shares: null }
+  const p = ruleCompareModel(item, conclusion).proposal
+  assert.match(p.position, /当前持仓 待定/)
+})

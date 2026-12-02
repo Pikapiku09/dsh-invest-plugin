@@ -836,7 +836,7 @@ function apply(ctx, config) {
   const emptyWatch = (code, name) => ({
     code, name: name || code, state: "观察",
     watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: "", thesis: "", stance: "观察", target: null, stop: null, watch_until: null, trigger: null, created_at: null, last_conclusion_ts: null },
-    position: { cost: null, shares: null, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null, target_qty: null, stop_qty: null, target_2: null, target_2_qty: null, target_3: null, target_3_qty: null, target_basis: null, stop_basis: null },
+    position: { cost: null, shares: null, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null, target_qty: null, stop_qty: null, target_2: null, target_2_qty: null, target_3: null, target_3_qty: null, target_basis: null, stop_basis: null, target_basis_type: null, stop_basis_type: null },
     monitor: { current_price: null, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: "", last_signal_at: null },
   })
   // 结论流水不带 name，观察档案建档时 name 会退化成代码；读写时统一用 names.json 补全
@@ -906,6 +906,18 @@ function apply(ctx, config) {
   }
   // 加仓区间校验：只保证「正价格 + 下沿 < 上沿」。
   // 不拿清仓线/现价当门槛——加仓区本来就落在现价下方，越拦越空（2026-11-30 用户决定）。
+  // 触发口径校验：只拒绝「有值但不在枚举内」的脏值；空值合法（视为 intraday，旧档案照旧工作）
+  const basisIssue = (pos) => {
+    const issues = []
+    for (const [field, label] of [["stop_basis_type", "止损口径"], ["target_basis_type", "止盈口径"]]) {
+      const raw = pos && pos[field]
+      if (raw === null || raw === undefined || raw === "") continue
+      if (!BASIS_TYPES.includes(String(raw).trim().toLowerCase())) issues.push(label + "只能是 intraday / close / trailing（收到 " + String(raw) + "）")
+    }
+    if (String(pos && pos.target_basis_type || "").trim().toLowerCase() === "trailing" && wNum(pos.trailing_stop) === null) issues.push("止盈口径选了移动止盈，但没有填移动止盈价")
+    return issues
+  }
+
   const addZoneIssue = (low, high) => {
     const lo = wNum(low), hi = wNum(high)
     if (lo !== null && lo <= 0) return "加仓下沿必须是正价格"
@@ -942,12 +954,34 @@ function apply(ctx, config) {
     return true
   }
 
+  // 触发口径（2026-12-02）：同一个价位，用「盘中触价」还是「收盘确认」判定，结果完全不同。
+  // 崇达报告写「止损 17.40 是收盘确认口径」，而系统过去所有提醒都是盘中触价即报。
+  // 缺省 intraday：旧档案字段为空时行为与改动前完全一致（回归见 watchlist-signals）。
+  // trailing：只用档案里的 trailing_stop（移动止盈价）判定，固定 target/stop 不参与——两者同时生效会互相打架。
+  const BASIS_TYPES = ["intraday", "close", "trailing"]
+  const basisTypeOf = (value, fallback) => {
+    const text = String(value == null ? "" : value).trim().toLowerCase()
+    return BASIS_TYPES.includes(text) ? text : fallback
+  }
+  // 各口径下实际用于比对的价位：拿不到就退回现价，宁可漏报也不能凭空报警
+  const basisPrice = (basis, m, p) => {
+    if (basis !== "close") return p
+    const prev = wNum(m.prev_close)
+    return prev !== null && prev > 0 ? prev : p
+  }
+  const basisLabel = (basis) => basis === "close" ? "（收盘确认）" : (basis === "trailing" ? "（移动止盈）" : "（盘中触价）")
+
   // 信号比对：返回 {key, kind, level, qty, message} 或 null；kind: buy/invalidate/stop/target/add/trim
   // qty = 购买仓位数：观察期（买入/失效）取 watch.buy_qty 计划买入股数；持有期（止盈/止损/加减仓）取 position.shares 持仓股数
   const evalWatchSignal = (it) => {
     const m = it.monitor || {}, w = it.watch || {}, pos = it.position || {}
     const p = wNum(m.current_price)
     if (p === null || m.notify === false) return null
+    // 口径缺省 intraday，只影响止损与止盈两种判定；买入/失效/加仓/减仓沿用现价
+    const stopBasis = basisTypeOf(pos.stop_basis_type, "intraday")
+    const targetBasis = basisTypeOf(pos.target_basis_type, "intraday")
+    const ps = basisPrice(stopBasis, m, p)
+    const pt = basisPrice(targetBasis, m, p)
     const nm = it.name || it.code
     const f2 = (v) => v === null ? "—" : String(v)
     const qtyText = (qty, label) => label + " " + (qty === null ? "待定" : qty + " 股")
@@ -985,13 +1019,25 @@ function apply(ctx, config) {
       const st = wNum(pos.stop)
       // 止损位高于现价是多头里不成立的配置错误（典型：买区下限被误写成止损）。
       // 这种值不能当「已跌破」推送，否则每天都是一条假止损；改为一次性配置异常提醒。
+      // 配置异常本身与口径无关（它比的是「止损 vs 现价」的静态关系），所以先用现价判
       if (st !== null && p <= st && stopLevelFlag(st, p, wNum(pos.cost)).flag === "above_price") {
         return { key: it.code + "|stopcfg|" + localYmd(), kind: "stop-config", level: "warn", qty: heldQty, message: "【止损位配置异常】" + nm + " " + it.code + " 档案止损 " + st + " 高于现价 " + p + "（成本 " + f2(wNum(pos.cost)) + "），疑似把买区下限写成了止损，本次不判定跌破；请在标的档案里改成账本口径，" + heldText + "。" }
       }
-      if (st !== null && p <= st) return { key: it.code + "|stop|" + localYmd(), kind: "stop", level: "bad", qty: heldQty, message: "【止损提醒】" + nm + " " + it.code + " 现价 " + p + " 触及/跌破止损价 " + st + "，成本 " + f2(wNum(pos.cost)) + "，" + heldText + "。" }
+      // 收盘确认：盘中价穿止损不算数，只认上一交易日收盘价；数据缺失时退回现价（宁可报也不静默漏掉）
+      if (st !== null && ps <= st) {
+        return { key: it.code + "|stop|" + localYmd(), kind: "stop", level: "bad", qty: heldQty, message: "【止损提醒】" + nm + " " + it.code + (stopBasis === "close" ? " 收盘价 " + ps : " 现价 " + ps) + " 触及/跌破止损价 " + st + basisLabel(stopBasis) + "，成本 " + f2(wNum(pos.cost)) + "，" + heldText + "。" }
+      }
       const tg = wNum(pos.target)
       // 止盈目标低于成本/止损时是脏数据（多半由回踩位误写），不得再触发「止盈提醒」误导用户
-      if (tg !== null && positionLevelSane(pos) && p >= tg) return { key: it.code + "|target|" + localYmd(), kind: "target", level: "good", qty: heldQty, message: "【止盈提醒】" + nm + " " + it.code + " 现价 " + p + " 达到目标价 " + tg + "，成本 " + f2(wNum(pos.cost)) + "，" + heldText + "。" }
+      // trailing 口径下固定 target 不参与判定，直接走下面的移动止盈分支
+      if (targetBasis !== "trailing" && tg !== null && positionLevelSane(pos) && pt >= tg) {
+        return { key: it.code + "|target|" + localYmd(), kind: "target", level: "good", qty: heldQty, message: "【止盈提醒】" + nm + " " + it.code + (targetBasis === "close" ? " 收盘价 " + pt : " 现价 " + pt) + " 达到目标价 " + tg + basisLabel(targetBasis) + "，成本 " + f2(wNum(pos.cost)) + "，" + heldText + "。" }
+      }
+      // 移动止盈：只用 trailing_stop 判定，不再看固定 target（否则两个价位会互相打架）
+      const trail = wNum(pos.trailing_stop)
+      if (targetBasis === "trailing" && trail !== null && positionLevelSane(pos) && pt >= trail) {
+        return { key: it.code + "|trail|" + localYmd(), kind: "target", level: "good", qty: heldQty, message: "【移动止盈提醒】" + nm + " " + it.code + (targetBasis === "close" ? " 收盘价 " + pt : " 现价 " + pt) + " 达到移动止盈价 " + trail + basisLabel(targetBasis) + "，成本 " + f2(wNum(pos.cost)) + "，" + heldText + "。" }
+      }
       const al = wNum(pos.add_low), ah = wNum(pos.add_high)
       if (al !== null && ah !== null && p >= al && p <= ah) return { key: it.code + "|add|" + localYmd(), kind: "add", level: "info", qty: heldQty, message: "【加仓提醒】" + nm + " " + it.code + " 现价 " + p + " 回落至加仓区间 [" + al + ", " + ah + "]，" + heldText + "。" }
       const tr = wNum(pos.trim_line)
@@ -4094,6 +4140,9 @@ function apply(ctx, config) {
         target: execTarget,
         stop_basis: w.stop_basis || null,
         target_basis: w.target_basis || null,
+        // 口径也要带给前端：不写出来，用户没法判断 17.06 到底盘中报还是收盘报
+        stop_basis_type: basisTypeOf(pos.stop_basis_type, "intraday"),
+        target_basis_type: basisTypeOf(pos.target_basis_type, "intraday"),
         trim_line: liveNum(pos.trim_line),
         trailing_stop: liveNum(pos.trailing_stop),
         shares: liveNum(ledger && ledger.shares) ?? liveNum(pos.shares),
@@ -4246,6 +4295,8 @@ function apply(ctx, config) {
         target: liveNum(conclusion.target),
         target_basis: w.target_basis || null,
         stop_basis: w.stop_basis || null,
+        target_basis_type: basisTypeOf((it.position || {}).target_basis_type, "intraday"),
+        stop_basis_type: basisTypeOf((it.position || {}).stop_basis_type, "intraday"),
         thesis: String(conclusion.thesis || ""),
         counter_case: String(conclusion.counter_case || ""),
         invalidate_if: String(conclusion.invalidate_if || ""),
@@ -6772,11 +6823,21 @@ function apply(ctx, config) {
             for (const k of ["cost", "shares", "stop", "target", "add_low", "add_high", "trim_line", "trailing_stop", "target_qty", "stop_qty", "target_2", "target_2_qty", "target_3", "target_3_qty"]) {
               if (body.position[k] !== undefined) { pos[k] = wNum(body.position[k]); positionTouched = true }
             }
+            // 触发口径是字符串枚举，不能过 wNum；空串按「缺省 intraday」存 null
+            for (const k of ["stop_basis_type", "target_basis_type"]) {
+              if (body.position[k] !== undefined) {
+                const text = String(body.position[k] == null ? "" : body.position[k]).trim().toLowerCase()
+                pos[k] = text ? text : null
+                positionTouched = true
+              }
+            }
           }
           // 只在这次真的改了持仓字段时校验：历史脏数据不该拦住改名这类无关保存
           if (positionTouched) {
             const qtyIssues = tierQtyIssue(it.position)
             if (qtyIssues.length) { writeJson(res, 400, { error: qtyIssues.join("；") }); return }
+            const basisIssues = basisIssue(it.position)
+            if (basisIssues.length) { writeJson(res, 400, { error: basisIssues.join("；") }); return }
           }
           // 提醒开关
           if (body.notify !== undefined) it.monitor.notify = body.notify === true

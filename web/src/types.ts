@@ -1046,6 +1046,8 @@ export interface WatchPosition {
   target_3?: number | null; target_3_qty?: number | null;
   /** 止盈/止损的技术依据（随结论同步；缺失＝模型没给，界面标「待补」而非显示旧依据）(2026-11-30 补) */
   target_basis?: string | null; stop_basis?: string | null;
+  /** 判定口径：intraday（盘中触价，缺省）/ close（收盘确认）/ trailing（移动止盈）(2026-12-02) */
+  target_basis_type?: string | null; stop_basis_type?: string | null;
   add_low: number | null; add_high: number | null; trim_line: number | null; trailing_stop: number | null;
   sync_ignored?: WatchPositionSyncIgnored[];
 }
@@ -1162,6 +1164,7 @@ export interface DecisionHoldingRisk {
   exec: {
     stop: number | null; target: number | null;
     stop_basis?: string | null; target_basis?: string | null;
+    stop_basis_type?: string | null; target_basis_type?: string | null;
     trim_line: number | null; trailing_stop: number | null; shares: number | null;
   };
   research: { stop: number | null; target: number | null };
@@ -1190,6 +1193,8 @@ export interface DecisionItem {
   trigger?: WatchTrigger | null; watch_until?: string | null;
   stop?: number | null; target?: number | null;
   target_basis?: string | null; stop_basis?: string | null;
+  /** 判定口径 intraday/close/trailing（2026-12-02） */
+  target_basis_type?: string | null; stop_basis_type?: string | null;
   thesis?: string | null; counter_case?: string | null; invalidate_if?: string | null;
   /** 该标的所在市场节奏（P2）：仅作辅助展示，不改判定 */
   regime?: string | null; rhythm?: MarketRhythm | null; regime_degraded?: boolean;

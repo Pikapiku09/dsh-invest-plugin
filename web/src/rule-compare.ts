@@ -94,6 +94,25 @@ export interface RuleCompareAdoption {
   fields: Array<{ label: string; value: string }>
 }
 
+export interface RuleCompareProposal {
+  /** 研究给出的目标价/止损价（只读，未保存前不生效） */
+  target: string
+  stop: string
+  /** 分档股数：默认不填，明确告诉用户「不填就是整仓」 */
+  targetQty: string
+  stopQty: string
+  /** 适用仓位的说明：纪律常量是上限，不是建议 */
+  position: string
+  /** 触发口径（R3 落结构后才有值） */
+  basis: string
+  /** 来源：阶段 / 报告 / 结论时间 / 结论签名 */
+  source: string
+  /** 报告原文的失效条件（未结构化，原样展示） */
+  invalidateIf: string
+  ready: boolean
+  blocked: string
+}
+
 export interface RuleCompareModel {
   research: RuleCompareResearch
   exec: RuleCompareExec
@@ -101,6 +120,7 @@ export interface RuleCompareModel {
   notices: string[]
   ignored: string[]
   suggestions: { target: string; stop: string }
+  proposal: RuleCompareProposal
 }
 
 function tiersText(position: Record<string, unknown>): string {
@@ -116,6 +136,48 @@ function tiersText(position: Record<string, unknown>): string {
   const stopQty = positive(position.stop_qty)
   if (stopQty !== null) bits.push('止损 ' + group3(stopQty) + ' 股')
   return bits.length ? bits.join(' · ') : '股数待录'
+}
+
+/** 提案：把「研究结论」变成一份可以照着填的表单草稿。
+ *  这里只组装事实与纪律常量，绝不写入——真正落盘要用户再点「保存监控规则」。 */
+function buildProposal(
+  conclusion: ConclusionRecord | null | undefined,
+  research: RuleCompareResearch,
+  position: Record<string, unknown>,
+): RuleCompareProposal {
+  const shares = positive(position.shares)
+  const targetQty = positive(position.target_qty)
+  const stopQty = positive(position.stop_qty)
+  const researchTarget = positive(conclusion?.target)
+  const researchStop = positive(conclusion?.stop)
+  // 适用仓位只说纪律常量：单票 20% 上限、试仓 5%，都是上限，不是建议加多少
+  const capBits = ['单票上限 20%', '试仓 5%']
+  const held = shares !== null ? group3(shares) + ' 股' : '待定'
+  const positionText = capBits.join(' · ') + '（这是纪律上限，不是建议买入量）；当前持仓 ' + held
+  const basisBits: string[] = []
+  const targetType = String(position.target_basis_type || '').trim().toLowerCase()
+  const stopType = String(position.stop_basis_type || '').trim().toLowerCase()
+  if (researchTarget !== null) basisBits.push('止盈 ' + (targetType === 'close' ? '收盘确认' : targetType === 'trailing' ? '移动止盈' : '盘中触价'))
+  if (researchStop !== null) basisBits.push('止损 ' + (stopType === 'close' ? '收盘确认' : '盘中触价'))
+  const sourceBits: string[] = []
+  if (research.stage) sourceBits.push(research.stage)
+  if (research.reportPath || research.reportId) sourceBits.push('有报告')
+  if (research.ts) sourceBits.push(shortTime(research.ts) || research.ts)
+  // 结论签名把意向绑定到这一条结论：没有签名，提案就只是「当前屏幕上写的数字」
+  if (conclusion?.id !== undefined && conclusion?.id !== null) sourceBits.push('结论 #' + String(conclusion.id))
+  const ready = researchTarget !== null || researchStop !== null
+  return {
+    target: researchTarget !== null ? String(researchTarget) : '',
+    stop: researchStop !== null ? String(researchStop) : '',
+    targetQty: targetQty !== null ? String(targetQty) : '',
+    stopQty: stopQty !== null ? String(stopQty) : '',
+    position: positionText,
+    basis: basisBits.length ? basisBits.join(' · ') : '未标注口径（按盘中触价）',
+    source: sourceBits.length ? sourceBits.join(' · ') : '来源不明',
+    invalidateIf: String(research.invalidateIf || '').trim(),
+    ready,
+    blocked: ready ? '' : '研究结论没有给出价格，没有可提案的内容',
+  }
 }
 
 /** 对照模型：左列只读最新结构化结论（没有就如实说没有），右列读档案执行规则，
@@ -208,6 +270,7 @@ export function ruleCompareModel(item: WatchlistItem | null | undefined, conclus
     notices,
     ignored,
     suggestions: { target, stop },
+    proposal: buildProposal(conclusion, research, position),
   }
 }
 
@@ -233,6 +296,25 @@ export function renderRuleCompare(item: WatchlistItem | null | undefined, conclu
     : ''
   const noticeBlock = model.notices.length
     ? '<div class="rule-compare-notice">' + model.notices.map((notice) => '<p>' + escapeHtml(notice) + '</p>').join('') + '</div>'
+    : ''
+  const proposal = model.proposal
+  // 提案块：研究价 → 可核对的一份表单草稿。这里一个字段都不写，只给出「点应用后表单会填什么」
+  const proposalBlock = proposal.ready
+    ? '<div class="rule-compare-proposal"><div class="rule-compare-proposal-head"><b>复核提案</b>'
+      + '<small>点「应用提案」只预填表单，要再点「保存监控规则」才写入；未保存前提醒与账本都不变</small></div>'
+      + '<div class="rule-compare-proposal-grid">'
+      + '<span>目标价 <b>' + escapeHtml(proposal.target) + '</b></span>'
+      + '<span>止损价 <b>' + escapeHtml(proposal.stop) + '</b></span>'
+      + '<span>首档股数 <b>' + escapeHtml(proposal.targetQty || '留空＝整仓') + '</b></span>'
+      + '<span>止损股数 <b>' + escapeHtml(proposal.stopQty || '留空＝整仓') + '</b></span>'
+      + '<span>适用仓位 <b>' + escapeHtml(proposal.position) + '</b></span>'
+      + '<span>触发口径 <b>' + escapeHtml(proposal.basis) + '</b></span>'
+      + '<span class="wide">来源 <b>' + escapeHtml(proposal.source) + '</b></span>'
+      + (proposal.invalidateIf ? '<span class="wide">失效条件（报告原文，非结构化）<b>' + escapeHtml(proposal.invalidateIf) + '</b></span>' : '')
+      + '</div></div>'
+    : '<div class="rule-compare-proposal is-empty"><b>无法生成提案</b><small>' + escapeHtml(proposal.blocked) + '</small></div>'
+  const proposalAction = proposal.ready
+    ? '<button class="button button-secondary" data-action="watch-apply-proposal" data-code="' + escapeHtml(item?.code || '') + '">应用提案（只预填，不保存）</button>'
     : ''
   return '<div class="rule-compare" data-code="' + escapeHtml(item?.code || '') + '">\n'
     + '<div class="rule-compare-head"><h4>研究结论 vs 执行规则</h4><small>研究是观点，执行是规则；未点「保存监控规则」不会改写任何提醒</small></div>\n'
@@ -260,8 +342,10 @@ export function renderRuleCompare(item: WatchlistItem | null | undefined, conclu
     + (model.adoption.ts ? '<time>' + escapeHtml(shortTime(model.adoption.ts)) + '</time>' : '') + reasonList + fieldChips + '</div>\n'
     + noticeBlock
     + ignoredBlock
-    + '<div class="rule-compare-actions"><button class="text-button" data-action="watch-open-edit" data-code="' + escapeHtml(item?.code || '') + '">复核规则</button>'
+    + '<div class="rule-compare-actions">' + proposalAction
+    + '<button class="text-button" data-action="watch-open-edit" data-code="' + escapeHtml(item?.code || '') + '">复核规则</button>'
     + '<small>研究建议值（只读）：目标 ' + escapeHtml(model.suggestions.target) + ' / 止损 ' + escapeHtml(model.suggestions.stop)
     + '；不会自动写入，点「保存监控规则」才会生效。</small></div>'
+    + proposalBlock
     + '</div>'
 }

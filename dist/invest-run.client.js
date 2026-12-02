@@ -1,5 +1,7 @@
 // 本文件由 tools/build.js 自动生成（node tools/build.js），请勿手动修改
 // 用法：将本文件内容作为 cordis_define 的 code.client 函数体
+// 定位：动态插件形态只做「研究 + 结论落库」，不含工作台、不做标的档案同步；
+// 档案同步与分批股数校验只在常规插件（packages/dsh-invest）里，两条路的结论行口径一致。
 
 // dsh-invest 纯函数集合（无副作用、无外部依赖，可独立单测）
 // 双形态共享：dist 由 tools/build.js 内联；packages/lib/pure.js 由 build.js 转换为 ESM 后 import

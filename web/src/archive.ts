@@ -136,6 +136,14 @@ function watchField(label: string, field: string, value: unknown, placeholder = 
   return `<label class="watch-field"><span>${escapeHtml(label)}</span><input data-field="watch-edit-${escapeHtml(field)}" data-watch-field="${escapeHtml(field)}" type="text" inputmode="decimal" value="${escapeHtml(raw)}" placeholder="${escapeHtml(placeholder)}" /></label>`;
 }
 
+/** 编辑表单里的一个枚举选择（口径这类字段只能是固定几个值，用输入框容易写脏） */
+function watchSelect(label: string, field: string, value: unknown, options: Array<[string, string]>): string {
+  const current = String(value === null || value === undefined ? '' : value).trim().toLowerCase();
+  return `<label class="watch-field"><span>${escapeHtml(label)}</span><select data-field="watch-edit-${escapeHtml(field)}" data-watch-field="${escapeHtml(field)}">`
+    + options.map(([val, text]) => `<option value="${escapeHtml(val)}"${val === current ? ' selected' : ''}>${escapeHtml(text)}</option>`).join('')
+    + '</select></label>';
+}
+
 /** 标的档案监控卡片：状态机 + 现价 + 监控规则 + 编辑 + 最近信号 */
 function monitorPanel(state: AppState, code: string, records: ConclusionRecord[]): string {
   const head = `<div class="archive-section-title"><h3>${icon('sparkles', 16)}监控规则</h3><span>标的档案</span></div>`;
@@ -169,6 +177,13 @@ function monitorPanel(state: AppState, code: string, records: ConclusionRecord[]
     const s = String(text || '').trim();
     return [label, s || '待补（结论未给技术依据）', s ? undefined : 'watch-fact-warn'];
   };
+  // 触发口径：不写出来，同一个价位到底盘中报还是收盘报，用户只能靠猜
+  const basisTypeTag = (type: string | null | undefined): string => {
+    const text = String(type || '').trim().toLowerCase();
+    if (text === 'close') return '（收盘确认）';
+    if (text === 'trailing') return '（移动止盈）';
+    return '';
+  };
   const triggerText = triggerSummary(w.trigger);
   const watchUntilText = watchUntilSummary(w.watch_until);
   const facts: Array<[string, string, string?]> = it.state === '观察'
@@ -183,10 +198,10 @@ function monitorPanel(state: AppState, code: string, records: ConclusionRecord[]
        // 建仓线在持有期同样要可见：只知止盈止损、不知当初买在哪，就判断不了该减还是该扛
        ['建仓线 / 理想买点', ((w.buy_low !== null && w.buy_high !== null) ? (w.buy_low + ' ~ ' + w.buy_high) : '待补录') + ' / ' + v(w.ideal_buy)],
        // 止盈价倒挂（低于成本/止损）时直接标注，不当作正常目标展示（v0.53.0）
-       ['止盈目标 / 卖出', ((p.target !== null && !positionTargetSane(it)) ? `${v(p.target)}（价位异常）` : v(p.target)) + ' · ' + exitQtyLabel(p.target_qty, p.shares) + (hit.target ? ' · 已触发' : ''), hit.target ? 'watch-hit-target' : undefined],
+       ['止盈目标 / 卖出', ((p.target !== null && !positionTargetSane(it)) ? `${v(p.target)}（价位异常）` : v(p.target)) + ' · ' + exitQtyLabel(p.target_qty, p.shares) + basisTypeTag(p.target_basis_type) + (hit.target ? ' · 已触发' : ''), hit.target ? 'watch-hit-target' : undefined],
        // 依据与价位同格相邻展示：没有技术依据的止盈价，不该看起来和均线推导的一样可信
        basisFact('止盈依据', p.target_basis),
-       ['止损价 / 止损量', v(p.stop) + ' · ' + exitQtyLabel(p.stop_qty, p.shares) + stopLossNote + (hit.stop ? ' · 已触发' : ''), hit.stop ? 'watch-hit-stop' : undefined],
+       ['止损价 / 止损量', v(p.stop) + ' · ' + exitQtyLabel(p.stop_qty, p.shares) + basisTypeTag(p.stop_basis_type) + stopLossNote + (hit.stop ? ' · 已触发' : ''), hit.stop ? 'watch-hit-stop' : undefined],
        basisFact('止损依据', p.stop_basis),
        ['加仓区间', (p.add_low !== null && p.add_high !== null) ? (p.add_low + ' ~ ' + p.add_high) : '待补录'],
        ['减仓线 / 移动止盈', v(p.trim_line) + ' / ' + v(p.trailing_stop)],
@@ -251,6 +266,7 @@ function monitorPanel(state: AppState, code: string, records: ConclusionRecord[]
       ${watchField('成本', 'pos.cost', p.cost)}
       ${watchField('股数', 'pos.shares', p.shares)}
       ${watchField('目标价（止盈）', 'pos.target', p.target)}
+      ${watchSelect('止盈判定口径', 'pos.target_basis_type', p.target_basis_type, [['', '盘中触价（默认）'], ['close', '收盘确认'], ['trailing', '移动止盈']])}
       ${watchField('止盈卖出股数', 'pos.target_qty', p.target_qty, '留空＝吃下其余（无后续档即整仓）')}
       ${watchField('第2档止盈价', 'pos.target_2', p.target_2, '留空＝不分批')}
       ${watchField('第2档股数', 'pos.target_2_qty', p.target_2_qty, '留空＝这一档不排')}
@@ -258,6 +274,7 @@ function monitorPanel(state: AppState, code: string, records: ConclusionRecord[]
       ${watchField('第3档股数', 'pos.target_3_qty', p.target_3_qty, '留空＝这一档不排')}
       ${watchField('止损股数', 'pos.stop_qty', p.stop_qty, '留空＝整仓')}
       ${watchField('止损价', 'pos.stop', p.stop)}
+      ${watchSelect('止损判定口径', 'pos.stop_basis_type', p.stop_basis_type, [['', '盘中触价（默认）'], ['close', '收盘确认']])}
       ${watchField('加仓下沿', 'pos.add_low', p.add_low)}
       ${watchField('加仓上沿', 'pos.add_high', p.add_high)}
       ${watchField('减仓线', 'pos.trim_line', p.trim_line)}

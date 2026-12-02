@@ -152,14 +152,28 @@ return {
         if (parsed.length) { chosen = o; blocks = parsed; break }
       }
       if (!chosen || !blocks.length) return 0
-      const lines = blocks.slice(0, 3).map((b) => JSON.stringify({
+      // 与主插件 persistConclusions 走同一个归一：复合立场（「持有/部分减仓」）保留原文，
+      // 不在这里凭 b.stance 直接落库，否则动态插件写出的结论行和主插件口径不一致。
+      const normalised = blocks.slice(0, 3).map((b) => {
+        const issues = []
+        const c = normalizeConclusion(b, issues)
+        return { b, c, issues }
+      })
+      const lines = normalised.map(({ b, c, issues }) => JSON.stringify({
         ts: new Date().toISOString(), mode, question: String(question).slice(0, 200), callId,
-        code: b.code, stance: b.stance || '未明',
-        target: (typeof b.target === 'number' ? b.target : null),
-        stop: (typeof b.stop === 'number' ? b.stop : null),
+        code: c.code || b.code,
+        stance: c.stance || null,
+        stance_raw: c.stance_raw || null,
+        target: c.target,
+        stop: c.stop,
+        buy_low: c.buy_low,
+        buy_high: c.buy_high,
+        watch_until: c.watch_until || null,
+        trigger: c.trigger || null,
         thesis: String(b.thesis || '').slice(0, 200),
         invalidate_if: String(b.invalidate_if || '').slice(0, 200),
         stage: chosen.stage, report: reports[0] || null, source: 'invest_run',
+        ...(issues.length ? { issues } : {}),
       }))
       try {
         const target = await fs.resolve(CONCLUSIONS_LOG)

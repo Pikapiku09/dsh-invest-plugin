@@ -3,6 +3,7 @@ import './page-updates.css';
 import './dao.css';
 import { api } from './api';
 import { renderArchive } from './archive';
+import { ruleCompareModel } from './rule-compare';
 import { renderAsk, saveComparePair, stockThreadKey } from './ask';
 import { renderDao } from './dao';
 import { escapeHtml, formatBytes, formatDateTime } from './format';
@@ -1264,6 +1265,11 @@ async function saveWatchItem(code: string): Promise<void> {
       triggerPatch[key] = (n !== null && Number.isFinite(n)) ? n : null;
       return;
     }
+    // 触发口径是字符串枚举，不能走下面的 Number()：Number('close') 是 NaN，会被写成 null
+    if (f === 'pos.stop_basis_type' || f === 'pos.target_basis_type') {
+      posPatch[f.slice(4)] = raw === '' ? null : raw;
+      return;
+    }
     const n = raw === '' ? null : Number(raw);
     const num = (n !== null && Number.isFinite(n)) ? n : null;
     if (f.startsWith('pos.')) posPatch[f.slice(4)] = num;
@@ -1290,6 +1296,30 @@ async function saveWatchItem(code: string): Promise<void> {
     await Promise.all([loadWatchlist(), loadHoldings()]);
   } catch (error) { toast(`保存失败：${errorMessage(error)}`, 'error'); }
   finally { state.watchlistSaving = false; render(); }
+}
+
+/** 应用复核提案：把研究价算成表单草稿填进去，打开编辑态。
+ *  这里刻意不发任何请求——用户必须再点「保存监控规则」，提醒和账本才会动。 */
+async function applyProposal(code: string): Promise<void> {
+  const item = (state.watchlist?.items || []).find((x) => x.code === code);
+  if (!item) { toast('找不到这只标的的档案。', 'error'); return; }
+  const records = (state.archiveRecords || []).filter((r) => r.code === code);
+  const latest = records.length ? records[0] : null;
+  const proposal = ruleCompareModel(item, latest).proposal;
+  if (!proposal.ready) { toast(proposal.blocked || '这份结论没有可应用的价格。', 'error'); return; }
+  state.watchEditOpen = true;
+  render();
+  // 重绘后表单才存在，直接写 value；data-watch-field 与 saveWatchItem 收集的键一一对应
+  const setField = (field: string, value: string): void => {
+    if (!value) return;
+    const el = viewElement.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-watch-field="${field}"]`);
+    if (el) el.value = value;
+  };
+  setField('pos.target', proposal.target);
+  setField('pos.stop', proposal.stop);
+  setField('pos.target_qty', proposal.targetQty);
+  setField('pos.stop_qty', proposal.stopQty);
+  toast('已把研究价填进表单（还没保存）：核对后再点「保存监控规则」。', 'info');
 }
 
 async function createWatch(code: string): Promise<void> {
@@ -3287,6 +3317,8 @@ document.addEventListener('click', (event) => {
   else if (action === 'watch-toggle-edit') { state.watchEditOpen = !state.watchEditOpen; render(); }
   // 对照块只负责把研究建议摆出来；点「复核规则」只是打开既有表单，未保存前不改任何提醒
   else if (action === 'watch-open-edit') { state.watchEditOpen = true; render(); }
+  // 应用提案：只把研究价回填进表单并打开编辑态，一个请求都不发；落盘仍要用户点「保存监控规则」
+  else if (action === 'watch-apply-proposal' && target.dataset.code) void applyProposal(target.dataset.code);
   else if (action === 'watch-save' && target.dataset.code) void saveWatchItem(target.dataset.code);
   else if (action === 'watch-create' && target.dataset.code) void createWatch(target.dataset.code);
   else if (action === 'quick-check' && target.dataset.code) void runQuickCheck(target.dataset.code);
