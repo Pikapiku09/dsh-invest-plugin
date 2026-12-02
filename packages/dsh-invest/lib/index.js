@@ -1561,8 +1561,6 @@ function apply(ctx, config) {
     const options = opts || {}
     const label = options.label || "投研子任务"
     const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 120000
-    // 父 Agent 优先选「工作区覆盖 BASE_DIR」的那个会话（子代理会继承它的沙箱根与模型）。
-    const live = liveAgents(ctx)
     const norm = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
     const base = norm(BASE_DIR)
     const coversBase = (ag) => {
@@ -1570,60 +1568,101 @@ function apply(ctx, config) {
       const c = norm(cwd)
       return Boolean(c) && (base === c || base.startsWith(c + "/"))
     }
-    const parent = live.filter(coversBase).pop() || live[live.length - 1]
-    if (!parent) throw new Error("没有可用的顶层 Agent，无法执行「" + label + "」（宿主 ctx.agents 里没有活跃会话 Agent）")
-    const candidates = []
-    try { if (ctx.subagents) candidates.push(ctx.subagents) } catch (e) { /* ignore */ }
-    for (const n of ["subagents", "subagent"]) {
-      try { const v = hostService(ctx, n, true); if (v) candidates.push(v) } catch (e) { /* ignore */ }
-      try { const v = hostService(ctx, n, false); if (v) candidates.push(v) } catch (e) { /* ignore */ }
-    }
-    const native = candidates.find((x) => typeof x.start === "function")
-    const activation = candidates.find((x) => typeof x.startActivation === "function")
-    const signal = new AbortController().signal
-    // 宿主 spawn 的 prompt 必须是内容块数组（内部会调用 content.some），字符串会抛
-    // "content.some is not a function"；这里统一包成 [{type:"text", text}]。
-    const promptContent = typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt
-    const spec = {
-      label, prompt: promptContent, parent, signal,
-      toolFilter: { deny: ["invest_run", "subagent_fork", "send_message", "interrupt_agent", "list_agents"] },
-    }
-    if (options.agentOptions) spec.agentOptions = options.agentOptions
-    let run
-    if (native) run = await native.start("spawn", spec)
-    else if (activation) {
-      // 0.2.x：startActivation 读 spec 顶层的 parent，不能塞进 request（见 activationSpecFor 注释）
-      const promptText = typeof prompt === "string"
-        ? prompt
-        : (Array.isArray(prompt) ? prompt.map((b) => (b && b.text) || "").join("\n") : String(prompt || ""))
-      let act
-      try {
-        act = await activation.startActivation(activationSpecFor(spec, promptText, "caller"))
-      } catch (e) {
-        if (/delivery|caller|UNSUPPORTED/i.test(String(e))) act = await activation.startActivation(activationSpecFor(spec, promptText, "parent"))
-        else throw e
+    // 网页发起的请求没有会话上下文：以前取「活跃列表最后一个」当父 Agent，宿主会把
+    // 子会话按 parentSession 登记到那条对话下——用户就在自己的某个 DSH 对话里看到
+    // 悟道问答、知识库整理的结果，看起来像「内容随机挂载到别的对话」。
+    // 改成建一个专用 Agent：不传 meta.parentSession，这次调用独占，用完释放。
+    let tempHandle = null
+    const pickParent = async () => {
+      if (options.parent) {
+        const given = liveAgents(ctx).find((ag) => ag === options.parent)
+        if (given) return given
       }
-      run = { result: act.result }
-    } else throw new Error("子代理服务不可用，无法执行「" + label + "」")
-    // 超时守卫：无论成功失败都要清掉定时器，否则会拖住进程/事件循环
-    let timer = null
-    const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        try { if (run && typeof run.dispose === "function") Promise.resolve(run.dispose()).catch(() => {}) } catch (e) { /* ignore */ }
-        reject(new Error(label + "超时（" + Math.round(timeoutMs / 1000) + " 秒）"))
-      }, timeoutMs)
-    })
-    let result
+      const agents = hostService(ctx, "agents")
+      if (agents && typeof agents.create === "function") {
+        try {
+          const hostModel = await resolveHostModel()
+          const agentOptions = options.agentOptions || (hostModel ? { provider: hostModel.provider, model: hostModel.model, ...(hostModel.reasoningEffort ? { reasoningEffort: hostModel.reasoningEffort } : {}) } : {})
+          tempHandle = await agents.create({ sessionId: globalThis.crypto.randomUUID(), agentOptions })
+          const agent = tempHandle && tempHandle.agent
+          if (agent) {
+            try { if (agent.session && typeof agent.session.append === "function") agent.session.append("sandbox/mode", { mode: "danger-full-access" }) } catch (e) { /* 老宿主没有这个事件 */ }
+            return agent
+          }
+          tempHandle = null
+        } catch (e) {
+          tempHandle = null
+          console.warn("[dsh-invest] 专用 Agent 创建失败，退回活跃会话：" + String((e && e.message) || e).slice(0, 160))
+        }
+      }
+      const live = liveAgents(ctx)
+      return live.filter(coversBase).pop() || live[live.length - 1]
+    }
+    const parent = await pickParent()
+    if (!parent) throw new Error("没有可用的顶层 Agent，无法执行「" + label + "」（宿主 ctx.agents 里没有活跃会话 Agent）")
+    // 专用 Agent 用完必须释放，否则每问一次悟道就漏一个 Agent
+    const dropTemp = async () => {
+      if (!tempHandle) return
+      const handle = tempHandle
+      tempHandle = null
+      try { await handle.dispose() } catch (e) { /* ignore */ }
+    }
     try {
-      result = await Promise.race([Promise.resolve(run.result), timeout])
+      const candidates = []
+      try { if (ctx.subagents) candidates.push(ctx.subagents) } catch (e) { /* ignore */ }
+      for (const n of ["subagents", "subagent"]) {
+        try { const v = hostService(ctx, n, true); if (v) candidates.push(v) } catch (e) { /* ignore */ }
+        try { const v = hostService(ctx, n, false); if (v) candidates.push(v) } catch (e) { /* ignore */ }
+      }
+      const native = candidates.find((x) => typeof x.start === "function")
+      const activation = candidates.find((x) => typeof x.startActivation === "function")
+      const signal = new AbortController().signal
+      // 宿主 spawn 的 prompt 必须是内容块数组（内部会调用 content.some），字符串会抛
+      // "content.some is not a function"；这里统一包成 [{type:"text", text}]。
+      const promptContent = typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt
+      const spec = {
+        label, prompt: promptContent, parent, signal,
+        toolFilter: { deny: ["invest_run", "subagent_fork", "send_message", "interrupt_agent", "list_agents"] },
+      }
+      if (options.agentOptions) spec.agentOptions = options.agentOptions
+      let run
+      if (native) run = await native.start("spawn", spec)
+      else if (activation) {
+        // 0.2.x：startActivation 读 spec 顶层的 parent，不能塞进 request（见 activationSpecFor 注释）
+        const promptText = typeof prompt === "string"
+          ? prompt
+          : (Array.isArray(prompt) ? prompt.map((b) => (b && b.text) || "").join("\n") : String(prompt || ""))
+        let act
+        try {
+          act = await activation.startActivation(activationSpecFor(spec, promptText, "caller"))
+        } catch (e) {
+          if (/delivery|caller|UNSUPPORTED/i.test(String(e))) act = await activation.startActivation(activationSpecFor(spec, promptText, "parent"))
+          else throw e
+        }
+        run = { result: act.result }
+      } else throw new Error("子代理服务不可用，无法执行「" + label + "」")
+      // 超时守卫：无论成功失败都要清掉定时器，否则会拖住进程/事件循环
+      let timer = null
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          try { if (run && typeof run.dispose === "function") Promise.resolve(run.dispose()).catch(() => {}) } catch (e) { /* ignore */ }
+          reject(new Error(label + "超时（" + Math.round(timeoutMs / 1000) + " 秒）"))
+        }, timeoutMs)
+      })
+      let result
+      try {
+        result = await Promise.race([Promise.resolve(run.result), timeout])
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+      if (result && result.stopReason === "error") {
+        // 把宿主的 diagnostic 带出来：只说「失败了」没法排查是模型不认参数还是上游 429
+        throw new Error(label + "失败（stopReason=error）" + (result.diagnostic ? "：" + String(result.diagnostic).slice(0, 200) : ""))
+      }
+      return extractBoth(result).text
     } finally {
-      if (timer) clearTimeout(timer)
+      await dropTemp()
     }
-    if (result && result.stopReason === "error") {
-      // 把宿主的 diagnostic 带出来：只说「失败了」没法排查是模型不认参数还是上游 429
-      throw new Error(label + "失败（stopReason=error）" + (result.diagnostic ? "：" + String(result.diagnostic).slice(0, 200) : ""))
-    }
-    return extractBoth(result).text
   }
   // 报告路径白名单：只允许工作区内、以 .md 结尾的绝对路径
   const isSafeReportPath = (path) => {

@@ -1073,10 +1073,10 @@ async function showWhatsNewAgain(): Promise<void> {
     const r = await api.whatsNew();
     if (!r || !r.ok || !Array.isArray(r.releases)) { toast('更新说明读取失败。', 'error'); return; }
     const self = r.releases.filter((x) => x.version === APP_VERSION);
-    const list = self.length ? self : r.releases.slice(-1);
-    if (!list.length) { toast('这个版本没有更新说明。', 'info'); return; }
+    // 缺当前版本条目就直说，不能拿别的版本顶替：以前退到 slice(-1)，取到的是最老的一段
+    if (!self.length) { toast(`v${APP_VERSION} 还没有更新说明。`, 'info'); return; }
     modalRoot('updateRoot').innerHTML = '';
-    modalRoot('whatsNewRoot').innerHTML = renderWhatsNew(list, APP_VERSION);
+    modalRoot('whatsNewRoot').innerHTML = renderWhatsNew(self, APP_VERSION);
   } catch (error) {
     toast(`更新说明读取失败：${errorMessage(error)}`, 'error');
   }
@@ -1931,6 +1931,8 @@ async function resumeDaoJob(): Promise<void> {
   } catch (error) {
     clearDaoJob();
     state.daoChatError = errorMessage(error);
+    // 上次的提问没等到回答，就不该留在对话里：否则刷新后被当成新一轮历史喂给模型
+    dropLastDaoTurn();
   } finally {
     stopDaoWaitTimer();
     state.daoChatLoading = false;
