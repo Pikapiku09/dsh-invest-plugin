@@ -4,7 +4,7 @@ import { escapeHtml, formatDateTime } from './format';
 import { icon } from './icons';
 import { renderMarkdown } from './markdown';
 import type { AppState } from './state';
-import type { WechatArticle, WechatDailyResponse, WechatIssueIndex, WechatSummaryBoard, WechatSummaryStatus } from './types';
+import type { TrendView, WechatArticle, WechatDailyResponse, WechatIssueIndex, WechatSummaryBoard, WechatSummaryStatus } from './types';
 
 const STATUS_TEXT: Record<WechatSummaryStatus, string> = {
   missing: '尚未生成', running: '生成中', ok: '已生成',
@@ -50,6 +50,29 @@ function hero(article: WechatArticle | null): string {
   return `<figure class="wc-hero wc-hero-main"><a href="${escapeHtml(image.url)}" target="_blank" rel="noreferrer"><img src="${escapeHtml(image.url)}" alt="${escapeHtml(article.title)}" loading="eager"></a>
     <figcaption><strong>${escapeHtml(article.title)}</strong><span>${escapeHtml(sourceName(article))} · ${escapeHtml(article.publishedAt)} · 点击图片看原图</span></figcaption>
   </figure>`;
+}
+const TREND_STATUS_TEXT: Record<string, string> = { active: '已生效', inactive: '未形成确认', empty: '暂无合格信号', disabled: '趋势调整已停用' };
+const CONFIRM_TEXT: Record<string, string> = { up: '上涨', down: '下跌', flat: '持平' };
+/** 趋势日期、来源、验证状态与影响：放在预测图、操作策略和复盘旁；旧响应缺字段时整块不渲染 */
+function trendSection(trend: TrendView | null | undefined): string {
+  if (!trend || !trend.effects) return '';
+  const scopes = Object.values(trend.effects).map((e) => {
+    const tone = e.applied ? (e.level === '偏弱' ? 'wc-trend-weak' : 'wc-trend-strong') : 'wc-trend-none';
+    const text = e.applied ? e.level : '未加权';
+    return `<li class="wc-trend-scope ${tone}"><b>${escapeHtml(e.scope)}</b><span>${escapeHtml(text)}</span><small>${escapeHtml(e.applied ? '两位作者同向且行情确认' : e.reasonLabel || e.reason)}</small></li>`;
+  }).join('');
+  const confirmation = (trend.confirmation || []).map((c) => {
+    const verdict = c.result === 'valid' ? `${CONFIRM_TEXT[c.direction || ''] || '—'}（有效）` : (c.reasonLabel || c.reason || '待验证');
+    return `<li><b>${escapeHtml(c.scope)}</b> ${escapeHtml(verdict)}${c.source ? `<small>${escapeHtml(c.source)}</small>` : ''}</li>`;
+  }).join('');
+  const signals = (trend.signals || []).slice(0, 8).map((s) => `<li class="${s.weighted ? '' : 'wc-trend-off'}"><b>${escapeHtml(s.author)}</b> ${escapeHtml(s.scope)}/${escapeHtml(s.horizon)} ${escapeHtml(s.direction)}
+    <small>${escapeHtml(s.weighted ? '计票' : `未加权：${s.unweightedLabel || s.unweightedReason}`)} · 发布 ${escapeHtml(s.publishedAt)}${s.targetTradeDate ? ` · 目标日 ${escapeHtml(s.targetTradeDate)}` : ''} · 来源 ${escapeHtml(s.sourceId)}</small>
+    <q>${escapeHtml(s.evidence?.quote || '')}</q></li>`).join('');
+  const degraded = trend.calendar?.degraded ? '<p class="wc-trend-note">交易日历未同步，暂按「仅周末休市」判断，节假日可能误判。</p>' : '';
+  return `<section class="wc-trend panel"><header class="wc-trend-head"><div><h2>当期趋势</h2><p>${escapeHtml(trend.tradeDate)} 期 · 版本 v${trend.version} · 截至 ${escapeHtml(trend.asOf.replace('T', ' ').slice(0, 16))}</p></div><span class="wc-trend-status wc-trend-${escapeHtml(trend.status)}">${escapeHtml(TREND_STATUS_TEXT[trend.status] || trend.status)}</span></header>
+    <ul class="wc-trend-scopes">${scopes}</ul>
+    <div class="wc-trend-cols"><div><h3>行情验证</h3><ul>${confirmation || '<li class="muted">暂无</li>'}</ul></div><div><h3>作者信号</h3><ul>${signals || '<li class="muted">当期没有合格的前瞻文字信号</li>'}</ul></div></div>
+    ${degraded}<p class="wc-trend-note">只影响复核标注与展示排序：偏弱时已触发的加仓标「待复核」、止盈标「优先复核」，偏强时同档候选按赔率排序；止损、档案价位、股数和账本不受影响。</p></section>`;
 }
 function boardSection(key: 'forecast' | 'review', title: string, subtitle: string, res: WechatDailyResponse): string {
   const summary: WechatSummaryBoard | undefined = res.summary?.boards?.[key];
@@ -99,7 +122,7 @@ export function renderWechat(state: AppState): string {
   if (!res.accounts.length) return header + banner + strip + emptyState(`${res.date} 没有可用文章`, res.status.healthy ? '当前期次尚无真实主预测或同源文章，不回填旧文。' : '最近采集未成功，不能据此判断作者未发文。', 'book');
   const running = state.wechatSummarizing ? `<div class="wc-running">${icon('refresh', 14)}正在生成两个总结板块，主图与原文可继续阅读。</div>` : '';
   const legacy = !res.primaryPrediction ? `<div class="wc-banner">${icon('alert', 15)}这一天只有采集记录，没有可确认的主预测期次；以下仅展示原文。</div>` : '';
-  return header + banner + strip + running + legacy + hero(res.primaryPrediction)
+  return header + banner + strip + running + legacy + hero(res.primaryPrediction) + trendSection(res.trend)
     + boardSection('forecast', '次日策略与预测', '主预测、徐小明操作策略与当期公开前瞻；不提供买卖指令。', res)
     + boardSection('review', '当日结构与收盘复盘', '全民操盘手复盘与徐小明当日公开技术分析。', res)
     + supplements(res) + modelFooter(state, res);

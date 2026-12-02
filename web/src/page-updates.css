@@ -622,6 +622,10 @@
 .decision-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .decision-card { display: flex; flex-direction: column; gap: 9px; min-width: 0; padding: 13px 14px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 11px; background: var(--surface-2, rgba(255,255,255,.02)); }
 .decision-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.decision-trend { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 11px; color: var(--text-2); }
+.decision-trend-on { border-color: rgba(238, 190, 90, .5); background: rgba(238, 190, 90, .1); color: #f0c97a; }
+.alert-trend { margin-left: 4px; color: #f0c97a; font-style: normal; }
+.decision-trend-why { flex-basis: 100%; color: var(--text-2); font-size: 11px; line-height: 1.5; }
 .decision-stock { display: flex; align-items: baseline; gap: 7px; min-width: 0; margin-right: auto; }
 .decision-stock strong { font-size: 14px; font-weight: 650; }
 .decision-stock .mono { color: var(--muted); font-size: 11px; }

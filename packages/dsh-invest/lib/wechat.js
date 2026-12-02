@@ -456,6 +456,8 @@ export async function saveArticle(item, date) {
   const dir = artDir(date, sn)
   await fsp.mkdir(join(dir, "images"), { recursive: true })
   const body = htmlToMarkdown(item.html)
+  // 首次采集时间只记第一次：force 重采会重写 savedAt，趋势快照据此判断证据截止，必须用不变的那一个
+  const prev = await readJson(join(dir, "article.json"), null)
   const { markdown, images, imageErrors } = await downloadImages(body, dir, date, sn, item.source)
   const article = {
     sn, account, date,
@@ -471,6 +473,7 @@ export async function saveArticle(item, date) {
     images,
     imageErrors,
     savedAt: Date.now(),
+    firstCollectedAt: Number(prev && (prev.firstCollectedAt || prev.savedAt)) || Date.now(),
   }
   await writeJson(join(dir, "article.json"), article)
   await fsp.writeFile(join(dir, "body.md"), markdown, "utf8")
@@ -526,6 +529,17 @@ export async function readDaily(date, opts = {}) {
   })
   if (opts.includeSummary === false) return daily
   return Object.assign(daily, { summary: await getSummaryState(wanted, daily) })
+}
+
+// 趋势快照用：目标交易日前几天内发布的全部文章（含角色分类）。是否计票由 trend.js 逐条判定，这里不做取舍。
+export async function readTrendArticles(tradeDate, lookbackDays = 4) {
+  const index = await readJson(INDEX_FILE, { days: [] })
+  const articles = await readStoredArticles(index)
+  const to = String(tradeDate)
+  const from = new Date(Date.parse(to + 'T00:00:00Z') - Math.max(1, lookbackDays) * 86400000).toISOString().slice(0, 10)
+  return articles
+    .map((article) => Object.assign({}, article, { role: classifyIssueArticle(article) }))
+    .filter((article) => { const d = articlePublishDate(article); return Boolean(d) && d >= from && d <= to })
 }
 
 // ---------- 双板块模型总结：真实原文与模型归纳分开缓存 ----------

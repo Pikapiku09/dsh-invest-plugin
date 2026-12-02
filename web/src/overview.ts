@@ -150,6 +150,18 @@ function watchPanel(state: AppState): string {
  */
 const DECISION_TONE: Record<string, string> = { 禁止执行: 'bad', 可试仓: 'good', 待人工确认: 'warn', 计划失效: 'muted', 等待触发: 'info' };
 
+/** 趋势标注：基线动作保持原样，另列调整结果与原因；缺字段（旧记录）不渲染 */
+function trendBadge(it: DecisionItem): string {
+  const t = it.trendEffect;
+  if (!t) return '';
+  const rank = t.rank && t.rank.applied ? `<small>同档排序：第 ${(t.rank.baselineIndex ?? 0) + 1} → ${(t.rank.adjustedIndex ?? 0) + 1} 位（赔率 ${escapeHtml(String(t.rank.value ?? '—'))}）</small>` : '';
+  const head = t.applied
+    ? `<span class="decision-trend decision-trend-on" title="${escapeHtml(t.reasonLabel || '')}">${escapeHtml(t.label || t.level)}</span>`
+    : (t.level && t.level !== '无' ? `<span class="decision-trend" title="${escapeHtml(t.reasonLabel || '')}">趋势${escapeHtml(t.level)}</span>` : '');
+  const why = t.reasonLabel ? `<small class="decision-trend-why">趋势 v${t.snapshotVersion ?? '—'}：${escapeHtml(t.reasonLabel)}${t.applied ? `（基线「${escapeHtml(t.baseline)}」→「${escapeHtml(t.adjusted)}」）` : ''}</small>` : '';
+  return head + rank + why;
+}
+
 function decisionCard(it: DecisionItem, saving: string, reason: string): string {
   const signature = String(it.signature || '');
   const busy = saving === it.code + '|' + signature;
@@ -176,7 +188,7 @@ function decisionCard(it: DecisionItem, saving: string, reason: string): string 
   return '<article class="decision-card decision-' + tone + '">'
     + '<div class="decision-card-head"><div class="decision-stock"><strong>' + escapeHtml(it.name || it.code) + '</strong>'
     + '<span class="mono">' + escapeHtml(it.code) + '</span></div>'
-    + '<span class="decision-action">' + escapeHtml(String(it.action || '未判定')) + '</span>' + intent + '</div>'
+    + '<span class="decision-action">' + escapeHtml(String(it.action || '未判定')) + '</span>' + trendBadge(it) + intent + '</div>'
     + '<div class="decision-facts">'
     + '<span>现在条件 <b class="' + (trigger.missing ? 'watch-fact-warn' : '') + '">' + escapeHtml(trigger.text) + '</b></span>'
     + '<span>计划 <b>' + escapeHtml(plan.qty) + ' / ' + escapeHtml(plan.amount) + '</b></span>'

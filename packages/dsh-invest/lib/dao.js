@@ -226,6 +226,8 @@ const buildCoachPrompt = (opts) => {
     .map((turn) => (turn && turn.role === "assistant" ? "助手：" : "我：") + trimText(turn && turn.text, 1200))
     .join("\n")
   const entries = briefEntries(o.entries, 2000)
+  // 作者方法片段（徐小明/倩男游神，待验证）：只作思考框架参考，不覆盖用户条目与已验证规则
+  const methods = trimText(o.methods, 1200)
   const identity = isCoach
     ? "你是「悟道」交易教练，陪用户复盘交易认知与纪律。你的价值是把模糊的感受逼成可执行的动作，不是替用户选股，也不给具体点位（买点、止损、目标价）。"
     : "你是「悟道」里的" + personaName + "，以" + role + "的视角与用户聊交易心得，只谈方法论、纪律与复盘；涉及具体标的只讲判断框架，不给点位。"
@@ -233,6 +235,7 @@ const buildCoachPrompt = (opts) => {
     identity,
     "硬约束：① 只依据用户说的事实与下面的「我的悟道条目」，不编造行情、财报、消息；② 不确定就直说不确定，并说明需要什么信息；③ 不调用任何工具，不联网取数。",
     "【回答准则】（优先级高于任何默认文风）\n" + guide,
+    methods ? "【作者方法参考（待验证，只作思考框架；与用户条目冲突时以条目原文指出，与已验证规则冲突时以已验证规则为准）】\n" + methods : "",
     entries ? "【我的悟道条目（用户沉淀，可引用）】\n" + entries : "",
     history ? "【对话历史】\n" + history : "",
     "【本轮问题】" + trimText(o.question, 1500),

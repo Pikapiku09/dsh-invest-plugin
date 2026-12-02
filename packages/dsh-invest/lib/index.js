@@ -6,7 +6,7 @@ import { promises as fsp, existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
-import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY } from "./prompts.js"
+import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
 import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, renderThemeExposure, renderThemeBudget } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
@@ -19,6 +19,8 @@ import {
 } from "./dao.js"
 import { num, dedupeByCode, latestDisclosedPeriod, buildFundamentals, CAVEAT, MIN_PEERS } from "./fundamentals.js"
 import * as wechat from "./wechat.js"
+import * as trend from "./trend.js"
+import { createTrendService } from "./trend-service.js"
 import { evaluateAction, PILOT_PCT, SINGLE_STOCK_CAP_PCT, LOT_SIZE, SNAPSHOT_MAX_AGE_MS, SNAPSHOT_MAX_FUTURE_MS } from "./decision.js"
 import { regimeAt as marketRegimeAt, rhythmOf } from "./market-regime.js"
 import { createStopReview, markReviewed, mergeStopReviews, dueStopReviews, reviewStatus } from "./stop-review.js"
@@ -960,7 +962,7 @@ function apply(ctx, config) {
     if (m.last_signal_key === sig.key) return null // 当日同信号已提醒
     m.last_signal_key = sig.key
     m.last_signal_at = new Date().toISOString()
-    const rec = { ts: m.last_signal_at, code: it.code, name: it.name, state: it.state, kind: sig.kind, level: sig.level, qty: sig.qty === undefined ? null : sig.qty, message: sig.message, key: sig.key, read: false }
+    const rec = { ts: m.last_signal_at, code: it.code, name: it.name, state: it.state, kind: sig.kind, level: sig.level, qty: sig.qty === undefined ? null : sig.qty, message: sig.message, key: sig.key, read: false, trendEffect: sig.trendEffect === undefined ? null : sig.trendEffect }
     try {
       const fs = hostService(ctx, "fs")
       if (fs !== void 0) {
@@ -1517,6 +1519,8 @@ function apply(ctx, config) {
         }
       }
     }
+    // 趋势快照只读：用于给提醒带上 trendEffect 标注；取不到按基线
+    const trendSnap = await trendCurrent().catch(() => null)
     const fired = []
     for (const it of active) {
       const digits = String(it.code).replace(/\D/g, "").slice(0, 6)
@@ -1535,6 +1539,12 @@ function apply(ctx, config) {
       deriveWatch(it)
       const sig = evalWatchSignal(it)
       if (sig) {
+        // 止损与观察失效按原规则；止盈偏弱确认时标「优先复核」；加仓是否通过全部检查以行动卡为准
+        const base = trend.effectForCode(trendSnap, it.code)
+        const adj = sig.kind === "add"
+          ? { applied: false, label: "", reason: base.applied ? "checks_in_action_card" : base.reason }
+          : trend.annotateKind({ effect: base, kind: sig.kind, triggered: true })
+        sig.trendEffect = trend.packEffect({ effect: base, adj, baseline: sig.kind })
         if (gate && !gate(it, sig)) continue
         const rec = await appendAlert(doc, it, sig)
         if (rec) fired.push(rec)
@@ -2235,6 +2245,7 @@ function apply(ctx, config) {
       personaName: perspective.personaName, personaRole: perspective.personaRole,
       entries, messages: list.slice(0, -1), question: last.text,
       guide: guide.text,
+      methods: KB_AUTH_DAO,
     })
     const started = Date.now()
     const answer = await runDaoPrompt(prompt, "悟道对话", cfg.timeoutMs, daoAgentOptions(cfg, "chat"))
@@ -3899,6 +3910,8 @@ function apply(ctx, config) {
     const now = new Date()
     const session = liveSession(now)
     const market = await marketRegime()
+    // 趋势快照：调用方可传入已固定的版本（options.trend），否则取当前版本；取不到按基线
+    const trendSnap = options.trend !== undefined ? options.trend : await trendCurrent().catch(() => null)
     const wl = await readWatchlist()
     const list = (Array.isArray(wl.items) ? wl.items : []).filter((it) =>
       it && /^\d{6}\.(SH|SZ|BJ)$/.test(String(it.code || "").toUpperCase()) && (it.state === "观察" || it.state === "持有"))
@@ -3968,8 +3981,21 @@ function apply(ctx, config) {
         planAmount = null
         reasons.push("研究结论立场为「" + conclusion.stance + "」，不建仓；价格进入买区不改变看空判断，需重新研究")
       }
+      // 趋势标注（只读）：action、blockers、价位、股数都保持基线。
+      // 偏弱且获行情确认：已触发且已过全部检查的加仓 → 待复核；已触发止盈 → 优先复核；止损按原规则。
+      const trendBase = trend.effectForCode(trendSnap, code)
+      const todaySig = liveTodaySignal(it)
+      let trendAdj = { applied: false, label: '', reason: trendBase.applied ? 'not_applicable' : trendBase.reason }
+      if (it.state === '持有') {
+        if (todaySig && todaySig.kind === 'stop') trendAdj = trend.annotateKind({ effect: trendBase, kind: 'stop' })
+        else if (todaySig && todaySig.kind === 'target') trendAdj = trend.annotateKind({ effect: trendBase, kind: 'target', triggered: true })
+        else if (action === '可试仓') trendAdj = trend.annotateKind({ effect: trendBase, kind: 'add', triggered: trig.matched === true, passed: true })
+      }
+      const trendEffect = trend.packEffect({ effect: trendBase, adj: trendAdj, baseline: action })
+      const trendOdds = trend.oddsOf(quote.price, conclusion.target, conclusion.stop)
       items.push({
         code, name: it.name || code, signature,
+        trendEffect, odds: trendOdds,
         conclusionTs: conclusion.ts || null,
         action,
         userDecision: result.userDecision,
@@ -4003,6 +4029,8 @@ function apply(ctx, config) {
         regime_degraded: market.degraded,
       })
     }
+    // 偏强且获确认：同档、同范围、已过门槛且有赔率依据的候选按赔率重排；已触发止盈在同档内前移
+    const orderedItems = trend.prioritizeReview(trend.applyRank(items))
     return {
       ok: true,
       generatedAt: nowIso,
@@ -4011,7 +4039,8 @@ function apply(ctx, config) {
         position_pct: (totalAsset !== null && totalAsset > 0 && cash !== null)
           ? Math.round(((totalAsset - cash) / totalAsset) * 10000) / 100 : null,
       },
-      items,
+      items: orderedItems,
+      trend: trendSnap ? trend.trendView(trendSnap) : null,
       emptyAction: "不交易",
       market: { state: market.state, rhythm: market.rhythm, degraded: market.degraded, basis: market.basis, lastDate: market.lastDate, at: market.at },
       session: { inSession: session.inSession, label: session.label },
@@ -4025,6 +4054,7 @@ function apply(ctx, config) {
       if (fs === void 0) return doc
       await appendJsonlLine(await fs.resolve(DECISIONS_LOG), {
         kind: "eval", source, ts: doc.generatedAt, inSession: doc.session.inSession,
+        trend: doc.trend ? { version: doc.trend.version, tradeDate: doc.trend.tradeDate, status: doc.trend.status, enabled: doc.trend.enabled } : null,
         items: doc.items.map((x) => ({
           code: x.code, name: x.name, signature: x.signature, action: x.action,
           userDecision: x.userDecision, planQty: x.planQty, matched: x.matched,
@@ -4032,6 +4062,7 @@ function apply(ctx, config) {
           pilot_pct: x.pilot_pct, single_stock_cap_pct: x.single_stock_cap_pct,
           lot_size: x.lot_size, cash_reserve_pct: x.cash_reserve_pct, fees_included: x.fees_included,
           blockers: x.blockers,
+          trendEffect: x.trendEffect || null,
         })),
       })
       return doc
@@ -4052,6 +4083,7 @@ function apply(ctx, config) {
         single_stock_cap_pct: item.single_stock_cap_pct, lot_size: item.lot_size,
         cash_reserve_pct: item.cash_reserve_pct, fees_included: item.fees_included,
         blockers: item.blockers, reasons: item.reasons,
+        trendEffect: item.trendEffect || null,
       },
     }
     await appendJsonlLine(await fs.resolve(DECISIONS_LOG), rec)
@@ -5050,6 +5082,21 @@ function apply(ctx, config) {
     }
     return out
   }
+
+  // ===== 交易日趋势快照 =====
+  // 只产出「标注」：不改研究结论、硬门槛、止损、档案价位、股数与账本。
+  // 停用并恢复基线：环境变量 DSH_INVEST_TREND=0，或 settings.json 里 "trendAdjust": false。
+  const trendSvc = createTrendService({
+    wechat,
+    wechatDir: BASE_DIR + "/.dsh-invest/wechat",
+    readToken: () => btReadToken(),
+    hasParent: () => liveAgents(ctx).some((a) => a.continuable),
+    runPrompt: (prompt) => runPromptSubagent(prompt, { label: '趋势信号抽取', timeoutMs: 120000 }),
+    readSettings: async () => Object.assign({}, await readJsonFile(SETTINGS_FILE, {}), PLUGIN_CONFIG.trend === false ? { trendAdjust: false } : {}),
+    env: typeof process !== 'undefined' && process.env ? process.env : {},
+  })
+  const trendCurrent = (opts) => trendSvc.current(opts)
+  const refreshTrend = (opts) => trendSvc.refresh(opts)
 
   async function runWechatSummaries(date, opts = {}) {
     const hasParent = liveAgents(ctx).some((a) => a.continuable)
@@ -6839,8 +6886,45 @@ function apply(ctx, config) {
         if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
         try {
           const url = new URL(req.url ?? "/", "http://localhost")
-          writeJson(res, 200, Object.assign({ ok: true }, await wechat.readDaily(queryParam(url, "date") || "")))
+          const daily = await wechat.readDaily(queryParam(url, "date") || "")
+          const out = Object.assign({ ok: true }, daily)
+          // 趋势为可选字段：取不到不影响日报；旧前端不认识该字段，按原样渲染
+          try {
+            const snap = await trendCurrent({ maxAgeMs: 30000 })
+            const pick = snap && snap.tradeDate === daily.date ? snap : trendSvc.store.get(daily.date)
+            if (pick) out.trend = trend.trendView(pick)
+          } catch (e) { /* 趋势缺失不影响日报 */ }
+          writeJson(res, 200, out)
         } catch (e) { writeJson(res, Number(e && e.statusCode) || 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
+      },
+    },
+    {
+      // 当期趋势快照（只读）：date 省略 = 当前交易日期次
+      kind: "exact",
+      path: "/dsh-invest/api/wechat/trend",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const url = new URL(req.url ?? "/", "http://localhost")
+          const wanted = queryParam(url, "date") || ""
+          const snap = await trendCurrent({ maxAgeMs: 30000 })
+          const pick = !wanted || (snap && snap.tradeDate === wanted) ? snap : trendSvc.store.get(wanted)
+          writeJson(res, 200, { ok: true, trend: pick ? trend.trendView(pick) : null })
+        } catch (e) { writeJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
+      },
+    },
+    {
+      // 手动刷新：重新抽取并按当期来源重算（模型抽取需要活跃的父会话）
+      kind: "exact",
+      path: "/dsh-invest/api/wechat/trend/refresh",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const r = await refreshTrend({ extract: true })
+          writeJson(res, 200, { ok: true, changed: r.changed, trend: r.snapshot ? trend.trendView(r.snapshot) : null })
+        } catch (e) { writeJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
       },
     },
     {
@@ -6919,6 +7003,8 @@ function apply(ctx, config) {
         try {
           const body = await readRequestJson(req)
           const r = await wechat.collect({ date: body && body.date, force: Boolean(body && body.force) })
+          // 手动刷新后按当期来源重算趋势快照（模型抽取较慢，放后台，不拖住采集响应）
+          if (r && r.ok) void refreshTrend({ extract: true }).catch(() => {})
           writeJson(res, r.ok ? 200 : 500, r)
         } catch (e) { writeJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) }) }
       },
@@ -7008,6 +7094,15 @@ function apply(ctx, config) {
       const context = typeof args.context === "string" && args.context.trim() ? args.context.trim().slice(0, 4000) : ""
       const callId = String(exec.callId || "")
       const runStart = Date.now()
+      // 趋势快照在本次运行开始时固定：各阶段与重试共用这一版本；同日更新只影响之后启动的任务
+      const trendPinned = await trendCurrent().catch(() => null)
+      const trendRun = trendPinned ? {
+        version: trendPinned.version, tradeDate: trendPinned.tradeDate, status: trendPinned.status, enabled: trendPinned.enabled, asOf: trendPinned.asOf,
+        effects: Object.fromEntries(Object.entries(trendPinned.effects).map(([k, e]) => [k, { level: e.level, applied: e.applied, reason: e.reason }])),
+      } : null
+      const trendRunLine = trendRun
+        ? "v" + trendRun.version + " ｜ " + trendRun.tradeDate + " ｜ " + trendRun.status + " ｜ " + Object.entries(trendRun.effects).map(([k, e]) => k + (e.applied ? e.level : "未加权")).join(" / ") + "（只影响复核标注与展示排序，基线结论不变）"
+        : "无可用快照（按基线）"
       let outputs = []
       let allCharts = new Set()
       let reports = []
@@ -7151,7 +7246,7 @@ function apply(ctx, config) {
       const themeBudget = await themeBudgetLine()
       const historyBlock = await readHistoryBlock(question, context, mode)
       // 公众号日报（全民操盘手预测图 / 投资明见技术分析）：外部观点，注入所有角色作辅助参考
-      const wechatBrief = await wechat.brief().catch(() => null)
+      const wechatBrief = trend.trendBrief(trendPinned)
       // P2：市场节奏注入所有阶段（只调节奏，不替代硬门槛；数据陈旧时明确标未校验）
       const marketBlock = await marketRegimeBlock()
       // 「悟道」预计算：读一次条目库，按本次角色各挑一份（置顶优先、字数封顶）；
@@ -7348,6 +7443,7 @@ function apply(ctx, config) {
           const daoInjected = roleCodes.filter((c) => daoCounts[c] > 0).map((c) => c + "=" + daoCounts[c] + " 条")
           if (daoSummaryEntries.length) daoInjected.push("二次总结=" + daoSummaryEntries.length + " 条")
           if (daoInjected.length) lines.push("- 悟道注入：" + daoInjected.join(" ｜ "))
+          lines.push("- 趋势快照：" + trendRunLine)
           const degrade = degradationSummary(routeNotes)
           if (degrade) lines.push("- ⚠️ 路由降级：" + degrade)
           // 二次总结成功时正文就是总结，再声明一次是冗余；只有失败回退时才值得占一行
@@ -7406,6 +7502,7 @@ function apply(ctx, config) {
           outLines.push("- 问题：" + question)
           if (context) { outLines.push("- 上下文：" + context.slice(0, 200).replace(/\n/g, " ")) }
           outLines.push("- 模型：" + summarizeModelLine(roleCodes.map((c) => ({ code: c, route: formatRoute(chosenRoutes[c]) }))))
+          outLines.push("- 趋势快照：" + trendRunLine)
           const outDegrade = degradationSummary(routeNotes)
           if (outDegrade) outLines.push("- ⚠️ 路由降级：" + outDegrade)
           if (summaryNote && /未生效/.test(summaryNote)) outLines.push("- ⚠️ " + summaryNote)
@@ -7462,7 +7559,7 @@ function apply(ctx, config) {
       }
       for (const c of roleCodes) routeMap[c] = formatRoute(chosenRoutes[c])
       conclusionsPersist = await persistConclusions(mode, question, callId, outputs, reports, policy)
-      return { mode, stages: outputs.map((o) => o.stage), charts: Array.from(allCharts), reports, reportError, outputs, routes: routeMap, routeNotes, conclusionsPersist }
+      return { mode, stages: outputs.map((o) => o.stage), charts: Array.from(allCharts), reports, reportError, outputs, routes: routeMap, routeNotes, conclusionsPersist, trend: trendRun }
       } finally {
         // 防内存泄漏：流水线结束（无论成败）即清理进度条目
         if (callId) delete progressStore[callId]
@@ -7484,6 +7581,7 @@ function apply(ctx, config) {
             reports: reports.length,
             conclusions: conclusionsPersist ? { written: conclusionsPersist.written, failed: conclusionsPersist.failed, error: conclusionsPersist.error, syncError: conclusionsPersist.syncError } : null,
             summary: summaryText ? "ok" : (summaryEnabled ? "failed-fallback" : "off"),
+            trend: trendRun,
           }) + "\n"
         } catch (e) {
           // 曾经这里只写 runLogLine = ""，把 ReferenceError 完全吞掉，导致运行日志静默停写 3 天。
@@ -7566,7 +7664,11 @@ function apply(ctx, config) {
     if (process.env.NODE_TEST_CONTEXT || process.env.DSH_INVEST_WECHAT === "0") return () => {}
     const scheduledCollect = wechat.createWechatScheduler(
       () => wechat.collect({}),
-      (date) => runWechatSummaries(date),
+      async (date) => {
+        // 自动采集成功后先按当期来源重算趋势快照；失败不阻断双板块总结
+        try { await refreshTrend({ extract: true }) } catch (e) { /* 趋势重算失败：沿用上一版本 */ }
+        return runWechatSummaries(date)
+      },
     )
     const maybeCollect = async () => {
       const cfg = await wechat.loadConfig()

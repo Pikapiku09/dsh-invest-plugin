@@ -15,6 +15,7 @@ function rank(action: string): number {
   return i < 0 ? DECISION_ORDER.length : i
 }
 
+/** 依赖稳定排序（ES2019+）：同档内保持服务端顺序。服务端的趋势同档重排（偏强按赔率、止盈优先复核）靠这一点才不会被冲掉，勿改成不稳定实现。 */
 export function sortDecisions<T extends { action: string }>(items: T[]): T[] {
   return (items || []).slice().sort((a, b) => rank(a.action) - rank(b.action))
 }

@@ -974,6 +974,8 @@ export interface WatchAlert {
   message: string;
   key: string;
   read: boolean;
+  /** 趋势标注（可选）：旧提醒没有该字段；止损与观察失效永远不受影响 */
+  trendEffect?: TrendEffect | null;
 }
 
 /** 执行触发条件（P0 契约）：zone=进入回踩买入区；pullback_confirm=突破后回到确认区（不等于追买）。
@@ -1114,6 +1116,39 @@ export interface DecisionItem {
   thesis?: string | null; counter_case?: string | null; invalidate_if?: string | null;
   /** 该标的所在市场节奏（P2）：仅作辅助展示，不改判定 */
   regime?: string | null; rhythm?: MarketRhythm | null; regime_degraded?: boolean;
+  /** 趋势调整（可选）：旧记录没有该字段时按原格式渲染；基线动作与调整结果并存 */
+  trendEffect?: TrendEffect | null; odds?: number | null;
+}
+
+/** 趋势对单条建议/提醒的影响：只是复核标注或展示排序，不改基线动作、价位、股数与账本 */
+export interface TrendEffect {
+  snapshotVersion: number | null; tradeDate: string | null;
+  level: '偏强' | '偏弱' | '无' | string; scope: string;
+  applied: boolean; label: string; baseline: string; adjusted: string;
+  reason: string; reasonLabel: string;
+  rank?: { applied: boolean; reason: string; reasonLabel: string; basis?: string; value?: number; baselineIndex?: number; adjustedIndex?: number };
+}
+
+export interface TrendScopeEffect {
+  scope: string; level: string; applied: boolean; status: string; reason: string; reasonLabel: string; horizons: string[];
+}
+export interface TrendConfirmation {
+  scope: string; index: string; source: string; quoteAt: number | null;
+  direction: 'up' | 'down' | 'flat' | null; result: string; reason: string; reasonLabel: string;
+}
+export interface TrendSignal {
+  author: string; sourceId: string; publishedAt: string; firstCollectedAt: number | null; targetTradeDate: string;
+  scope: string; index: string; horizon: string; direction: string;
+  evidence: { field: string; start: number; end: number; quote: string };
+  weighted: boolean; unweightedReason: string; unweightedLabel: string;
+}
+/** 当期趋势快照的展示视图（服务端 trendView 输出） */
+export interface TrendView {
+  tradeDate: string; version: number; asOf: string; status: string; enabled: boolean;
+  calendar?: { source: string; degraded: boolean };
+  effects: Record<string, TrendScopeEffect>;
+  confirmation: TrendConfirmation[];
+  signals: TrendSignal[];
 }
 
 export interface DecisionsAccount {
@@ -1128,6 +1163,8 @@ export interface DecisionsResponse {
   market?: MarketRegime | null;
   /** 没有可执行候选时的一句话，前端直接显示，不自己编 */
   emptyAction?: string | null;
+  /** 本次判定所用的趋势快照（可选） */
+  trend?: TrendView | null;
 }
 
 export interface DecisionConfirmInput {
@@ -1709,6 +1746,8 @@ export interface WechatDailyResponse {
   publishWindow: { date: string; start: string; end: string; timeZone: string } | null;
   boards: { forecast: WechatBoardRef; review: WechatBoardRef };
   summary?: WechatSummary; status: WechatStatus;
+  /** 当期趋势快照（可选）：旧响应没有该字段时面板不显示趋势区块 */
+  trend?: TrendView | null;
 }
 export interface WechatIndexDay {
   date: string; fetchedAt: number | null;

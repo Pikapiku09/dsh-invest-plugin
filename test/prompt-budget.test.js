@@ -6,7 +6,7 @@ const assert = require('node:assert/strict')
 const prompts = require('../src/prompts.js')
 
 const ROLES = ['P_SELECT', 'P_NEWS', 'P_DEEP', 'P_FINAL', 'P_SWING']
-const MODULES = ['KB_PSY', 'KB_VERIFIED', 'SWING_RULES']
+const MODULES = ['KB_PSY', 'KB_VERIFIED', 'SWING_RULES', 'KB_AUTH_SELECT', 'KB_AUTH_FINAL', 'KB_AUTH_DEEP', 'KB_AUTH_SWING', 'KB_AUTH_DAO']
 
 test('单角色提示词不超警戒线 8000 字', () => {
   const over = ROLES.filter((r) => prompts[r].length > 8000).map((r) => r + '=' + prompts[r].length)

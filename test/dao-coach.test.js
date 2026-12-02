@@ -194,3 +194,15 @@ test('决策口语（追高/套牢/割肉）归总判断视角', () => {
     assert.equal(routeDaoPerspective(q).roleTag, '总判断', q)
   }
 })
+
+test('作者方法片段：传入才出现，且位于回答准则之后、用户条目之前；不传则与原提示词一致', () => {
+  const base = { personaName: DAO_COACH_LABEL, question: '怎么复盘', entries: [{ kind: '纪律', title: '不追高', body: '不追高' }] }
+  const plain = buildCoachPrompt(base)
+  assert.ok(!plain.includes('作者方法参考'), '不传 methods 时不出现作者方法段')
+  const withMethods = buildCoachPrompt({ ...base, methods: '# 作者方法·悟道\n- 徐小明｜规则先于感觉' })
+  assert.match(withMethods, /作者方法参考（待验证/)
+  assert.match(withMethods, /规则先于感觉/)
+  assert.ok(withMethods.indexOf('【回答准则】') < withMethods.indexOf('【作者方法参考'))
+  assert.ok(withMethods.indexOf('【作者方法参考') < withMethods.indexOf('【我的悟道条目'))
+  assert.match(withMethods, /不编造行情/, '硬约束不被作者方法段挤掉')
+})

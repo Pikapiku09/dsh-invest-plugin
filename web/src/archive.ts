@@ -33,8 +33,11 @@ function alertBadge(alert: WatchAlert | undefined, items: WatchlistItem[]): stri
   const qty = alertQty(alert, items);
   const current = qty !== null && alertQtyIsCurrent(alert) ? '（当前）' : '';
   const qtyText = qty !== null ? `<em>${qty}股${current}</em>` : '';
+  // 趋势标注（可选字段）：只在已应用时追加「优先复核」等文字，旧提醒按原格式渲染
+  const t = alert.trendEffect;
+  const trendText = t && t.applied && t.label ? `<em class="alert-trend" title="${escapeHtml(t.reasonLabel || '')}">${escapeHtml(t.label)}</em>` : '';
   return `<span class="alert-badge ${alertTone(alert)}${alert.read ? ' is-read' : ''}" title="${escapeHtml(alert.message)}">`
-    + `${escapeHtml(ALERT_KIND_LABEL[alert.kind] || alert.kind)}${qtyText}</span>`;
+    + `${escapeHtml(ALERT_KIND_LABEL[alert.kind] || alert.kind)}${qtyText}${trendText}</span>`;
 }
 
 /** 系统通知开关（Windows 通知）：区分「待授权（点一下就申请）」/ 已授权 / 已拒绝 */

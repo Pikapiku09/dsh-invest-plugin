@@ -123,12 +123,13 @@ async function call(method, pathAndQuery, body) {
 }
 const json = (r) => JSON.parse(r.text)
 
-test('7 条 wechat 路由已挂载且带上 invest_run 工具', () => {
+test('9 条 wechat 路由已挂载且带上 invest_run 工具', () => {
   const paths = registered.filter((r) => r.path.includes('/wechat/')).map((r) => r.path).sort()
   assert.deepEqual(paths, [
     '/dsh-invest/api/wechat/collect', '/dsh-invest/api/wechat/config',
     '/dsh-invest/api/wechat/daily', '/dsh-invest/api/wechat/image',
     '/dsh-invest/api/wechat/index', '/dsh-invest/api/wechat/status', '/dsh-invest/api/wechat/summary',
+    '/dsh-invest/api/wechat/trend', '/dsh-invest/api/wechat/trend/refresh',
   ])
 })
 
