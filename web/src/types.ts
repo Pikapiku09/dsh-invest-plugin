@@ -58,6 +58,17 @@ export interface ConclusionRecord {
   /** 执行契约（P0）：结论有效期与触发条件，旧报告没有则为空 */
   watch_until?: string | null;
   trigger?: WatchTrigger | null;
+  /** 结构化结论的阶段与报告路径（落库时保留，界面用来标来源） */
+  stage?: string | null;
+  report?: string | null;
+  /** 归一失败时的原文；存在即说明立场无效，界面必须显示原文而不是「未明」 */
+  stance_raw?: string | null;
+  /** 主立场为复合写法（如「持有/部分减仓」）时置 true，不按首词猜 */
+  stance_composite?: boolean;
+  /** 动作细节（≤40 字），与主立场分开 */
+  action_note?: string | null;
+  /** 下游阶段立场无效、落库保留了更早阶段的合法候选 */
+  stance_conflict?: { stage?: string | null; raw?: string | null; kept_stage?: string | null } | null;
 }
 
 export interface CodeIndexEntry {
@@ -993,8 +1004,28 @@ export interface WatchRules {
   /** 观察期计划买入股数（触发买入提醒时用于标注购买仓位数；老档案可能没有该字段） */
   buy_qty?: number | null;
   invalidate_if: string; thesis: string; stance: string;
+  /** 归一失败时的立场原文与动作说明（结构化结论落库的新增字段，旧档案没有） */
+  stance_raw?: string | null; action_note?: string | null; stance_composite?: boolean;
   target: number | null; stop: number | null;
   created_at: string | null; last_conclusion_ts: string | null;
+  /** 最近一次「结论 → 档案」同步结果：本次未采用也算一次，必须原样回显 */
+  last_sync?: WatchLastSync | null;
+}
+
+/** 一次结论同步的落库结果：adoption 区分已采用 / 仅研究参考 / 未采用 */
+export interface WatchLastSync {
+  ts?: string | null;
+  conclusion_ts?: string | null;
+  stage?: string | null;
+  stance?: string | null;
+  stance_raw?: string | null;
+  action_note?: string | null;
+  adoption?: 'full' | 'research_only' | 'none' | string | null;
+  fields?: Record<string, 'adopted' | 'skipped' | 'n/a' | string> | null;
+  reasons?: string[] | null;
+  report?: string | null;
+  call_id?: string | null;
+  stance_conflict?: { stage?: string | null; raw?: string | null; kept_stage?: string | null } | null;
 }
 
 /** v0.53.0：结论同步时被语义校验挡下的价位（如回踩位被误当止盈目标），只审计、不静默改写 */
@@ -1098,8 +1129,46 @@ export interface OpportunityResponse {
 
 // ===== 今日行动卡（P1）：研究结论 → 现在该不该动的执行视图 =====
 /** action 是服务端判定的执行档位；前端只按已知档位排序，未知档位排最后 */
-export type DecisionAction = '禁止执行' | '可试仓' | '待人工确认' | '计划失效' | '等待触发';
+export type DecisionAction = '禁止执行' | '可试仓' | '待人工确认' | '计划失效' | '等待触发' | '未形成买入计划';
 export type DecisionIntent = '接受' | '放弃' | '延后复核';
+
+/** 计划缺口：仅在 action 为「未形成买入计划」时非 null；missing 是中文名，不拿机器码见人 */
+export interface DecisionPlanGap {
+  kind: 'none' | 'incomplete' | null;
+  missing: string[];
+  text: string;
+}
+
+/** 阻断分层：plan = 计划缺口（中性），risk = 真阻断（红框）；text 是中文短句，code 只放 title */
+export interface DecisionBlockerDetail {
+  code: string;
+  text: string;
+  kind: 'plan' | 'risk' | string;
+}
+
+/** 研究立场：永远独立展示，不被买入门槛吞掉；bearish 只表示研究观点，不是当日卖出指令 */
+export interface DecisionResearchStance {
+  stance: string | null;
+  raw: string | null;
+  bearish: boolean;
+  ts: string | null;
+  source: { kind: 'conclusion' | 'archive' | string; stage: string | null; report: string | null; callId: string | null };
+  note: string;
+}
+
+/** 持仓风险：执行规则与最新研究价位并列，冲突只提示；绝不据此生成卖出股数 */
+export interface DecisionHoldingRisk {
+  rule: string;
+  exec: {
+    stop: number | null; target: number | null;
+    stop_basis?: string | null; target_basis?: string | null;
+    trim_line: number | null; trailing_stop: number | null; shares: number | null;
+  };
+  research: { stop: number | null; target: number | null };
+  conflict: { stop: boolean; target: boolean };
+  todaySignal: { kind: string; at: string | null } | null;
+  active: boolean;
+}
 
 export interface DecisionItem {
   code: string; name?: string;
@@ -1107,7 +1176,15 @@ export interface DecisionItem {
   signature: string; conclusionTs?: string | null;
   action: DecisionAction | string;
   userDecision?: DecisionIntent | string | null;
+  /** 意向的时间与理由（服务端回显，旧接口没有） */
+  userDecisionAt?: string | null; userDecisionReason?: string | null;
+  /** 放弃且没有生效中的持仓风险 → 已处理，前端移入折叠小节 */
+  handled?: boolean;
   blockers?: string[]; reasons?: string[];
+  planGap?: DecisionPlanGap | null;
+  blockerDetails?: DecisionBlockerDetail[] | null;
+  researchStance?: DecisionResearchStance | null;
+  holdingRisk?: DecisionHoldingRisk | null;
   planQty?: number | null; planAmount?: number | null;
   reviewAt?: string | null; price?: number | null;
   trigger?: WatchTrigger | null; watch_until?: string | null;

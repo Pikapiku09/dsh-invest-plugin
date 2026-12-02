@@ -8,7 +8,7 @@ import { renderDao } from './dao';
 import { escapeHtml, formatBytes, formatDateTime } from './format';
 import { hydrateStaticIcons, icon } from './icons';
 import { renderOverview } from './overview';
-import { buildConfirmPayload, sameDecisionTarget } from './decision';
+import { buildConfirmPayload, intentLabel, sameDecisionTarget } from './decision';
 import { stopReviewFormError } from './p2-view';
 import { closeReader, initialiseReader, openMarkdown, openReport } from './reader';
 import { hydrateCharts } from './markdown';
@@ -498,7 +498,7 @@ async function confirmDecision(code: string, signature: string, decision: string
   try {
     await api.decisionConfirm(payload);
     delete state.decisionReasons[key];
-    toast('已记录意向：' + payload.decision + '（仅记录，不代表成交）。', 'success');
+    toast('已记录意向：' + intentLabel(payload.decision) + '（仅记录，不代表成交）。', 'success');
     await loadDecisions(true);
   } catch (error) {
     toast('记录意向失败：' + errorMessage(error), 'error');
@@ -3245,6 +3245,7 @@ document.addEventListener('click', (event) => {
   else if (action === 'select-code' && target.dataset.code) void selectCode(target.dataset.code);
   else if (action === 'open-run' && target.dataset.id !== undefined) openRun(target.dataset.id);
   else if (action === 'open-report-id' && target.dataset.id !== undefined) openReportById(target.dataset.id);
+  else if (action === 'open-report-path' && target.dataset.path) void openReport(target.dataset.path, []);
   else if (action === 'open-job-report' && target.dataset.id) openJobReport(target.dataset.id);
   else if (action === 'start-template' && target.dataset.id) void startTemplate(target.dataset.id);
   else if (action === 'template-move' && target.dataset.id) moveTemplate(target.dataset.id, Number(target.dataset.dir || 0));
@@ -3276,11 +3277,16 @@ document.addEventListener('click', (event) => {
   else if (action === 'toggle-notify') void toggleSystemNotify();
   else if (action === 'watch-alerts-read') void markAlertsRead();
   else if (action === 'decision-refresh') void loadDecisions();
+  // 展开态存状态而不是原生 details：轮询重绘会替换整页 DOM，details 的 open 会丢
+  else if (action === 'decision-toggle-expanded') { state.decisionsExpanded = !state.decisionsExpanded; render(); }
+  else if (action === 'decision-toggle-handled') { state.decisionsHandledOpen = !state.decisionsHandledOpen; render(); }
   else if (action === 'decision-confirm' && target.dataset.code && target.dataset.signature && target.dataset.decision) {
     void confirmDecision(target.dataset.code, target.dataset.signature, target.dataset.decision,
       state.decisionReasons[target.dataset.code + '|' + target.dataset.signature] || '');
   }
   else if (action === 'watch-toggle-edit') { state.watchEditOpen = !state.watchEditOpen; render(); }
+  // 对照块只负责把研究建议摆出来；点「复核规则」只是打开既有表单，未保存前不改任何提醒
+  else if (action === 'watch-open-edit') { state.watchEditOpen = true; render(); }
   else if (action === 'watch-save' && target.dataset.code) void saveWatchItem(target.dataset.code);
   else if (action === 'watch-create' && target.dataset.code) void createWatch(target.dataset.code);
   else if (action === 'quick-check' && target.dataset.code) void runQuickCheck(target.dataset.code);

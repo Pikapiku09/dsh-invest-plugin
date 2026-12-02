@@ -316,9 +316,11 @@ function normalizeTrigger(raw, buyLow, buyHigh, issues) {
 // 返回 { conclusion, issues }：conclusion 为 null 表示这条结论不可用（缺 code 等硬伤）
 function normalizeConclusion(obj) {
   const issues = []
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { conclusion: null, issues: ['结论不是对象，已丢弃'] }
+  // notices：不影响结论可用性的提示（如买入计划待补），与 issues（数据有问题/被丢弃）分开，免得调用方把提示当错误
+  const notices = []
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { conclusion: null, issues: ['结论不是对象，已丢弃'], notices }
   const code = String(obj.code || '').trim().toUpperCase()
-  if (!code) return { conclusion: null, issues: ['结论缺少 code，已丢弃'] }
+  if (!code) return { conclusion: null, issues: ['结论缺少 code，已丢弃'], notices }
   const out = Object.assign({}, obj, { code })
 
   const rawStance = String(obj.stance == null ? '' : obj.stance).trim()
@@ -326,8 +328,17 @@ function normalizeConclusion(obj) {
   out.stance = stance
   if (!stance) {
     out.stance_raw = rawStance || null
-    issues.push('立场「' + (rawStance || '空') + '」不在六态内（看多/观察/持有/减仓/离场/拒绝）')
-  } else { delete out.stance_raw }
+    // 复合写法（持有/部分减仓、减仓/回避）不按首词猜：主立场必须是单一枚举，动作细节走 action_note
+    const composite = /[/／、，,；;+&]/.test(rawStance) || rawStance.indexOf('并') >= 0
+    if (composite) out.stance_composite = true
+    issues.push(composite
+      ? '立场「' + rawStance + '」是复合写法：主立场只能是单一枚举（看多/观察/持有/减仓/离场/拒绝），动作细节写进 action_note；不按首词猜测'
+      : '立场「' + (rawStance || '空') + '」不在六态内（看多/观察/持有/减仓/离场/拒绝）')
+  } else { delete out.stance_raw; delete out.stance_composite }
+
+  // 动作说明：只是展示用的短文本，不参与任何判定；非字符串丢弃，超长截断
+  if (typeof obj.action_note === 'string' && obj.action_note.trim()) out.action_note = obj.action_note.trim().slice(0, 80)
+  else delete out.action_note
 
   const rawUntil = obj.watch_until
   if (rawUntil === undefined || rawUntil === null || String(rawUntil).trim() === '') out.watch_until = null
@@ -338,6 +349,14 @@ function normalizeConclusion(obj) {
   }
 
   out.trigger = normalizeTrigger(obj.trigger, obj.buy_low, obj.buy_high, issues)
+  // 新增仓位计划（看多/观察）才要求触发条件与有效期；持有/减仓/离场/拒绝不因此被判无效。
+  // 只提示「待补」，绝不用买区或默认交易日数补造
+  if (stance === '看多' || stance === '观察') {
+    const miss = []
+    if (!out.trigger) miss.push('触发条件')
+    if (!out.watch_until) miss.push('有效期')
+    if (miss.length) notices.push('买入计划待补：缺少' + miss.join('、') + '（不补造，行动卡将提示待补）')
+  }
   // 买区与最终 trigger 对齐：trigger 被丢（倒挂等）时买区一并置空，
   // 否则库里留着半截旧区间，行动层仍会按它报警
   // 只在观察/看多计划（或显式给了 trigger）时对齐；持有期的买区是加仓区，
@@ -345,7 +364,7 @@ function normalizeConclusion(obj) {
   const planStance = stance === '观察' || stance === '看多' || obj.trigger != null
   if (out.trigger) { out.buy_low = out.trigger.low; out.buy_high = out.trigger.high }
   else if (planStance && ('buy_low' in out || 'buy_high' in out)) { out.buy_low = null; out.buy_high = null }
-  return { conclusion: out, issues }
+  return { conclusion: out, issues, notices }
 }
 
 // 东财交割单 CSV 解析（成交流水）：取每只股票最新「股份余额」，成本按买入加权均价估算

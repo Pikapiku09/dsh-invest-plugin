@@ -21,7 +21,7 @@ import { num, dedupeByCode, latestDisclosedPeriod, buildFundamentals, CAVEAT, MI
 import * as wechat from "./wechat.js"
 import * as trend from "./trend.js"
 import { createTrendService } from "./trend-service.js"
-import { evaluateAction, PILOT_PCT, SINGLE_STOCK_CAP_PCT, LOT_SIZE, SNAPSHOT_MAX_AGE_MS, SNAPSHOT_MAX_FUTURE_MS } from "./decision.js"
+import { evaluateAction, PILOT_PCT, SINGLE_STOCK_CAP_PCT, LOT_SIZE, SNAPSHOT_MAX_AGE_MS, SNAPSHOT_MAX_FUTURE_MS, BEARISH_STANCES as BEARISH_STANCE_SET, STOP_CONFLICT_PCT, blockerDetails, planGapOf } from "./decision.js"
 import { regimeAt as marketRegimeAt, rhythmOf } from "./market-regime.js"
 import { createStopReview, markReviewed, mergeStopReviews, dueStopReviews, reviewStatus } from "./stop-review.js"
 import { computeOpportunityCost } from "./opportunity.js"
@@ -726,14 +726,24 @@ function apply(ctx, config) {
       anyBlock = true
       for (const raw of parsed) {
         // 归一在写库前一次做掉：立场别名、期限、触发条件结构，下游不再各猜一遍
-        const { conclusion: b, issues } = normalizeConclusion(raw)
+        const { conclusion: b, issues, notices } = normalizeConclusion(raw)
         const tag = String(raw && raw.code || "").trim().toUpperCase()
         for (const s of issues) note((tag ? tag + "：" : "") + s)
+        for (const s of (notices || [])) note((tag ? tag + "：" : "") + s)
         if (!b) { diag.failed += 1; continue }
         const code = b.code
         if (!/^\d{6}\.(SH|SZ|BJ)$/.test(code)) { diag.failed += 1; note(code + "：不是个股代码，不建档案"); continue }
-        // 后出现的阶段覆盖同标的的旧结论（总判断 > 深度 > 选股）
-        byCode.set(code, { block: b, stage: o.stage })
+        // 后出现的阶段覆盖同标的的旧结论（总判断 > 深度 > 选股）。
+        // 但下游立场归一失败时不能把已归一成功的候选顶掉：保留合法候选，把原文与来源记成
+        // 冲突诊断（规格 P0）。否则一个「持有/部分减仓」就能把整条研究冲成「未明」。
+        const prev = byCode.get(code)
+        if (b.stance) {
+          byCode.set(code, { block: b, stage: o.stage })
+        } else if (prev && prev.block.stance) {
+          byCode.set(code, { block: prev.block, stage: prev.stage, stance_conflict: { stage: o.stage, raw: b.stance_raw || null, kept_stage: prev.stage } })
+        } else {
+          byCode.set(code, { block: b, stage: o.stage })
+        }
       }
     }
     if (!anyBlock || !byCode.size) return diag
@@ -745,9 +755,18 @@ function apply(ctx, config) {
     const inst = await loadInstance()
     const lines = entries.map(([code, item]) => {
       const b = item.block
+      // 落库时间同时留给同步回显，避免界面上的「结论时间」和库里差几毫秒对不上
+      const ts = new Date().toISOString()
+      item.conclusion_ts = ts
       return JSON.stringify({
-        ts: new Date().toISOString(), mode, question: String(question).slice(0, 200), callId,
+        ts, mode, question: String(question).slice(0, 200), callId,
         code, stance: b.stance || "未明",
+        // 归一失败的原文与动作说明单独落库：界面据此显示「立场无效：原文」，不按首词猜
+        stance_raw: b.stance_raw || null,
+        stance_composite: /[/／、，,；;+&]|\s并\s/.test(String(b.stance_raw || "")),
+        action_note: b.action_note ? String(b.action_note).slice(0, 40) : null,
+        // 下游阶段立场无效、本条保留了更早阶段的合法候选时的诊断（没有则为 null）
+        stance_conflict: item.stance_conflict || null,
         // 执行契约（P0）：期限与触发条件落库，行动层据此判断「等什么、等到哪天」
         watch_until: b.watch_until || null,
         trigger: b.trigger || null,
@@ -787,8 +806,15 @@ function apply(ctx, config) {
         .slice()
         .sort((a, b) => (STAGE_RANK[b[1].stage] || 0) - (STAGE_RANK[a[1].stage] || 0))
         .slice(0, 6)
-        .map(([, it]) => it.block)
-      await syncWatchlistFromConclusions(forSync)
+        // 同步侧需要来源信息才能把「本次是否采用」写回档案；这些字段只随内存块传递，不额外落库
+        .map(([, it]) => Object.assign({}, it.block, { ts: it.conclusion_ts || null, stage: it.stage, report: reports[0] || null, callId, stance_conflict: it.stance_conflict || null }))
+      const syncOutcomes = []
+      await syncWatchlistFromConclusions(forSync, syncOutcomes)
+      diag.syncOutcomes = syncOutcomes.slice(0, 8)
+      // 未被采用的结论要让人看见：写进 issues，运行日志与返回诊断都会带上
+      for (const o of syncOutcomes) {
+        if (o.adoption !== "full") note("档案同步：" + o.code + " 未完整采用（" + (o.reasons && o.reasons[0] ? o.reasons[0] : o.adoption) + "）")
+      }
     } catch (e) {
       diag.syncError = String(e && e.message ? e.message : e).slice(0, 200)
     }
@@ -888,6 +914,25 @@ function apply(ctx, config) {
     return ""
   }
 
+  // ===== 分批股数校验（2026-12-02）=====
+  // 价位顺序异常只提示不拦（2026-11-30 用户决定），但股数不同：它决定真正卖多少，
+  // 合计超过持仓就是「卖出不存在的票」，必须挡在保存前。持仓未知时不猜，只校验形态。
+  const tierQtyIssue = (pos) => {
+    const shares = wNum(pos && pos.shares)
+    const rows = [["target_qty", "首档止盈"], ["target_2_qty", "第2档止盈"], ["target_3_qty", "第3档止盈"]]
+    const issues = []
+    let targetSum = 0
+    for (const [field, label] of rows.concat([["stop_qty", "止损"]])) {
+      const v = wNum(pos && pos[field])
+      if (v === null) continue
+      if (!Number.isInteger(v) || v <= 0) { issues.push(label + "股数必须是正整数（收到 " + String(pos[field]) + "）"); continue }
+      if (shares !== null && shares > 0 && v > shares) issues.push(label + "股数 " + v + " 超过持仓 " + shares + " 股")
+      if (field !== "stop_qty") targetSum += v
+    }
+    if (shares !== null && shares > 0 && targetSum > shares) issues.push("止盈各档合计 " + targetSum + " 股超过持仓 " + shares + " 股")
+    return issues
+  }
+
   /** 存量脏数据（止盈 ≤ 成本 / ≤ 止损）不得再参与止盈信号比对 */
   const positionLevelSane = (pos) => {
     const target = wNum(pos.target), stop = wNum(pos.stop), cost = wNum(pos.cost)
@@ -980,7 +1025,7 @@ function apply(ctx, config) {
   }
   // 结论 → 标的档案同步：观察/看多自动建档或更新；持仓标的更新止盈止损；拒绝只更新立场不删档
   // 并发任务可能同时落结论 → 用 watchlist 锁串行化整段「读-改-写」，避免互相覆盖
-  const syncWatchlistFromConclusions = async (blocks) => withLock("watchlist", async () => {
+  const syncWatchlistFromConclusions = async (blocks, outcomes) => withLock("watchlist", async () => {
     const doc = await readWatchlist()
     let changed = false
     const now = new Date().toISOString()
@@ -995,6 +1040,35 @@ function apply(ctx, config) {
         doc.items.push(it)
       }
       if (!it) continue
+      if (!it.watch) it.watch = {}
+      // 每次写 last_sync 同时回传给调用方：运行日志要能看见「本次哪些结论没被采用」，不能只躺在档案里
+      const setSync = (sync) => {
+        it.watch.last_sync = sync
+        if (Array.isArray(outcomes)) outcomes.push({ code, stage: sync.stage, stance: sync.stance, stance_raw: sync.stance_raw, adoption: sync.adoption, fields: sync.fields, reasons: sync.reasons })
+      }
+      // 本次同步的基础来源：adoption 之外一律原样回显，界面不用再猜这条结论是谁的
+      const syncBase = {
+        ts: now,
+        conclusion_ts: typeof b.ts === "string" ? b.ts : null,
+        stage: b.stage ? String(b.stage) : null,
+        stance: stance || null,
+        stance_raw: b.stance_raw ? String(b.stance_raw) : null,
+        action_note: b.action_note ? String(b.action_note).slice(0, 40) : null,
+        report: b.report ? String(b.report) : null,
+        call_id: b.callId ? String(b.callId) : null,
+        stance_conflict: b.stance_conflict && typeof b.stance_conflict === "object" ? b.stance_conflict : null,
+      }
+      // 归一失败的立场只是研究原文，不是可执行结论：未采用就不刷新 last_conclusion_ts，
+      // 也不改任何执行价位，只在档案里留下「本次未采用」的原因（规格 P0）。
+      if (!stance) {
+        setSync(Object.assign({}, syncBase, {
+          adoption: "none",
+          reasons: ["本轮研究立场" + (b.stance_raw ? "「" + String(b.stance_raw) + "」" : "") + "不在六态内，无法用于执行；执行价、失效条件与结论时间保持原样"],
+          fields: { plan: "skipped", target: "n/a", stop: "n/a", add_zone: "n/a", invalidate_if: "n/a" },
+        }))
+        changed = true
+        continue
+      }
       // 已清仓 + 新观察结论 → 回到观察
       if (it.state === "已清仓" && bullish) it.state = "观察"
       if (it.state === "观察") {
@@ -1013,10 +1087,24 @@ function apply(ctx, config) {
         if (typeof b.stop === "number") w.stop = b.stop
         if (b.thesis) w.thesis = String(b.thesis).slice(0, 200)
         if (b.invalidate_if) w.invalidate_if = String(b.invalidate_if).slice(0, 300)
+        // 采用结果写回档案：观察期整份计划替换属于「已采用」，界面据此对照研究价与执行价
+        setSync(Object.assign({}, syncBase, {
+          adoption: "full",
+          reasons: [],
+          fields: {
+            plan: "adopted",
+            target: typeof b.target === "number" ? "adopted" : "n/a",
+            stop: typeof b.stop === "number" ? "adopted" : "n/a",
+            add_zone: trig ? "adopted" : "n/a",
+            invalidate_if: b.invalidate_if ? "adopted" : "n/a",
+          },
+        }))
         deriveWatch(it)
         changed = true
       } else if (it.state === "持有" && (stance === "持有" || stance === "减仓" || stance === "离场")) {
         const pos = it.position
+        // 逐项记下价位的去向：被语义校验挡下的值不能算「已采用」，界面要能看出跳过了什么
+        const outcomes = { target: "n/a", stop: "n/a" }
         // 「减仓 / 离场」结论里的 target 多为回踩位 / 减仓参考价，不是止盈目标：
         // 只更新失效条件与时间戳，不碰持有期价位，避免多次分析把止盈价越改越低。
         if (stance === "持有") {
@@ -1024,6 +1112,7 @@ function apply(ctx, config) {
             if (typeof b[field] !== "number") continue
             const issue = positionLevelIssue(pos, field, b[field])
             if (issue) {
+              outcomes[field] = "skipped"
               const ignored = Array.isArray(pos.sync_ignored) ? pos.sync_ignored : (pos.sync_ignored = [])
               ignored.unshift({ ts: now, field, value: b[field], stance, reason: issue })
               pos.sync_ignored = ignored.slice(0, 6)
@@ -1031,6 +1120,7 @@ function apply(ctx, config) {
               continue
             }
             pos[field] = b[field]
+            outcomes[field] = "adopted"
             // 技术依据跟着价位一起换：结论没给依据就清空，免得旧依据描述的是旧价位
             const basis = b[field + "_basis"]
             pos[field + "_basis"] = (typeof basis === "string" && basis.trim()) ? basis.trim().slice(0, 120) : null
@@ -1041,13 +1131,16 @@ function apply(ctx, config) {
         // 一转为持有就再也不更新，加仓区间永远是「待补录」（2026-11-30 补）。
         const lo = typeof b.buy_low === "number" ? b.buy_low : null
         const hi = typeof b.buy_high === "number" ? b.buy_high : null
+        let addOutcome = "n/a"
         if (lo !== null || hi !== null) {
           const issue = addZoneIssue(lo !== null ? lo : pos.add_low, hi !== null ? hi : pos.add_high)
           if (issue) {
+            addOutcome = "skipped"
             const ignored = Array.isArray(pos.sync_ignored) ? pos.sync_ignored : (pos.sync_ignored = [])
             ignored.unshift({ ts: now, field: "add", value: lo !== null ? lo : hi, stance, reason: issue })
             pos.sync_ignored = ignored.slice(0, 6)
           } else {
+            addOutcome = "adopted"
             if (lo !== null) pos.add_low = lo
             if (hi !== null) pos.add_high = hi
           }
@@ -1055,7 +1148,32 @@ function apply(ctx, config) {
         }
         if (b.invalidate_if) it.watch.invalidate_if = String(b.invalidate_if).slice(0, 300)
         it.watch.last_conclusion_ts = now
+        // 减仓/离场按设计不改止盈止损；持有结论里被挡下的价位同样不算采用。
+        // adoption 只有三态，出现跳过就降为 research_only，具体跳过项由 fields/reasons 说清。
+        const dropped = outcomes.target === "skipped" || outcomes.stop === "skipped" || addOutcome === "skipped"
+        setSync(Object.assign({}, syncBase, {
+          adoption: stance !== "持有" ? "research_only" : (dropped ? "partial" : "full"),
+          reasons: stance !== "持有"
+            ? ["减仓/离场结论的 target 多为回踩参考价，不改执行止盈止损；仅更新失效条件与结论时间"]
+            : (dropped ? ["部分价位已采用、部分未通过语义校验（逐项见下），未采用的值保持原值并记入历史拒写"] : []),
+          fields: {
+            plan: "n/a",
+            target: stance !== "持有" ? "n/a" : outcomes.target,
+            stop: stance !== "持有" ? "n/a" : outcomes.stop,
+            add_zone: addOutcome,
+            invalidate_if: b.invalidate_if ? "adopted" : "n/a",
+          },
+        }))
         deriveWatch(it)
+        changed = true
+      } else {
+        // 档案状态与结论立场没有对应的执行分支（如已移除、或持有档收到观察结论）：
+        // 不改任何字段，但要把「本轮没有进入执行规则」的原因留在档案里
+        setSync(Object.assign({}, syncBase, {
+          adoption: "none",
+          reasons: ["当前档案状态「" + String(it.state || "未知") + "」没有对应「" + stance + "」立场的执行分支，本轮不改执行规则"],
+          fields: { plan: "n/a", target: "n/a", stop: "n/a", add_zone: "n/a", invalidate_if: "n/a" },
+        }))
         changed = true
       }
     }
@@ -3846,13 +3964,14 @@ function apply(ctx, config) {
     }
     return out
   }
-  // 同签名只认最近一次意向：旧计划的「接受」不得套到新计划上
+  // 同签名只认最近一次意向：旧计划的「接受」不得套到新计划上。
+  // ts 相同（同一毫秒内的连续操作）时按写入顺序取后一条，否则「放弃→延后→放弃」会读回旧意图。
   const latestIntentBySignature = (records) => {
     const out = new Map()
     for (const r of records || []) {
       if (!r || r.kind !== "intent" || !r.signature) continue
       const prev = out.get(r.signature)
-      if (!prev || String(r.ts || "") > String(prev.ts || "")) out.set(r.signature, r)
+      if (!prev || String(r.ts || "") >= String(prev.ts || "")) out.set(r.signature, r)
     }
     return out
   }
@@ -3944,6 +4063,48 @@ function apply(ctx, config) {
     })
     return Object.assign({ ok: true, generatedAt: new Date().toISOString(), scope: { scanned: recent.length, total: all.length, codes: codes.length, noBars: noBars.length, noBarsList: noBars, indexBars: indexDaily.length, limit, truncated: all.length > recent.length } }, out)
   }
+  // 持仓风险对照：档案执行规则 vs 最新研究结论。
+  // 只做展示与冲突提示，绝不生成卖出股数；exec.stop 与盘中盯盘 buildLiveSnapshot 的
+  // eff_stop 同口径（档案止损高于现价时回退合理的账本止损）。
+  const holdingRiskOf = (it, latest, price, positions) => {
+    const w = (it && it.watch) || {}
+    const pos = (it && it.position) || {}
+    const code = String((it && it.code) || "").toUpperCase()
+    const ledger = (positions || []).find((p) => p && String(p.code || "").toUpperCase() === code) || null
+    const cost = liveNum(ledger && ledger.cost) ?? liveNum(pos.cost)
+    const posStop = liveNum(pos.stop)
+    const watchStop = liveNum(w.stop)
+    let execStop = posStop !== null ? posStop : watchStop
+    if (execStop !== null && price !== null && stopLevelFlag(execStop, price, cost).flag === "above_price") {
+      const ledgerStop = liveNum(ledger && ledger.stop)
+      if (ledgerStop !== null && stopLevelFlag(ledgerStop, price, cost).flag !== "above_price") execStop = ledgerStop
+    }
+    const execTarget = liveNum(pos.target)
+    const researchStop = liveNum(latest && latest.stop)
+    const researchTarget = liveNum(latest && latest.target)
+    const conflictOf = (research, exec) => (research !== null && exec !== null && exec !== 0)
+      ? Math.abs(research - exec) / Math.abs(exec) > STOP_CONFLICT_PCT : false
+    const signal = liveTodaySignal(it)
+    // last_signal_key 的 kind 段用紧凑写法 stopcfg，接口对外统一成 stop-config
+    const signalKind = signal ? (signal.kind === "stopcfg" ? "stop-config" : signal.kind) : null
+    return {
+      rule: "档案执行规则",
+      exec: {
+        stop: execStop,
+        target: execTarget,
+        stop_basis: w.stop_basis || null,
+        target_basis: w.target_basis || null,
+        trim_line: liveNum(pos.trim_line),
+        trailing_stop: liveNum(pos.trailing_stop),
+        shares: liveNum(ledger && ledger.shares) ?? liveNum(pos.shares),
+      },
+      research: { stop: researchStop, target: researchTarget },
+      conflict: { stop: conflictOf(researchStop, execStop), target: conflictOf(researchTarget, execTarget) },
+      todaySignal: signal ? { kind: signalKind, at: signal.at || null } : null,
+      // 只有止损/止损配置/止盈/减仓类信号才算「今天仍需处理的风险」；买入类信号不拦已处理
+      active: Boolean(signal && ["stop", "stop-config", "target", "trim"].includes(signalKind)),
+    }
+  }
   const buildDecisions = async (opts) => {
     const options = opts || {}
     const now = new Date()
@@ -4009,8 +4170,9 @@ function apply(ctx, config) {
       })
       const reasons = result.reasons.slice()
       if (!themeCheck.ok && themeCheck.reason) reasons.push(themeCheck.reason)
-      // 看空立场（减仓/离场/拒绝）不因价格落进买区就变可买：只能维持计划失效，等重新研究
-      const bearish = ["减仓", "离场", "拒绝"].includes(String(conclusion.stance || ""))
+      // 看空立场（减仓/离场/拒绝）不因价格落进买区就变可买：只能维持计划失效，等重新研究。
+      // 注意这段只是「计划处置」；看空是否可见由下面的 researchStance 独立决定，不受 blockers 影响。
+      const bearish = BEARISH_STANCE_SET.has(String(conclusion.stance || ""))
       let action = result.action
       let planQty = result.planQty
       let planAmount = result.planAmount
@@ -4020,6 +4182,31 @@ function apply(ctx, config) {
         planAmount = null
         reasons.push("研究结论立场为「" + conclusion.stance + "」，不建仓；价格进入买区不改变看空判断，需重新研究")
       }
+      // 没有可执行买入计划 ≠ 计划被真阻断：只有全部阻断码都是「缺字段」时才改写。
+      // 任何价格/资金/市场/仓位类真阻断保持「禁止执行」——宁可多拦一次，也不洗白风控。
+      const planGap = action === "禁止执行" ? planGapOf(result.blockers, conclusion) : null
+      if (planGap) action = "未形成买入计划"
+      // 研究立场独立成块：买入计划被阻断/缺失都不影响它出现，看空观点更不能被吞掉。
+      // 立场无效（复合写法归一失败）时保留原文，前端才能显示「立场无效：原文」而不是孤零零的「未明」。
+      const stance = typeof conclusion.stance === "string" && conclusion.stance.trim() ? conclusion.stance.trim() : null
+      const stanceRaw = latest && typeof latest.stance_raw === "string" && latest.stance_raw.trim() ? latest.stance_raw.trim() : null
+      const stanceBearish = BEARISH_STANCE_SET.has(stance || "")
+      const researchStance = {
+        stance,
+        raw: stanceRaw,
+        bearish: stanceBearish,
+        ts: conclusion.ts || null,
+        source: latest
+          ? { kind: "conclusion", stage: latest.stage || null, report: latest.report || null, callId: latest.callId || null }
+          : { kind: "archive", stage: null, report: null, callId: null },
+        note: stanceBearish
+          ? "研究立场「" + stance + "」：不新增仓位；这是带时间的研究观点，不是当日卖出指令，也不生成卖出股数"
+          : "",
+      }
+      // 持仓风险只在档案状态为「持有」时给出；观察态不渲染执行规则
+      const holdingRisk = it.state === "持有" ? holdingRiskOf(it, latest, quote.price, positions) : null
+      // 已处理只归档「放弃且没有生效中的持仓风险」：止损/止盈信号还在，风险提醒就不能消失
+      const handled = userDecision === "放弃" && !(holdingRisk && holdingRisk.active)
       // 趋势标注（只读）：action、blockers、价位、股数都保持基线。
       // 偏弱且获行情确认：已触发且已过全部检查的加仓 → 待复核；已触发止盈 → 优先复核；止损按原规则。
       const trendBase = trend.effectForCode(trendSnap, code)
@@ -4038,7 +4225,14 @@ function apply(ctx, config) {
         conclusionTs: conclusion.ts || null,
         action,
         userDecision: result.userDecision,
+        userDecisionAt: intent ? (intent.ts || null) : null,
+        userDecisionReason: intent ? String(intent.reason || "") : "",
+        handled,
         blockers: result.blockers,
+        blockerDetails: blockerDetails(result.blockers),
+        planGap,
+        researchStance,
+        holdingRisk,
         reasons,
         planQty,
         planAmount,
@@ -4101,6 +4295,10 @@ function apply(ctx, config) {
           pilot_pct: x.pilot_pct, single_stock_cap_pct: x.single_stock_cap_pct,
           lot_size: x.lot_size, cash_reserve_pct: x.cash_reserve_pct, fees_included: x.fees_included,
           blockers: x.blockers,
+          // 语义留痕（additive）：计划缺口类型、研究立场、是否已处理，事后可复盘口径
+          planGapKind: x.planGap ? x.planGap.kind : null,
+          stance: x.researchStance ? x.researchStance.stance : null,
+          handled: x.handled === true,
           trendEffect: x.trendEffect || null,
         })),
       })
@@ -4186,7 +4384,7 @@ function apply(ctx, config) {
       }
       const c = concl[code]
       const conclStop = liveNum(c && c.stop)
-      const stopConflict = Boolean(effStop && conclStop && Math.abs(conclStop - effStop) / effStop > 0.05)
+      const stopConflict = Boolean(effStop && conclStop && Math.abs(conclStop - effStop) / effStop > STOP_CONFLICT_PCT)
       if (stopConflict) conflicts.push(code + " " + (p.name || "") + " 结论建议 " + conclStop + (conclStop > effStop ? "，高于执行 " : "，低于执行 ") + effStop + "（" + Math.abs(Math.round(((conclStop - effStop) / effStop) * 100)) + "%）")
       const dist = (price !== null && effStop) ? liveRound(((price - effStop) / effStop) * 100, 2) : null
       holdings.push({
@@ -6437,11 +6635,12 @@ function apply(ctx, config) {
           const doc = await buildDecisions({ requireSession: true })
           const item = doc.items.find((x) => x.code === code && x.signature === signature)
           if (!item) { writeJson(res, 400, { error: "签名已失效（计划已变更），请刷新行动卡后重新确认" }); return }
+          // 幂等只看该签名当前最新一条意向：连续两次相同才算重复；
+          // 「放弃 → 延后 → 放弃」的第三次是用户改回主意，必须写入，不能被更早的放弃拦下。
           const records = await readDecisionRecords()
-          for (let i = records.length - 1; i >= 0; i -= 1) {
-            const r = records[i]
-            if (!r || r.kind !== "intent" || r.signature !== signature || r.decision !== decision) continue
-            writeJson(res, 200, { ok: true, duplicate: true, decision, intent: r })
+          const latest = latestIntentBySignature(records).get(signature)
+          if (latest && latest.decision === decision) {
+            writeJson(res, 200, { ok: true, duplicate: true, decision, intent: latest })
             return
           }
           const intent = await writeDecisionIntent(item, decision, reason)
@@ -6567,11 +6766,17 @@ function apply(ctx, config) {
             }
           }
           // 持有区字段（stop/target/add/trim/trailing）
+          let positionTouched = false
           if (body.position && typeof body.position === "object") {
             const pos = it.position
             for (const k of ["cost", "shares", "stop", "target", "add_low", "add_high", "trim_line", "trailing_stop", "target_qty", "stop_qty", "target_2", "target_2_qty", "target_3", "target_3_qty"]) {
-              if (body.position[k] !== undefined) pos[k] = wNum(body.position[k])
+              if (body.position[k] !== undefined) { pos[k] = wNum(body.position[k]); positionTouched = true }
             }
+          }
+          // 只在这次真的改了持仓字段时校验：历史脏数据不该拦住改名这类无关保存
+          if (positionTouched) {
+            const qtyIssues = tierQtyIssue(it.position)
+            if (qtyIssues.length) { writeJson(res, 400, { error: qtyIssues.join("；") }); return }
           }
           // 提醒开关
           if (body.notify !== undefined) it.monitor.notify = body.notify === true
@@ -7618,7 +7823,7 @@ function apply(ctx, config) {
             routeNotes,
             charts: allCharts.size,
             reports: reports.length,
-            conclusions: conclusionsPersist ? { written: conclusionsPersist.written, failed: conclusionsPersist.failed, error: conclusionsPersist.error, syncError: conclusionsPersist.syncError } : null,
+            conclusions: conclusionsPersist ? { written: conclusionsPersist.written, failed: conclusionsPersist.failed, error: conclusionsPersist.error, syncError: conclusionsPersist.syncError, syncOutcomes: conclusionsPersist.syncOutcomes || [] } : null,
             summary: summaryText ? "ok" : (summaryEnabled ? "failed-fallback" : "off"),
             trend: trendRun,
           }) + "\n"

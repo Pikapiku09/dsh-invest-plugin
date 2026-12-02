@@ -381,6 +381,10 @@ export interface AppState {
   decisionSaving: string;
   /** 每张行动卡上已填的理由（键同 decisionSaving）：轮询重绘后不丢草稿 */
   decisionReasons: Record<string, string>;
+  /** 主视图是否展开全部（服务端顺序里的其余条目）；不能靠原生 details，整页重绘会丢 */
+  decisionsExpanded: boolean;
+  /** 「已处理（N）」小节是否展开 */
+  decisionsHandledOpen: boolean;
   /** P2：止损人工复核记录（只记录理由，不改档案止损价） */
   stopReviews: StopReviewsResponse | null;
   stopReviewsLoading: boolean;
@@ -478,6 +482,7 @@ export const state: AppState = {
   watchDaily: null, watchDailyLoading: false, watchDailySaving: false, watchDailyRunning: false,
   liveWatch: null, liveWatchLoading: false, liveWatchSaving: false, liveWatchTicking: false,
   liveWatchError: '', decisions: null, decisionsLoading: false, decisionsError: '', decisionSaving: '', decisionReasons: {},
+  decisionsExpanded: false, decisionsHandledOpen: false,
   stopReviews: null, stopReviewsLoading: false, stopReviewSaving: false, stopReviewError: '', stopReviewNotice: '', stopReviewDrafts: {},
   opportunity: null, opportunityLoading: false, opportunityError: '',
   liveAsking: '', liveAnswer: null,

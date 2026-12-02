@@ -24,6 +24,53 @@ export const SINGLE_STOCK_CAP_PCT = 20   // 单票权重上限，与现有纪律
 export const LOT_SIZE = 100              // A 股整手
 export const SNAPSHOT_MAX_AGE_MS = 15 * 60 * 1000   // 价格快照超过 15 分钟即不可执行
 export const SNAPSHOT_MAX_FUTURE_MS = 60 * 1000     // 快照时间超前 60 秒即视为时钟/数据异常
+// 研究价与执行价的相对偏差容忍度：与盘中盯盘 buildLiveSnapshot 的止损对照口径相同，
+// 超过这个比例才提示「研究价与执行价差太多」，避免把正常波动渲染成冲突。
+export const STOP_CONFLICT_PCT = 0.05
+
+// ── 行动卡语义：区分「还没有买入计划」与「计划被真阻断」 ──
+// 这四项只是研究信息缺口（可以补），所以允许把 action 改写成中性的「未形成买入计划」；
+// 只要混入任何价格/资金/市场/仓位类阻断码，就仍是真阻断，不得洗白成「没计划」。
+export const PLAN_GAP_BLOCKERS = new Set([
+  'buy_zone_missing', 'trigger_missing', 'watch_until_missing', 'stop_missing',
+])
+
+// 阻断码 → 中文短句。前端红框只渲染这段文字，机器码只放 title 供排查。
+export const BLOCKER_LABELS = {
+  conclusion_missing: '没有研究结论，无可执行候选',
+  price_untrusted: '没有可信现价',
+  price_snapshot_stale: '价格快照已过期或时间不可解析',
+  price_snapshot_future: '价格快照时间超前，疑似时钟异常',
+  cash_missing: '缺少可用现金',
+  cash_invalid: '可用现金为负数，账本不可信',
+  total_asset_missing: '缺少账户总资产',
+  total_asset_invalid: '账户总资产非正数',
+  buy_zone_missing: '缺少买入区间',
+  buy_zone_invalid: '买入区间含非正数',
+  buy_zone_inverted: '买入区间上下沿倒挂',
+  stop_missing: '缺少止损位',
+  stop_invalid: '止损位非正数',
+  stop_inverted: '止损位不低于现价（倒挂）',
+  trigger_missing: '缺少触发条件',
+  trigger_invalid: '触发条件无效（类型或区间）',
+  watch_until_missing: '缺少计划有效期',
+  watch_until_invalid: '计划有效期不是合法日历日',
+  regime_defensive: '市场状态偏防御，禁止新增试仓',
+  exposure_exhausted: '单票暴露已达 20% 上限',
+  qty_below_lot: '可用资金不足 1 手',
+}
+
+// 看空立场：只用于「研究观点可见」，绝不据此生成卖出股数或当日卖单
+export const BEARISH_STANCES = new Set(['减仓', '离场', '拒绝'])
+
+// 计划缺口的展示名与固定顺序（与规格里的「买入区间/触发条件/有效期/止损位」一致）
+const PLAN_GAP_NAMES = {
+  buy_zone_missing: '买入区间',
+  trigger_missing: '触发条件',
+  watch_until_missing: '有效期',
+  stop_missing: '止损位',
+}
+const PLAN_GAP_ORDER = ['buy_zone_missing', 'trigger_missing', 'watch_until_missing', 'stop_missing']
 
 const USER_DECISIONS = ['未决', '接受', '放弃', '延后复核']
 const TRIGGER_KINDS = new Set(['zone', 'pullback_confirm'])
@@ -80,6 +127,53 @@ const empty = (action) => ({
   action, userDecision: '未决', blockers: [], reasons: [],
   planQty: null, planAmount: null, reviewAt: null,
 })
+
+// 把阻断码分成「计划缺口」与「真阻断」两组；onlyPlanGap 只有在缺口非空且没有任何风险项时为真
+export function classifyBlockers(blockers) {
+  const plan = []
+  const risk = []
+  for (const b of Array.isArray(blockers) ? blockers : []) {
+    if (PLAN_GAP_BLOCKERS.has(b)) plan.push(b)
+    else risk.push(b)
+  }
+  return { plan, risk, onlyPlanGap: plan.length > 0 && risk.length === 0 }
+}
+
+// 每个阻断码一条中文短句；未知码保留 code 并退回通用文案，绝不把代号直接给用户看
+export function blockerDetails(blockers) {
+  const list = Array.isArray(blockers) ? blockers : []
+  return list.map((code) => ({
+    code,
+    text: Object.prototype.hasOwnProperty.call(BLOCKER_LABELS, code)
+      ? BLOCKER_LABELS[code]
+      : '未识别的阻断项，请检查数据或规则',
+    kind: PLAN_GAP_BLOCKERS.has(code) ? 'plan' : 'risk',
+  }))
+}
+
+// 仅当阻断项全是买入计划缺口时返回 planGap；否则 null（真阻断绝不能伪装成「没计划」）。
+// kind=incomplete：研究本来就想买（看多/观察，或结论已带买区/触发），只差字段；
+// kind=none：研究立场不是新增仓位（持有/减仓/离场/拒绝/未明），压根没有买入计划。
+export function planGapOf(blockers, conclusion) {
+  const cls = classifyBlockers(blockers)
+  if (!cls.onlyPlanGap) return null
+  const c = conclusion && typeof conclusion === 'object' ? conclusion : {}
+  const missing = PLAN_GAP_ORDER
+    .filter((code) => cls.plan.includes(code))
+    .map((code) => PLAN_GAP_NAMES[code])
+  const stance = typeof c.stance === 'string' && c.stance.trim() ? c.stance.trim() : null
+  const hasPlanField = [c.buy_low, c.buy_high, c.trigger]
+    .some((v) => v !== null && v !== undefined && v !== '')
+  if (stance === '看多' || stance === '观察' || hasPlanField) {
+    // missing 为空只可能是未来新增了缺口码却忘了配展示名：保留可读文案而不是「缺少」两个字
+    const missingText = missing.length ? missing.join('、') : '买入计划字段'
+    return { kind: 'incomplete', missing, text: '买入计划待补：缺少' + missingText }
+  }
+  // 立场无效（未明）时优先显示原文，避免把复合写法又简化成「未明」
+  const raw = typeof c.stance_raw === 'string' && c.stance_raw.trim() ? c.stance_raw.trim() : ''
+  const label = (stance && stance !== '未明') ? stance : (raw || stance || '未明')
+  return { kind: 'none', missing, text: '未形成买入计划：研究立场为「' + label + '」，没有新增仓位计划' }
+}
 
 export function evaluateAction(input) {
   const out = empty('不交易')

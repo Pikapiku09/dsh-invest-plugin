@@ -10,6 +10,7 @@ import type { ConclusionRecord, WatchAlert, WatchlistItem } from './types';
 import { triggerSummary, watchUntilSummary } from './watch-execution';
 import { renderStopReviewBlock } from './p2-view';
 import { alertMessageWithQty, alertQty, alertQtyIsCurrent, exitQtyLabel, levelHit, positionTargetSane, targetPlan, watchDistance, watchDistLabel, watchDistSwitch } from './watch-metrics';
+import { renderRuleCompare } from './rule-compare';
 
 /** 提醒类型 → 中文标签（止盈/止损/买入…） */
 const ALERT_KIND_LABEL: Record<string, string> = {
@@ -117,7 +118,7 @@ function conclusionTimeline(records: ConclusionRecord[]): string {
     const invalidation = record.invalidate_if;
     const difference = record.diff_from_previous ?? record.diff ?? record.changes;
     return `<article class="timeline-item"><div class="timeline-marker"><i></i><span></span></div><div class="timeline-card">
-      <div class="timeline-head"><div>${stanceBadge(record.stance)}<time>${formatDateTime(record.asof || record.ts)}</time></div><span class="run-reference">${record.run_id ? `RUN #${escapeHtml(record.run_id)}` : record.callId ? `CALL ${escapeHtml(record.callId)}` : 'STRUCTURED'}</span></div>
+      <div class="timeline-head"><div>${stanceBadge(record.stance, record.stance_raw)}<time>${formatDateTime(record.asof || record.ts)}</time></div><span class="run-reference">${record.run_id ? `RUN #${escapeHtml(record.run_id)}` : record.callId ? `CALL ${escapeHtml(record.callId)}` : 'STRUCTURED'}</span></div>
       <div class="trade-levels"><div><small>目标 L1</small><strong>${escapeHtml(record.target ?? '—')}</strong></div><div><small>止损 / 风险线</small><strong>${escapeHtml(record.stop ?? '—')}</strong></div></div>
       <div class="thesis-block"><h4>核心论据</h4><p>${escapeHtml(record.thesis || '报告未提供论据摘要。')}</p></div>
       ${invalidation ? `<div class="invalid-block"><h4>${icon('alert', 14)}失效条件</h4><p>${escapeHtml(displayValue(invalidation))}</p></div>` : ''}
@@ -136,7 +137,7 @@ function watchField(label: string, field: string, value: unknown, placeholder = 
 }
 
 /** 标的档案监控卡片：状态机 + 现价 + 监控规则 + 编辑 + 最近信号 */
-function monitorPanel(state: AppState, code: string): string {
+function monitorPanel(state: AppState, code: string, records: ConclusionRecord[]): string {
   const head = `<div class="archive-section-title"><h3>${icon('sparkles', 16)}监控规则</h3><span>标的档案</span></div>`;
   const doc = state.watchlist;
   const it: WatchlistItem | undefined = doc?.items.find((x) => x.code === code);
@@ -194,10 +195,10 @@ function monitorPanel(state: AppState, code: string): string {
   const levelWarning = (p.target !== null && !positionTargetSane(it))
     ? `<div class="inline-warning">${icon('alert', 15)}止盈目标 ${v(p.target)} 低于成本或止损价（价位倒挂，多为回踩位被误当止盈目标写入）。距止盈计算与止盈提醒已暂停，请在「编辑规则」里修正目标价。</div>`
     : '';
-  const ignored = Array.isArray(p.sync_ignored) ? p.sync_ignored.slice(0, 3) : [];
-  const ignoredBar = ignored.length
-    ? `<div class="watch-sync-ignored"><small>近期有 ${ignored.length} 条结论价位因语义异常未写入（如低于成本的止盈价），原始值保留在结论库：</small>${ignored.map((g) => `<small>${escapeHtml(({ target: '目标', stop: '止损', add: '加仓' } as Record<string, string>)[g.field] || g.field)} ${escapeHtml(String(g.value))}（${escapeHtml(g.reason)}）</small>`).join('')}</div>`
-    : '';
+  // 研究结论 vs 执行规则：左列只读最新结构化结论，右列是真正会触发提醒的执行价；
+  // 历史 sync_ignored 在这个块里带时间展示，避免旧拒写看起来像本次（2026-12-02）
+  const latestConclusion = sortConclusions(records.filter((record) => record.code === code))[0] || null;
+  const ruleCompare = renderRuleCompare(it, latestConclusion);
   // 分批止盈计划表：价位 × 股数 → 金额与盈亏，顺带暴露「没排完 / 排超了」（2026-11-30）
   const planHtml = plan && plan.tiers.length
     ? '<div class="watch-plan"><div class="watch-plan-head"><span>分批止盈计划</span><small>'
@@ -267,7 +268,7 @@ function monitorPanel(state: AppState, code: string): string {
       <button class="button button-secondary" data-action="watch-toggle-edit">取消</button>
     </div></div>` : '';
   const modeRow = `<div class="watch-mode-row">${watchDistSwitch(mode, 'watch-mode-archive')}<span class="field-help">正值＝尚有空间；切换后「监控规则」优先级与距离同步变化，观察标的按买入区间计算</span></div>`;
-  return `<section class="panel watch-monitor">${head}${top}${modeRow}${levelWarning}${hitBar}${factsHtml}${planHtml}${ignoredBar}${signalHtml}${editForm}</section>`;
+  return `<section class="panel watch-monitor">${head}${top}${modeRow}${levelWarning}${hitBar}${factsHtml}${planHtml}${ruleCompare}${signalHtml}${editForm}</section>`;
 }
 
 function archiveDetail(state: AppState): string {
@@ -289,9 +290,9 @@ function archiveDetail(state: AppState): string {
     return `<tr data-action="open-run" data-id="${escapeHtml(run.id)}" tabindex="0" class="clickable-row"><td class="table-date">${formatDateTime(run.ts_local || run.created_at, true)}</td><td><span class="mode-tag">${escapeHtml(run.mode || '—')}</span></td><td>${escapeHtml(truncate(run.question || '—', 42))}</td><td>${formatDuration(run.elapsed_ms)}</td><td>${runStatusBadge(run)}</td><td class="table-action"><span class="row-actions">${askButton}<button class="icon-button small" data-action="open-run" data-id="${escapeHtml(run.id)}" title="打开报告全文" aria-label="打开报告全文">${icon('external', 14)}</button></span></td></tr>`;
   }).join('');
   const latestReport = latestReportForCode(state.index, code);
-  return `<div class="archive-detail"><section class="panel symbol-summary"><div><div class="symbol-code">${escapeHtml(displayName)} <small>${escapeHtml(code)}</small></div><p>${position ? `${escapeHtml(displayName)} · ${position.shares !== undefined ? `持仓 ${formatNumber(position.shares)} 股` : '在持仓账本中'} · 成本 ${escapeHtml(position.cost ?? '—')}` : '当前不在实时持仓账本中'}</p></div><div class="symbol-metrics"><span><b>${records.length}</b> 条结论</span><span><b>${runs.length}</b> 次相关运行</span>${records[0] ? '<span class="symbol-stance">' + stanceBadge(records[0].stance) + '</span><div class="symbol-levels"><span>结论目标 <b>' + escapeHtml(records[0].target ?? '—') + '</b></span><span>结论止损 <b>' + escapeHtml(records[0].stop ?? '—') + '</b></span></div>' : ''}</div>
+  return `<div class="archive-detail"><section class="panel symbol-summary"><div><div class="symbol-code">${escapeHtml(displayName)} <small>${escapeHtml(code)}</small></div><p>${position ? `${escapeHtml(displayName)} · ${position.shares !== undefined ? `持仓 ${formatNumber(position.shares)} 股` : '在持仓账本中'} · 成本 ${escapeHtml(position.cost ?? '—')}` : '当前不在实时持仓账本中'}</p></div><div class="symbol-metrics"><span><b>${records.length}</b> 条结论</span><span><b>${runs.length}</b> 次相关运行</span>${records[0] ? '<span class="symbol-stance">' + stanceBadge(records[0].stance, records[0].stance_raw) + '</span><div class="symbol-levels"><span>结论目标 <b>' + escapeHtml(records[0].target ?? '—') + '</b></span><span>结论止损 <b>' + escapeHtml(records[0].stop ?? '—') + '</b></span></div>' : ''}</div>
     <div class="symbol-actions"><button class="button button-secondary" data-action="ask-latest-report" data-code="${escapeHtml(code)}" ${latestReport ? '' : 'disabled title="该标的还没有归档报告"'}>${icon('chat', 15)}个股知识库</button><button class="button button-secondary" data-action="compare-add" data-code="${escapeHtml(code)}" title="把这只票填进「个股知识库 → 对比」的空槽，再选一只即可同口径对比">${icon('layers', 15)}加入对比</button></div></section>
-    ${monitorPanel(state, code)}
+    ${monitorPanel(state, code, records)}
     ${renderStopReviewBlock(state.stopReviews?.items || [], code, {
       signature: state.decisions?.items?.find((item) => item.code === code)?.signature || '',
       draft: state.stopReviewDrafts[code],

@@ -145,3 +145,50 @@ test('buy_low/buy_high 与最终 trigger 对齐：倒挂置空，不留半截买
   assert.equal(ok.conclusion.buy_low, 10, '库内买区取最终 trigger，不保留原始值')
   assert.equal(ok.conclusion.buy_high, 11)
 })
+
+// ── 规格 P0/P4：复合立场不猜测、动作说明单列、只对新增仓位计划提示「待补」 ──
+test('复合立场（持有/部分减仓、减仓/回避）不按首词猜：stance 置空并保留原文', () => {
+  for (const raw of ['持有/部分减仓', '减仓/回避', '持有，部分减仓', '持有、减仓', '持有+减仓', '持有 并 减仓']) {
+    const r = norm({ code: '002815.SZ', stance: raw })
+    assert.equal(r.conclusion.stance, null, raw + ' 不得被归成任何单一立场')
+    assert.equal(r.conclusion.stance_raw, raw)
+    assert.equal(r.conclusion.stance_composite, true, raw)
+    assert.ok(r.issues.some((s) => /复合写法/.test(s) && /action_note/.test(s)), raw + ' → ' + JSON.stringify(r.issues))
+  }
+  // 非复合的未知词只是「不在六态」，不标复合
+  const unknown = norm({ code: '002815.SZ', stance: '看看再说' })
+  assert.equal(unknown.conclusion.stance, null)
+  assert.notEqual(unknown.conclusion.stance_composite, true)
+})
+
+test('action_note：只收字符串、截断到 80 字，不参与立场判定', () => {
+  assert.equal(norm({ code: '002815.SZ', stance: '减仓', action_note: '  部分减仓，保留底仓  ' }).conclusion.action_note, '部分减仓，保留底仓')
+  assert.equal(norm({ code: '002815.SZ', stance: '减仓', action_note: 'x'.repeat(200) }).conclusion.action_note.length, 80)
+  for (const bad of [123, {}, [], '   ', null]) {
+    assert.equal('action_note' in norm({ code: '002815.SZ', stance: '减仓', action_note: bad }).conclusion, false, JSON.stringify(bad))
+  }
+  assert.equal(norm({ code: '002815.SZ', stance: '持有', action_note: '部分减仓' }).conclusion.stance, '持有', '说明文字不得改写主立场')
+})
+
+test('P4：只有看多/观察缺 trigger 或 watch_until 才提示待补，且走 notices、不算 issues、不补造', () => {
+  const lacking = norm({ code: '600519.SH', stance: '观察' })
+  assert.deepEqual(lacking.issues, [], '待补只是提示，不能让结论被当成有问题')
+  assert.equal(lacking.notices.length, 1)
+  assert.match(lacking.notices[0], /触发条件/)
+  assert.match(lacking.notices[0], /有效期/)
+  assert.equal(lacking.conclusion.trigger, null, '不补造触发条件')
+  assert.equal(lacking.conclusion.watch_until, null, '不补造有效期')
+
+  const partial = norm({ code: '600519.SH', stance: '看多', buy_low: 10, buy_high: 11 })
+  assert.equal(partial.conclusion.trigger.kind, 'zone', '既有行为：买区仍能派生 zone 触发')
+  assert.match(partial.notices.join(''), /有效期/)
+  assert.doesNotMatch(partial.notices.join(''), /触发条件/)
+
+  for (const stance of ['持有', '减仓', '离场', '拒绝']) {
+    const r = norm({ code: '600519.SH', stance })
+    assert.deepEqual(r.notices, [], stance + ' 不是新增仓位计划，不产生待补提示')
+    assert.deepEqual(r.issues, [])
+  }
+  const full = norm({ code: '600519.SH', stance: '观察', watch_until: '2026-12-31', trigger: { kind: 'zone', low: 10, high: 11 } })
+  assert.deepEqual(full.notices, [])
+})
