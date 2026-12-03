@@ -2,6 +2,19 @@
 
 本文件记录 dsh-invest-plugin 的版本演进（与 DSH 会话内动态插件 invt-11 的包版本对应）。
 
+## v0.88.1（2026-12-03）
+
+**专用执行 Agent 终于挂上 agent preset：阶段子代理重新拿到 pwsh**
+
+<!-- whats-new -->
+- **取数通道真正修好**：0.88.0 的探针照实报错后暴露了更底层的根因——插件给任务创建的专用 Agent 没有 agent preset，工具只剩全局层。现在专用 Agent 在 setup 里加入宿主现行会话的 preset，阶段子代理随之继承 pwsh / read / write。
+- **正常任务不再被误判**：工具列表随 preset 恢复后，快诊不必再靠公开 HTTP 的数字顶替 Tushare；取数通道探针只在该报警时报警。
+<!-- /whats-new -->
+
+### 为什么做
+
+0.88.0 上线后快诊仍然失败，错误从「报告自述没有 shell」变成「宿主工具视图里没有 pwsh/shell」，可见的工具全是第三方插件工具（x_search、keyshot、weknora 等）。顺着宿主源码查下去：preset 只在 `dsh-api-session-controller` 建会话时 `presets.mount()`，`agents.create` 本身不挂 preset；专用 Agent 因此落在空全局层，子代理 `composeFrom` 父 Agent 后也一起没有 shell。修法是给两处 `agents.create` 都传 `setup`，把宿主现行会话的 preset 挂上（取不到就用默认 preset）。
+
 ## v0.88.0（2026-12-03）
 
 **阶段子代理不再空转：取数通道、结论落库与减仓止损都不再静默**

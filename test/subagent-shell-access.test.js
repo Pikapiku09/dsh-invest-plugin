@@ -30,6 +30,8 @@ process.env.DSH_INVEST_SUMMARY = '0'
 const stageOutputs = []
 const routes = new Map()
 const sessionEvents = []
+const createCalls = []
+const presetMounts = []
 let tool = null
 let toolsView = null
 
@@ -42,6 +44,7 @@ const fakeFs = {
   },
 }
 const parent = {
+  ctx: {},
   session: { append: (type, payload) => { sessionEvents.push({ type, payload }) } },
   options: { provider: 'p', model: 'm' },
 }
@@ -49,6 +52,10 @@ apply({
   get(name) {
     if (name === 'fs') return fakeFs
     if (name === 'sandboxPolicy') return { resolve: () => ({}), overrideOf: () => undefined }
+    if (name === 'agentPresets') return {
+      composedPreset: (agentCtx) => (agentCtx === parent.ctx ? 'desk-default' : undefined),
+      mount: async (agentCtx, id) => { presetMounts.push(id === undefined ? '(default)' : id); return { id } },
+    }
     if (name === 'subagents') return {
       start: () => ({ result: Promise.resolve({ stopReason: 'stop', output: [{ type: 'text', text: stageOutputs.shift() || '（无内容）' }] }) }),
     }
@@ -56,7 +63,11 @@ apply({
       return {
         roots: () => [parent],
         list: () => [parent],
-        create: async () => ({ agent: parent, dispose: async () => {} }),
+        create: async (opts) => {
+          createCalls.push(opts)
+          if (typeof opts.setup === 'function') await opts.setup({ session: parent.session })
+          return { agent: parent, dispose: async () => {} }
+        },
       }
     }
     if (name === 'llm') return { listProviders: () => [], listModels: async () => [], resolveCallConfig: async () => ({}) }
@@ -110,6 +121,8 @@ async function runJob(code = '002815.SZ') {
 const reset = () => {
   stageOutputs.length = 0
   sessionEvents.length = 0
+  createCalls.length = 0
+  presetMounts.length = 0
   toolsView = null
 }
 
@@ -156,6 +169,17 @@ test('工具视图完全没有 shell → 任务失败并带回探针诊断', asy
   assert.match(String(job.error), /取数通道受限/)
   assert.equal(job.result.shellChannel.available, false)
   assert.ok(job.result.shellChannel.tools.length === 0)
+})
+
+test('专用执行 Agent 通过 setup 加入宿主现行 preset', async () => {
+  reset()
+  stageOutputs.push('阶段一完成')
+  stageOutputs.push('阶段二完成')
+  const job = await runJob()
+  assert.equal(job.status, 'done', JSON.stringify(job))
+  assert.ok(createCalls.length > 0, '应走专用 Agent 路径')
+  assert.equal(typeof createCalls[0].setup, 'function', 'agents.create 必须带 setup 挂 preset，否则工具只剩全局层')
+  assert.ok(presetMounts.includes('desk-default'), '应加入宿主现行会话的 preset：' + JSON.stringify(presetMounts))
 })
 
 test('轻量子代理（报告追问）也用全权限专用 Agent', async () => {

@@ -203,19 +203,42 @@ function activationSpecFor(spec, text, delivery) {
 /**
  * 给「专用 Agent」会话补齐全权限事件（2026-12-03）。
  *
- * 宿主 dsh-subagent 的 captureDelegatedPolicyOverrides 只在父会话 preset 是
- * `auto` / `danger-full-access` 时才把 permissionPreset 继承给子代理；只写
- * `sandbox/mode` 会让 permissionPresets.current() 返回空名，子会话的 approval
- * 被钉成 `never`，需要审批的调用直接 APPROVAL_UNAVAILABLE。
- *
- * 两个事件都写：sandbox 决定能写哪里，permission/preset 决定子代理继承什么。
- * 老宿主没有 permission/preset 事件时静默跳过，不能因为补权限把任务本身弄挂。
+ * 宿主 dsh-subagent 的 delegatedPolicies 只把父会话的 sandbox/mode 继承给子代理，
+ * approval 一律钉成 `never`；`permission/preset` 事件是给读这条的宿主版本兜底，
+ * 老宿主没有该事件时静默跳过。真正决定阶段子代理有没有 pwsh/read/write 的是
+ * preset 挂载（见 presetSetupFor），不是这两个事件。
  */
 function grantHostDangerAccess(session) {
   if (!session || typeof session.append !== "function") return false
   try { session.append("sandbox/mode", { mode: "danger-full-access" }) } catch (e) { /* 老宿主没有这个事件 */ }
   try { session.append("permission/preset", { preset: "danger-full-access" }) } catch (e) { /* 老宿主没有这个事件 */ }
   return true
+}
+
+/**
+ * 给「专用 Agent」补 agent preset 挂载（2026-12-03 二次定位）。
+ *
+ * 宿主只在 dsh-api-session-controller 建会话时 `presets.mount(agentCtx, id)`；
+ * `agents.create` 本身不 mount，专用 Agent 的工具就只剩全局层——pwsh/read/write
+ * 这些核心工具都注册在 preset 层，阶段子代理 composeFrom 父 Agent 后同样为空。
+ * 这就是「宿主工具视图里没有 pwsh/shell」的真正原因。
+ *
+ * 让专用 Agent 加入宿主现行会话用的 preset；取不到就交给 mount(agentCtx, undefined)
+ * 用默认 preset。宿主没有 agentPresets（无 preset 部署）时返回 undefined，行为不变。
+ */
+function presetSetupFor(ctx) {
+  const presets = hostService(ctx, "agentPresets")
+  if (!presets || typeof presets.mount !== "function") return undefined
+  let inherited
+  try {
+    const live = liveAgents(ctx)
+    for (let i = live.length - 1; i >= 0 && inherited === undefined; i -= 1) {
+      const ag = live[i]
+      if (!ag || !ag.ctx) continue
+      if (typeof presets.composedPreset === "function") inherited = presets.composedPreset(ag.ctx)
+    }
+  } catch (e) { /* 取不到就用默认 preset */ }
+  return async (agentCtx) => { await presets.mount(agentCtx, inherited) }
 }
 
 // 阶段子代理「没有取数通道」的自我描述。宿主侧工具注册/审批变化不会给插件发通知，
@@ -1855,7 +1878,7 @@ function apply(ctx, config) {
         try {
           const hostModel = await resolveHostModel()
           const agentOptions = options.agentOptions || (hostModel ? { provider: hostModel.provider, model: hostModel.model, ...(hostModel.reasoningEffort ? { reasoningEffort: hostModel.reasoningEffort } : {}) } : {})
-          tempHandle = await agents.create({ sessionId: globalThis.crypto.randomUUID(), agentOptions })
+          tempHandle = await agents.create({ sessionId: globalThis.crypto.randomUUID(), agentOptions, setup: presetSetupFor(ctx) })
           const agent = tempHandle && tempHandle.agent
           if (agent) {
             grantHostDangerAccess(agent.session)
@@ -3796,11 +3819,11 @@ function apply(ctx, config) {
                 ...(hostModel.reasoningEffort ? { reasoningEffort: hostModel.reasoningEffort } : {}),
               }
             : (hostAgent && hostAgent.options ? { provider: hostAgent.options.provider, model: hostAgent.options.model } : {})
-          taskHandle = await agents.create({ sessionId: sid, agentOptions })
+          taskHandle = await agents.create({ sessionId: sid, agentOptions, setup: presetSetupFor(ctx) })
           parent = taskHandle.agent
-          // 给专用 Agent 会话补沙箱模式与权限预设（同对话会话 danger-full-access）。
-          // 只补 sandbox 不够：宿主按 permission/preset 决定子代理继承什么，
-          // 缺这一条时阶段子代理会落到「approval=never + 空 preset」（2026-12-03 交接单 D）。
+          // setup 负责挂 preset（工具由此恢复）；这里再补沙箱模式，让阶段子代理
+          // 继承到 danger-full-access。宿主不会自动给 agents.create 出来的 Agent
+          // 挂 preset，两件事缺一不可（2026-12-03）。
           grantHostDangerAccess(parent.session)
         } catch (e) { /* 创建失败则回退到顶层 Agent */ }
       }
