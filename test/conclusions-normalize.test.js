@@ -147,18 +147,33 @@ test('buy_low/buy_high 与最终 trigger 对齐：倒挂置空，不留半截买
 })
 
 // ── 规格 P0/P4：复合立场不猜测、动作说明单列、只对新增仓位计划提示「待补」 ──
-test('复合立场（持有/部分减仓、减仓/回避）不按首词猜：stance 置空并保留原文', () => {
-  for (const raw of ['持有/部分减仓', '减仓/回避', '持有，部分减仓', '持有、减仓', '持有+减仓', '持有 并 减仓']) {
+test('复合立场：同向复合收敛为单一枚举，冲突复合仍置空并保留原文', () => {
+  // 同向复合（子词全映射到同一枚举）→ 采用主立场，但保留原文与 composite 标记
+  const same = norm({ code: '002815.SZ', stance: '减仓/回避' })
+  assert.equal(same.conclusion.stance, '减仓')
+  assert.equal(same.conclusion.stance_raw, '减仓/回避')
+  assert.equal(same.conclusion.stance_composite, true)
+  assert.deepEqual(same.issues, [])
+
+  // 冲突复合（持有 vs 减仓）仍不得按首词猜
+  for (const raw of ['持有/部分减仓', '持有，部分减仓', '持有、减仓', '持有+减仓', '持有 并 减仓']) {
     const r = norm({ code: '002815.SZ', stance: raw })
     assert.equal(r.conclusion.stance, null, raw + ' 不得被归成任何单一立场')
     assert.equal(r.conclusion.stance_raw, raw)
     assert.equal(r.conclusion.stance_composite, true, raw)
     assert.ok(r.issues.some((s) => /复合写法/.test(s) && /action_note/.test(s)), raw + ' → ' + JSON.stringify(r.issues))
   }
+  // 同向但带否定词也是合法单一语义：持有 + 不加仓 = 持有
+  assert.equal(norm({ code: '002815.SZ', stance: '持有，不加仓' }).conclusion.stance, '持有')
   // 非复合的未知词只是「不在六态」，不标复合
   const unknown = norm({ code: '002815.SZ', stance: '看看再说' })
   assert.equal(unknown.conclusion.stance, null)
   assert.notEqual(unknown.conclusion.stance_composite, true)
+})
+
+test('单字别名补齐：观望→观察、买入→看多', () => {
+  assert.equal(norm({ code: '600519.SH', stance: '观望' }).conclusion.stance, '观察')
+  assert.equal(norm({ code: '600519.SH', stance: '买入' }).conclusion.stance, '看多')
 })
 
 test('action_note：只收字符串、截断到 80 字，不参与立场判定', () => {

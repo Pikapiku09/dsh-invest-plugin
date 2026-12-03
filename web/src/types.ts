@@ -360,6 +360,23 @@ export interface JobResult {
   reports?: string[];
   charts?: string[];
   outputs?: JobOutput[];
+  /** 结论落库诊断：零结论块/写入失败/档案同步失败都要能在任务卡上看见 */
+  conclusions?: {
+    written: number;
+    failed: number;
+    error: string;
+    syncError: string;
+    noBlocks?: boolean;
+    issues: string[];
+  } | null;
+  /** 取数通道诊断：阶段子代理没有 pwsh/shell 时任务会降为 failed */
+  shellChannel?: {
+    ok: boolean;
+    available: boolean | null;
+    tools: string[];
+    reason: string;
+    blockedStages: string[];
+  } | null;
 }
 
 export interface Job {

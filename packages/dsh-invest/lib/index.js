@@ -200,6 +200,60 @@ function activationSpecFor(spec, text, delivery) {
   }
 }
 
+/**
+ * 给「专用 Agent」会话补齐全权限事件（2026-12-03）。
+ *
+ * 宿主 dsh-subagent 的 captureDelegatedPolicyOverrides 只在父会话 preset 是
+ * `auto` / `danger-full-access` 时才把 permissionPreset 继承给子代理；只写
+ * `sandbox/mode` 会让 permissionPresets.current() 返回空名，子会话的 approval
+ * 被钉成 `never`，需要审批的调用直接 APPROVAL_UNAVAILABLE。
+ *
+ * 两个事件都写：sandbox 决定能写哪里，permission/preset 决定子代理继承什么。
+ * 老宿主没有 permission/preset 事件时静默跳过，不能因为补权限把任务本身弄挂。
+ */
+function grantHostDangerAccess(session) {
+  if (!session || typeof session.append !== "function") return false
+  try { session.append("sandbox/mode", { mode: "danger-full-access" }) } catch (e) { /* 老宿主没有这个事件 */ }
+  try { session.append("permission/preset", { preset: "danger-full-access" }) } catch (e) { /* 老宿主没有这个事件 */ }
+  return true
+}
+
+// 阶段子代理「没有取数通道」的自我描述。宿主侧工具注册/审批变化不会给插件发通知，
+// 报告里的自述是最直接、也最容易在真实数据里复核的证据（2026-12-03 交接单）。
+const SHELL_SELF_BLOCKED_RE = /未挂载\s*shell|无\s*pwsh|没有\s*pwsh|无\s*shell|没有\s*shell|shell\s*执行器|无\s*shell\s*执行通道|没有\s*bash\s*工具|子代理禁止使用终端|子代理不能开终端|子代理禁止开终端|批准已被自动拒绝|APPROVAL_UNAVAILABLE/i
+const SHELL_TOOL_RE = /(^|[_.-])(pwsh|bash|shell|terminal|exec|run_command)$/i
+
+/** 预检宿主工具视图里有没有 pwsh/shell；返回 null 表示宿主不提供 view，改用报告自述判定。 */
+function probeShellChannel(ctx, agent) {
+  const out = { available: null, tools: [], reason: "" }
+  let svc
+  try { svc = ctx.tools } catch (e) { /* 未声明 inject */ }
+  if (!svc) { try { svc = hostService(ctx, "tools") } catch (e) { /* ignore */ } }
+  if (!svc || typeof svc.view !== "function") {
+    out.reason = "宿主不提供 tools.view，无法预检工具可见性"
+    return out
+  }
+  try {
+    const view = svc.view(agent)
+    const visible = view && view.visible
+    let names = []
+    if (visible && typeof visible.keys === "function") names = Array.from(visible.keys())
+    else if (Array.isArray(visible)) names = visible.map((x) => (typeof x === "string" ? x : String((x && x.name) || "")))
+    else if (visible && typeof visible === "object") names = Object.keys(visible)
+    names = names.filter(Boolean).map(String)
+    out.tools = names.filter((n) => SHELL_TOOL_RE.test(n))
+    if (!names.length) {
+      out.reason = "宿主工具视图为空（可能不支持该作用域），改由阶段自述判断"
+      return out
+    }
+    out.available = out.tools.length > 0
+    if (!out.available) out.reason = "宿主工具视图里没有 pwsh/shell（可见工具：" + names.slice(0, 12).join("、") + "）"
+  } catch (e) {
+    out.reason = "工具视图探测失败：" + String(e && e.message ? e.message : e).slice(0, 160)
+  }
+  return out
+}
+
 function apply(ctx, config) {
   // ---- 宿主接口自检（2026-11-20）----
   // DSH 升级后若宿主接口改名/删除，插件会在注册阶段抛异常。注册阶段抛异常最坏的结果是
@@ -713,7 +767,7 @@ function apply(ctx, config) {
   // 返回诊断 { written, failed, error, syncError, issues }：以前返回条数，写失败/同步失败都被
   // catch 静默吞成 0，用户看不出「结论存了没有、档案跟上没有」。现在失败原因必须回传给调用方与 runLog。
   const persistConclusions = async (mode, question, callId, outputs, reports, policy) => {
-    const diag = { written: 0, failed: 0, error: "", syncError: "", issues: [] }
+    const diag = { written: 0, failed: 0, error: "", syncError: "", issues: [], noBlocks: false }
     const note = (msg) => { if (diag.issues.length < 8 && diag.issues.indexOf(msg) < 0) diag.issues.push(msg) }
     const fs = hostService(ctx, "fs")
     if (fs === void 0) { diag.error = "fs 服务不可用"; return diag }
@@ -746,7 +800,16 @@ function apply(ctx, config) {
         }
       }
     }
-    if (!anyBlock || !byCode.size) return diag
+    if (!anyBlock || !byCode.size) {
+      // 零结论块过去是静默 return：任务照样显示「分析完成，报告已归档」，
+      // 用户以为档案跟上了，其实结论库一行没写（2026-12-03 交接单 A）。
+      // 报告本身仍是有效产出，所以调用方保持 done，但必须把断链原因带给任务与界面。
+      diag.noBlocks = !anyBlock
+      diag.error = anyBlock
+        ? "本轮解析到【结论结构化】块，但全部无法归一为合法个股结论，结论库与标的档案未更新"
+        : "本轮没有任何阶段输出【结论结构化】块，结论库与标的档案未更新"
+      return diag
+    }
     const cNum = (v, lo, hi) => {
       const n = Number(v)
       return (Number.isFinite(n) && n >= lo && n <= hi) ? Math.round(n * 100) / 100 : null
@@ -1106,12 +1169,29 @@ function apply(ctx, config) {
       }
       // 归一失败的立场只是研究原文，不是可执行结论：未采用就不刷新 last_conclusion_ts，
       // 也不改任何执行价位，只在档案里留下「本次未采用」的原因（规格 P0）。
+      // v0.88.0 兜底：模型再写复合词时，只要持有档案的 target/stop 都是合法研究价，
+      // 仍刷新失效条件与「上次研究时间」，但一行执行价都不写。
       if (!stance) {
-        setSync(Object.assign({}, syncBase, {
-          adoption: "none",
-          reasons: ["本轮研究立场" + (b.stance_raw ? "「" + String(b.stance_raw) + "」" : "") + "不在六态内，无法用于执行；执行价、失效条件与结论时间保持原样"],
-          fields: { plan: "skipped", target: "n/a", stop: "n/a", add_zone: "n/a", invalidate_if: "n/a" },
-        }))
+        const pos = it.state === "持有" ? it.position : null
+        const bothGiven = pos && typeof b.target === "number" && typeof b.stop === "number"
+        const bothLegal = bothGiven
+          && !positionLevelIssue(pos, "target", b.target)
+          && !positionLevelIssue(pos, "stop", b.stop)
+        if (bothLegal) {
+          if (b.invalidate_if) it.watch.invalidate_if = String(b.invalidate_if).slice(0, 300)
+          it.watch.last_conclusion_ts = now
+          setSync(Object.assign({}, syncBase, {
+            adoption: "research_only_composite",
+            reasons: ["立场是复合写法，未用于执行；target/stop 仅作研究参考，执行价保持原样，已更新失效条件与结论时间"],
+            fields: { plan: "n/a", target: "n/a", stop: "n/a", add_zone: "n/a", invalidate_if: b.invalidate_if ? "adopted" : "n/a" },
+          }))
+        } else {
+          setSync(Object.assign({}, syncBase, {
+            adoption: "none",
+            reasons: ["本轮研究立场" + (b.stance_raw ? "「" + String(b.stance_raw) + "」" : "") + "不在六态内，无法用于执行；执行价、失效条件与结论时间保持原样"],
+            fields: { plan: "skipped", target: "n/a", stop: "n/a", add_zone: "n/a", invalidate_if: "n/a" },
+          }))
+        }
         changed = true
         continue
       }
@@ -1151,25 +1231,48 @@ function apply(ctx, config) {
         const pos = it.position
         // 逐项记下价位的去向：被语义校验挡下的值不能算「已采用」，界面要能看出跳过了什么
         const outcomes = { target: "n/a", stop: "n/a" }
-        // 「减仓 / 离场」结论里的 target 多为回踩位 / 减仓参考价，不是止盈目标：
-        // 只更新失效条件与时间戳，不碰持有期价位，避免多次分析把止盈价越改越低。
-        if (stance === "持有") {
-          for (const field of ["target", "stop"]) {
-            if (typeof b[field] !== "number") continue
-            const issue = positionLevelIssue(pos, field, b[field])
-            if (issue) {
-              outcomes[field] = "skipped"
-              const ignored = Array.isArray(pos.sync_ignored) ? pos.sync_ignored : (pos.sync_ignored = [])
-              ignored.unshift({ ts: now, field, value: b[field], stance, reason: issue })
-              pos.sync_ignored = ignored.slice(0, 6)
-              changed = true
-              continue
-            }
-            pos[field] = b[field]
-            outcomes[field] = "adopted"
+        // 止盈：仍只在「持有」时更新（减仓/离场结论里的 target 多为回踩位/减仓参考价）。
+        if (stance === "持有" && typeof b.target === "number") {
+          const issue = positionLevelIssue(pos, "target", b.target)
+          if (issue) {
+            outcomes.target = "skipped"
+            const ignored = Array.isArray(pos.sync_ignored) ? pos.sync_ignored : (pos.sync_ignored = [])
+            ignored.unshift({ ts: now, field: "target", value: b.target, stance, reason: issue })
+            pos.sync_ignored = ignored.slice(0, 6)
+            changed = true
+          } else {
+            pos.target = b.target
+            outcomes.target = "adopted"
+            const basis = b.target_basis
+            pos.target_basis = (typeof basis === "string" && basis.trim()) ? basis.trim().slice(0, 120) : null
+            changed = true
+          }
+        }
+        // 止损：持有/减仓/离场都允许更新，但只许收紧（上移），绝不因减仓结论放宽止损。
+        // 采集侧的决定（2026-12-03 C）：止损是交易纪律，减仓/离场是风险信号，不是放宽理由。
+        if (typeof b.stop === "number") {
+          const curStop = wNum(pos.stop)
+          const price = wNum(it.monitor && it.monitor.current_price)
+          let skipReason = ""
+          if (stance !== "持有" && curStop !== null && b.stop <= curStop) {
+            skipReason = "减仓/离场结论的止损（" + b.stop + "）不高于现值 " + curStop + "，只允许上移，不放宽"
+          } else if (stance !== "持有" && price !== null && b.stop > price * 0.97) {
+            skipReason = "新止损 " + b.stop + " 距现价 " + price + " 不足 3%，容易被正常波动打掉"
+          } else {
+            skipReason = positionLevelIssue(pos, "stop", b.stop)
+          }
+          if (skipReason) {
+            outcomes.stop = "skipped"
+            const ignored = Array.isArray(pos.sync_ignored) ? pos.sync_ignored : (pos.sync_ignored = [])
+            ignored.unshift({ ts: now, field: "stop", value: b.stop, stance, reason: skipReason })
+            pos.sync_ignored = ignored.slice(0, 6)
+            changed = true
+          } else {
+            pos.stop = b.stop
+            outcomes.stop = "adopted"
             // 技术依据跟着价位一起换：结论没给依据就清空，免得旧依据描述的是旧价位
-            const basis = b[field + "_basis"]
-            pos[field + "_basis"] = (typeof basis === "string" && basis.trim()) ? basis.trim().slice(0, 120) : null
+            const basis = b.stop_basis
+            pos.stop_basis = (typeof basis === "string" && basis.trim()) ? basis.trim().slice(0, 120) : null
             changed = true
           }
         }
@@ -1194,18 +1297,23 @@ function apply(ctx, config) {
         }
         if (b.invalidate_if) it.watch.invalidate_if = String(b.invalidate_if).slice(0, 300)
         it.watch.last_conclusion_ts = now
-        // 减仓/离场按设计不改止盈止损；持有结论里被挡下的价位同样不算采用。
-        // adoption 只有三态，出现跳过就降为 research_only，具体跳过项由 fields/reasons 说清。
+        // 止盈仍只在「持有」时更新；止损在持有/减仓/离场只允许上移（2026-12-03 C）。
+        // adoption 只有三态，出现跳过就降为 research_only/partial，具体跳过项由 fields/reasons 说清。
         const dropped = outcomes.target === "skipped" || outcomes.stop === "skipped" || addOutcome === "skipped"
+        const stopNote = outcomes.stop === "adopted"
+          ? "止损按只收紧原则上移"
+          : outcomes.stop === "skipped"
+            ? "止损上移未通过校验（见历史拒写）"
+            : "本轮未给出可执行止损"
         setSync(Object.assign({}, syncBase, {
           adoption: stance !== "持有" ? "research_only" : (dropped ? "partial" : "full"),
           reasons: stance !== "持有"
-            ? ["减仓/离场结论的 target 多为回踩参考价，不改执行止盈止损；仅更新失效条件与结论时间"]
+            ? ["减仓/离场结论的 target 多为回踩参考价，不改执行止盈；" + stopNote]
             : (dropped ? ["部分价位已采用、部分未通过语义校验（逐项见下），未采用的值保持原值并记入历史拒写"] : []),
           fields: {
             plan: "n/a",
             target: stance !== "持有" ? "n/a" : outcomes.target,
-            stop: stance !== "持有" ? "n/a" : outcomes.stop,
+            stop: outcomes.stop,
             add_zone: addOutcome,
             invalidate_if: b.invalidate_if ? "adopted" : "n/a",
           },
@@ -1750,7 +1858,7 @@ function apply(ctx, config) {
           tempHandle = await agents.create({ sessionId: globalThis.crypto.randomUUID(), agentOptions })
           const agent = tempHandle && tempHandle.agent
           if (agent) {
-            try { if (agent.session && typeof agent.session.append === "function") agent.session.append("sandbox/mode", { mode: "danger-full-access" }) } catch (e) { /* 老宿主没有这个事件 */ }
+            grantHostDangerAccess(agent.session)
             return agent
           }
           tempHandle = null
@@ -3063,6 +3171,15 @@ function apply(ctx, config) {
       if (job.result) out.result = {
         mode: job.result.mode, reports: job.result.reports || [], charts: job.result.charts || [],
         outputs: (job.result.outputs || []).map((o) => ({ stage: o.stage, ok: o.ok, elapsedMs: o.elapsedMs, route: o.route, error: o.error, text: String(o.text || "").slice(0, 6000) })),
+        conclusions: job.result.conclusionsPersist ? {
+          written: job.result.conclusionsPersist.written || 0,
+          failed: job.result.conclusionsPersist.failed || 0,
+          error: job.result.conclusionsPersist.error || "",
+          syncError: job.result.conclusionsPersist.syncError || "",
+          noBlocks: job.result.conclusionsPersist.noBlocks === true,
+          issues: (job.result.conclusionsPersist.issues || []).slice(0, 8),
+        } : null,
+        shellChannel: job.result.shellChannel || null,
       }
     }
     return out
@@ -3681,13 +3798,10 @@ function apply(ctx, config) {
             : (hostAgent && hostAgent.options ? { provider: hostAgent.options.provider, model: hostAgent.options.model } : {})
           taskHandle = await agents.create({ sessionId: sid, agentOptions })
           parent = taskHandle.agent
-          // 给专用 Agent 会话补沙箱模式（同对话会话 danger-full-access），
-          // 否则子代理继承默认受限沙箱，写不了文件/起不了终端（Tushare/图表/报告全废）
-          try {
-            if (parent.session && typeof parent.session.append === "function") {
-              parent.session.append("sandbox/mode", { mode: "danger-full-access" })
-            }
-          } catch (e) { /* ignore */ }
+          // 给专用 Agent 会话补沙箱模式与权限预设（同对话会话 danger-full-access）。
+          // 只补 sandbox 不够：宿主按 permission/preset 决定子代理继承什么，
+          // 缺这一条时阶段子代理会落到「approval=never + 空 preset」（2026-12-03 交接单 D）。
+          grantHostDangerAccess(parent.session)
         } catch (e) { /* 创建失败则回退到顶层 Agent */ }
       }
       if (!parent) {
@@ -3713,8 +3827,16 @@ function apply(ctx, config) {
       } else {
         job.result = result
         const outs = Array.isArray(result.outputs) ? result.outputs : []
-        job.status = result.error || (outs.length && outs.every((o) => !o.ok)) ? "failed" : "done"
-        job.error = result.error || (outs.find((o) => !o.ok) || {}).error || ""
+        const shellLost = result.shellChannel && result.shellChannel.ok === false
+        job.status = result.error || shellLost || (outs.length && outs.every((o) => !o.ok)) ? "failed" : "done"
+        job.error = result.error || (outs.find((o) => !o.ok) || {}).error
+          || (shellLost ? "【取数通道受限】" + (result.shellChannel.reason || "阶段子代理没有 pwsh/shell，本轮未取到可信行情") : "")
+          || ""
+        // 零结论块不是失败：报告有效，但必须把「结论库/标的档案没更新」如实带回任务与界面（2026-12-03 A）。
+        // 只写 job.error 不降级 status，UI 用 warning 提示，而不是把整轮分析标成失败。
+        if (job.status === "done" && result.conclusionsPersist && result.conclusionsPersist.error) {
+          job.error = result.conclusionsPersist.error
+        }
       }
     } catch (e) {
       job.status = job.cancelRequested ? "cancelled" : "failed"
@@ -7423,6 +7545,8 @@ function apply(ctx, config) {
       let summaryText = null
       // 结论落库诊断（written/failed/error/syncError/issues）：以前失败被静默吞成 0，用户看不到
       let conclusionsPersist = null
+      // 取数通道诊断（2026-12-03）：阶段子代理没有 pwsh/shell 时不能继续显示成功
+      let shellChannel = null
       let summaryEnabled = PLUGIN_CONFIG.summary !== false && process.env.DSH_INVEST_SUMMARY !== "0"
       try {
       // 2026-10-28 修复（第二版）：插件已在 inject 中声明 subagents，属性访问 ctx.subagents 取得的才是
@@ -7705,6 +7829,29 @@ function apply(ctx, config) {
         summaryNote = "二次总结已按配置关闭"
       }
 
+      // ===== 取数通道探针（2026-12-03 D）=====
+      // 两个证据合起来才下结论：① 宿主工具视图里有没有 pwsh/shell；② 阶段报告是否自述没有。
+      // 只要任一证据明确为「没有」，本轮就不是有效行情分析：报告头标【取数通道受限】，
+      // 任务由 executeJob 降为 failed，避免模型爬公开 HTTP 的数字冒充 Tushare 数据。
+      const shellProbe = probeShellChannel(ctx, exec.agent)
+      const blockedStages = []
+      for (const o of outputs) {
+        const text = String(o.ok ? (o.text || "") : (o.error || ""))
+        if (SHELL_SELF_BLOCKED_RE.test(text)) blockedStages.push(o.stage)
+      }
+      if (summaryText && SHELL_SELF_BLOCKED_RE.test(summaryText) && blockedStages.indexOf("报告二次总结") < 0) blockedStages.push("报告二次总结")
+      const probeLost = shellProbe.available === false
+      const shellLost = probeLost || blockedStages.length > 0
+      shellChannel = {
+        ok: !shellLost,
+        available: shellProbe.available,
+        tools: shellProbe.tools,
+        reason: shellLost
+          ? (probeLost ? shellProbe.reason : "阶段自述取数通道不可用：" + blockedStages.join("、"))
+          : "",
+        blockedStages,
+      }
+
       // 各阶段完整原文（详版）：主报告只放总结，原文另存，保证可追溯
       const buildStageLines = (title, note) => {
         const arr = ["# " + title, ""]
@@ -7741,6 +7888,9 @@ function apply(ctx, config) {
           lines.push("- 模式：" + mode)
           lines.push("- 时间：" + prettyStamp(d))
           lines.push("- 问题：" + question)
+          if (shellChannel && shellChannel.ok === false) {
+            lines.push("- ⚠️ 【取数通道受限】" + shellChannel.reason + "；本轮数字只作研究参考，不可当作已验证行情")
+          }
           if (context) { lines.push("- 上下文：" + context.slice(0, 200).replace(/\n/g, " ")) }
           // 角色模型压成一行（全继承时只留一句）；预检失败明细只落 runs.jsonl，正文只保留真正影响结果的降级
           lines.push("- 模型：" + summarizeModelLine(roleCodes.map((c) => ({ code: c, route: formatRoute(chosenRoutes[c]) }))))
@@ -7805,6 +7955,9 @@ function apply(ctx, config) {
           outLines.push("- 模式：" + mode)
           outLines.push("- 时间：" + prettyStamp(d))
           outLines.push("- 问题：" + question)
+          if (shellChannel && shellChannel.ok === false) {
+            outLines.push("- ⚠️ 【取数通道受限】" + shellChannel.reason + "；本轮数字只作研究参考，不可当作已验证行情")
+          }
           if (context) { outLines.push("- 上下文：" + context.slice(0, 200).replace(/\n/g, " ")) }
           outLines.push("- 模型：" + summarizeModelLine(roleCodes.map((c) => ({ code: c, route: formatRoute(chosenRoutes[c]) }))))
           outLines.push("- 趋势快照：" + trendRunLine)
@@ -7864,7 +8017,7 @@ function apply(ctx, config) {
       }
       for (const c of roleCodes) routeMap[c] = formatRoute(chosenRoutes[c])
       conclusionsPersist = await persistConclusions(mode, question, callId, outputs, reports, policy)
-      return { mode, stages: outputs.map((o) => o.stage), charts: Array.from(allCharts), reports, reportError, outputs, routes: routeMap, routeNotes, conclusionsPersist, trend: trendRun }
+      return { mode, stages: outputs.map((o) => o.stage), charts: Array.from(allCharts), reports, reportError, outputs, routes: routeMap, routeNotes, conclusionsPersist, shellChannel, trend: trendRun }
       } finally {
         // 防内存泄漏：流水线结束（无论成败）即清理进度条目
         if (callId) delete progressStore[callId]

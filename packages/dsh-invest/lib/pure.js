@@ -253,11 +253,12 @@ function parseConclusionBlocks(text) {
 const STANCE_ALIASES = {
   看多: '看多', 买入: '看多', 加仓: '看多', 看涨: '看多', 增持: '看多', 做多: '看多',
   观察: '观察', 观望: '观察', 中性: '观察', 等待: '观察', 关注: '观察',
-  持有: '持有', 继续持有: '持有', 持仓: '持有',
-  减仓: '减仓', 减持: '减仓', 回避: '减仓', 降低仓位: '减仓',
+  持有: '持有', 继续持有: '持有', 持仓: '持有', 不加仓: '持有',
+  减仓: '减仓', 减持: '减仓', 回避: '减仓', 降低仓位: '减仓', 部分减仓: '减仓', 部分减持: '减仓',
   离场: '离场', 卖出: '离场', 清仓: '离场', 退出: '离场',
   拒绝: '拒绝', 拒绝买入: '拒绝', 不买: '拒绝', 放弃: '拒绝',
 }
+const STANCE_SPLIT_RE = /[/／、，,；;+&]|\s*并\s*/
 const TRIGGER_KINDS = ['zone', 'pullback_confirm']
 
 const pad2 = (n) => (n < 10 ? '0' : '') + n
@@ -325,16 +326,28 @@ function normalizeConclusion(obj) {
   const out = Object.assign({}, obj, { code })
 
   const rawStance = String(obj.stance == null ? '' : obj.stance).trim()
-  const stance = STANCE_ALIASES[rawStance] || null
+  const composite = STANCE_SPLIT_RE.test(rawStance)
+  let stance = STANCE_ALIASES[rawStance] || null
+  // 复合写法兜底（2026-12-03 B）：按分隔符拆词逐个查别名，
+  // 只有所有子词都识别、且收敛到同一个六态时才采用（「减仓/回避」→ 减仓）。
+  // 「持有/部分减仓」这类两个不同动作的写法仍不猜，维持 null + composite。
+  if (!stance && composite) {
+    const tokens = rawStance.split(STANCE_SPLIT_RE).map((s) => s.trim()).filter(Boolean)
+    const mapped = tokens.map((t) => STANCE_ALIASES[t] || null)
+    if (tokens.length > 1 && mapped.every(Boolean) && new Set(mapped).size === 1) stance = mapped[0]
+  }
   out.stance = stance
   if (!stance) {
     out.stance_raw = rawStance || null
     // 复合写法（持有/部分减仓、减仓/回避）不按首词猜：主立场必须是单一枚举，动作细节走 action_note
-    const composite = /[/／、，,；;+&]/.test(rawStance) || rawStance.indexOf('并') >= 0
     if (composite) out.stance_composite = true
     issues.push(composite
       ? '立场「' + rawStance + '」是复合写法：主立场只能是单一枚举（看多/观察/持有/减仓/离场/拒绝），动作细节写进 action_note；不按首词猜测'
       : '立场「' + (rawStance || '空') + '」不在六态内（看多/观察/持有/减仓/离场/拒绝）')
+  } else if (composite) {
+    // 收敛成功的复合写法：主立场可用，但原文与「复合」标记仍要留痕，界面/审计能看出这不是模型直接写的六态。
+    out.stance_raw = rawStance
+    out.stance_composite = true
   } else { delete out.stance_raw; delete out.stance_composite }
 
   // 动作说明：只是展示用的短文本，不参与任何判定；非字符串丢弃，超长截断

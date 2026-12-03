@@ -60,15 +60,15 @@ const readWatchlist = () => JSON.parse(fs.readFileSync(watchlistPath, 'utf8'))
 const findItem = (code) => (readWatchlist().items || []).find((it) => it.code === code)
 const readConclusions = () => fs.readFileSync(conclusionsPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 
-async function call(routePath, body) {
-  const route = routes.get(routePath)
+async function call(routePath, body, method = 'POST') {
+  const route = routes.get(routePath.split('?')[0])
   assert.ok(route, '路由应已注册：' + routePath)
-  const payload = JSON.stringify(body || {})
+  const payload = body === undefined ? '' : JSON.stringify(body || {})
   const req = {
-    method: 'POST', url: routePath, socket: { remoteAddress: '127.0.0.1' },
+    method, url: routePath, socket: { remoteAddress: '127.0.0.1' },
     headers: { host: 'localhost:3080', 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) },
     on() {},
-    async *[Symbol.asyncIterator]() { yield Buffer.from(payload) },
+    async *[Symbol.asyncIterator]() { if (payload) yield Buffer.from(payload) },
   }
   let status = 0
   let text = ''
@@ -184,4 +184,31 @@ test('/watchlist/update 接受 watch_until 与 trigger，非法值 400 而不是
   const after = findItem('300750.SZ')
   assert.equal(after.watch.watch_until, '2026-12-31', '被拒的更新不得破坏已有计划')
   assert.equal(after.watch.trigger.kind, 'pullback_confirm')
+})
+
+test('零结论块：任务保持 done，但 job.error 与 job view 明确告知结论未落库', async () => {
+  reset()
+  stageOutputs.push('深度分析完成，但通篇没有结论块，只有叙述。')
+  stageOutputs.push('总判断：维持上面的看法。')
+
+  const started = await call('/dsh-invest/api/run', { templateId: 'stock-quick', code: '002815.SZ' })
+  assert.equal(started.status, 202, JSON.stringify(started.json))
+  const id = started.json.jobId
+  let job = null
+  const deadline = Date.now() + 8000
+  for (;;) {
+    const res = await call('/dsh-invest/api/job?id=' + encodeURIComponent(id), undefined, 'GET')
+    assert.equal(res.status, 200, JSON.stringify(res.json))
+    job = res.json
+    if (job.status !== 'queued' && job.status !== 'running') break
+    if (Date.now() > deadline) throw new Error('任务未在 8 秒内结束：' + JSON.stringify(job))
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+
+  assert.equal(job.status, 'done', '报告仍是有效产出，不能把整轮分析判失败：' + JSON.stringify(job))
+  assert.match(String(job.error), /没有任何阶段输出【结论结构化】块/, '必须说明结论为何没落库：' + JSON.stringify(job))
+  assert.ok(job.result && job.result.conclusions, '任务视图必须透出结论落库诊断：' + JSON.stringify(job.result))
+  assert.equal(job.result.conclusions.written, 0)
+  assert.equal(job.result.conclusions.noBlocks, true)
+  assert.match(String(job.result.conclusions.error), /结论库与标的档案未更新/)
 })

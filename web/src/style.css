@@ -50,6 +50,7 @@ a:hover { text-decoration: underline; }
 .muted { color: var(--muted); }
 .compact { font-size: 12px; margin: 10px 0; }
 .danger-text { color: var(--red) !important; }
+.warn-text { color: var(--amber) !important; }
 
 .app-shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
 .app-sidebar { position: sticky; top: 0; z-index: 30; height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding: 25px 16px 20px; background: var(--sidebar); border-right: 1px solid var(--line-soft); }
@@ -386,6 +387,7 @@ button.code-tag:hover { border-color: #5274a7; color: #b4cef6; }
 .toast p { margin: 0; color: #b3c0ce; font-size: 11px; }
 .toast-success { border-color: rgba(84, 200, 147, .24); color: var(--green); }
 .toast-error { border-color: rgba(238, 123, 132, .24); color: var(--red); }
+.toast-warn { border-color: rgba(217, 174, 100, .28); color: var(--amber); }
 .toast.leaving { opacity: 0; transition: opacity .18s ease; }
 .nav-backdrop { display: none; }
 

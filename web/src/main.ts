@@ -82,11 +82,11 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function toast(message: string, tone: 'success' | 'error' | 'info' = 'info'): void {
+function toast(message: string, tone: 'success' | 'error' | 'info' | 'warn' = 'info'): void {
   const region = document.getElementById('toastRegion')!;
   const element = document.createElement('div');
   element.className = `toast toast-${tone}`;
-  element.innerHTML = `<span>${icon(tone === 'success' ? 'check' : tone === 'error' ? 'alert' : 'sparkles', 17)}</span><p>${escapeHtml(message)}</p>`;
+  element.innerHTML = `<span>${icon(tone === 'success' ? 'check' : tone === 'error' || tone === 'warn' ? 'alert' : 'sparkles', 17)}</span><p>${escapeHtml(message)}</p>`;
   region.appendChild(element);
   window.setTimeout(() => { element.classList.add('leaving'); window.setTimeout(() => element.remove(), 180); }, 4200);
 }
@@ -1697,6 +1697,8 @@ function openReportById(id: string): void {
 function openJobReport(id: string): void {
   const job = state.jobs.find((item) => item.id === id);
   const report = job ? primaryJobReport(job) : null;
+  const conclusionIssue = job?.result?.conclusions?.error || job?.result?.conclusions?.syncError;
+  if (conclusionIssue) toast(`分析有报告，但结论未落库：${conclusionIssue}`, 'warn');
   if (report) void openReport(report.path, report.charts);
   else toast('该任务尚未返回可阅读的报告。', 'info');
 }

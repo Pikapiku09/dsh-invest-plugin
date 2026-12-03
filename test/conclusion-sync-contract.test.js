@@ -84,12 +84,13 @@ test('下游复合立场无效：保留已归一候选，执行价不被研究�
 
   const it = findItem('002815.SZ')
   assert.equal(it.position.target, 17.06, '执行止盈不得被研究目标覆盖')
-  assert.equal(it.position.stop, 14.19, '执行止损不得被研究止损覆盖')
+  assert.equal(it.position.stop, 14.19, '17.4 高于成本，仍受 positionLevelIssue 成本校验保护，不得写入')
   assert.equal(it.watch.invalidate_if, '收盘跌破17.0', '有效减仓结论的失效条件仍应同步')
   assert.notEqual(it.watch.last_conclusion_ts, oldTs, '采用的是有效候选，结论时间应刷新')
   assert.equal(it.watch.last_sync.adoption, 'research_only', '减仓结论只更新研究/失效条件，不改执行价')
   assert.equal(it.watch.last_sync.stance, '减仓')
   assert.equal(it.watch.last_sync.fields.target, 'n/a')
+  assert.equal(it.watch.last_sync.fields.stop, 'skipped', '高于成本的止损仍要标跳过')
   assert.deepEqual(it.watch.last_sync.stance_conflict, { stage: '总判断师', raw: '持有/部分减仓', kept_stage: '股票深度分析师' })
 })
 
@@ -220,4 +221,77 @@ test('同步结果回传：未完整采用的结论进 diag.syncOutcomes 与 iss
   assert.equal(it.watch.last_conclusion_ts, '2026-11-30T14:40:56.000Z', '未采用就不刷新结论时间')
   assert.equal(it.position.target, 17.06)
   assert.equal(it.position.stop, 14.19)
+})
+
+test('减仓结论的止损只允许上移：低于成本的合法上移采用，下移跳过', async () => {
+  const oldTs = '2026-11-30T14:40:56.000Z'
+  writeWatchlist([{
+    code: '002815.SZ', name: '崇达技术', state: '持有',
+    watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: '旧失效', thesis: '旧计划', stance: '持有', target: 21.5, stop: 17.4, created_at: null, last_conclusion_ts: oldTs },
+    position: { cost: 14.241, shares: 1500, stop: 12, target: 17.06, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+    monitor: { current_price: 18.96, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+  }])
+  resetConclusions()
+
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"002815.SZ","stance":"减仓","target":21.5,"stop":13.5,"invalidate_if":"收盘跌破13.2"}')
+  await run({ mode: '个股', question: '崇达技术 002815.SZ 减仓复核', roles: ['深度'] })
+
+  let it = findItem('002815.SZ')
+  assert.equal(it.position.stop, 13.5, '合法上移必须采用')
+  assert.equal(it.position.target, 17.06, '减仓结论不得改执行止盈')
+  assert.equal(it.watch.last_sync.adoption, 'research_only')
+  assert.equal(it.watch.last_sync.fields.stop, 'adopted')
+  assert.equal(it.watch.last_sync.fields.target, 'n/a')
+
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"002815.SZ","stance":"减仓","stop":12.8,"invalidate_if":"收盘跌破12.5"}')
+  await run({ mode: '个股', question: '崇达技术 002815.SZ 再次减仓', roles: ['深度'] })
+
+  it = findItem('002815.SZ')
+  assert.equal(it.position.stop, 13.5, '下移止损不得放宽')
+  assert.equal(it.watch.last_sync.fields.stop, 'skipped')
+  assert.ok((it.position.sync_ignored || []).some((x) => /只允许上移|不放宽/.test(x.reason)), JSON.stringify(it.position.sync_ignored))
+})
+
+test('减仓结论的上移止损离现价不足 3%：跳过并留审计', async () => {
+  writeWatchlist([{
+    code: '600011.SH', name: '华能国际', state: '持有',
+    watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: '旧失效', thesis: '', stance: '持有', target: 16, stop: 13.5, created_at: null, last_conclusion_ts: null },
+    position: { cost: 14.241, shares: 1000, stop: 13.5, target: 16, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+    monitor: { current_price: 14.5, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+  }])
+  resetConclusions()
+
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"600011.SH","stance":"减仓","stop":14.2}')
+  await run({ mode: '个股', question: '华能国际减仓复核', roles: ['深度'] })
+
+  const it = findItem('600011.SH')
+  assert.equal(it.position.stop, 13.5, '距现价不足 3% 的止损不得采纳')
+  assert.equal(it.watch.last_sync.fields.stop, 'skipped')
+  assert.ok((it.position.sync_ignored || []).some((x) => /3%|波动/.test(x.reason)), JSON.stringify(it.position.sync_ignored))
+})
+
+test('复合立场兜底：target/stop 都合法时刷新失效条件与结论时间，但不动执行价', async () => {
+  const oldTs = '2026-11-30T14:40:56.000Z'
+  writeWatchlist([{
+    code: '002815.SZ', name: '崇达技术', state: '持有',
+    watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: '旧失效', thesis: '旧计划', stance: '持有', target: 21.5, stop: 17.4, created_at: null, last_conclusion_ts: oldTs },
+    position: { cost: 14.241, shares: 1500, stop: 12, target: 17.06, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+    monitor: { current_price: 18.96, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+  }])
+  resetConclusions()
+
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"002815.SZ","stance":"持有/部分减仓","target":21.5,"stop":13.0,"invalidate_if":"收盘跌破12.8"}')
+  await run({ mode: '个股', question: '崇达技术 002815.SZ 快诊', roles: ['深度'] })
+
+  const it = findItem('002815.SZ')
+  assert.equal(it.position.target, 17.06, '复合立场仍不得写执行止盈')
+  assert.equal(it.position.stop, 12, '复合立场仍不得写执行止损')
+  assert.equal(it.watch.invalidate_if, '收盘跌破12.8', '合法研究结论的失效条件应同步')
+  assert.notEqual(it.watch.last_conclusion_ts, oldTs, '档案的「上次研究时间」不能停在上周')
+  assert.equal(it.watch.last_sync.adoption, 'research_only_composite')
+  assert.equal(it.watch.last_sync.stance_raw, '持有/部分减仓')
 })
