@@ -9,7 +9,8 @@ import { renderDao } from './dao';
 import { escapeHtml, formatBytes, formatDateTime } from './format';
 import { hydrateStaticIcons, icon } from './icons';
 import { renderOverview } from './overview';
-import { buildConfirmPayload, intentLabel, sameDecisionTarget } from './decision';
+import { buildConfirmPayload, intentLabel } from './decision';
+import { describeFocus } from './focus';
 import { stopReviewFormError } from './p2-view';
 import { closeReader, initialiseReader, openMarkdown, openReport } from './reader';
 import { hydrateCharts } from './markdown';
@@ -169,10 +170,8 @@ function render(): void {
   // 输入法组合输入期间不重绘：重绘会替换正在输入的节点、打断候选窗并丢失未上屏内容；
   // compositionend 处理器会立即补一次重绘（与持仓草稿输入的处理策略一致）
   if (active?.dataset.imeComposing === 'true') return;
-  const focusField = active?.dataset.field;
-  // 行动卡的 reason 输入框每张卡都叫 decision-reason，恢复焦点还要带上卡的身份
-  const focusCode = active?.dataset.code;
-  const focusSignature = active?.dataset.signature;
+  // 选择器要带上卡的身份：行动卡的理由框、悟道草稿框在每张卡里都叫同一个 data-field
+  const focusSelector = active ? describeFocus(active) : null;
   const selectionStart = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active.selectionStart : null;
   const selectionEnd = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active.selectionEnd : null;
 
@@ -235,9 +234,8 @@ function render(): void {
 
   // 先回填编辑表单未保存的值，再恢复焦点与光标（focus 恢复会把光标放回原处）
   applyWatchEditSnapshot(watchEditSnapshot);
-  if (focusField) {
-    const replacement = Array.from(viewElement.querySelectorAll<HTMLElement>('[data-field]')).find((element) => element.dataset.field === focusField
-      && (focusField !== 'decision-reason' || sameDecisionTarget({ code: focusCode, signature: focusSignature }, { code: element.dataset.code, signature: element.dataset.signature })));
+  if (focusSelector) {
+    const replacement = viewElement.querySelector<HTMLElement>(focusSelector);
     if (replacement) {
       replacement.focus({ preventScroll: true });
       if ((replacement instanceof HTMLInputElement || replacement instanceof HTMLTextAreaElement) && selectionStart !== null) {
@@ -3443,25 +3441,15 @@ document.addEventListener('input', (event) => {
 
 
 /**
- * 重绘后恢复焦点与光标位置（v0.73.0）
+ * 重绘后恢复焦点与光标位置（v0.73.0；v0.87.1 修「焦点跳到下一张卡」）
  *
  * 根因：中文输入法每次 compositionend 都会走一次整页 render()，输入框 DOM 节点被整体替换，
  * 于是「打完一段字光标就没了，要继续输入得再点一下」。这不是某个页面的问题，是所有输入框的共性。
  *
  * 做法：重绘前记下当前焦点元素的定位标识与选区，重绘后按同一标识找回来并复位选区。
+ * 标识由 describeFocus 生成，它会把 code / signature / index 一起带上——同一个 data-field
+ * 在多张卡里重复时，只按 field 找会命中第一张，焦点就跳到别的卡上。
  */
-function describeFocus(el: Element | null): string | null {
-  if (!(el instanceof HTMLElement) || !el.dataset) return null;
-  if (el.dataset.field) return `[data-field="${el.dataset.field}"]`;
-  if (el.dataset.templateId && el.dataset.draft) {
-    return `[data-template-id="${el.dataset.templateId}"][data-draft="${el.dataset.draft}"]`;
-  }
-  if (el.dataset.positionIndex !== undefined && el.dataset.positionField) {
-    return `[data-position-index="${el.dataset.positionIndex}"][data-position-field="${el.dataset.positionField}"]`;
-  }
-  if (el.dataset.accountField) return `[data-account-field="${el.dataset.accountField}"]`;
-  return null;
-}
 
 function renderPreservingFocus(): void {
   const active = document.activeElement;
