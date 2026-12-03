@@ -646,4 +646,37 @@ function renderThemeBudget(themesDoc, positions, totalAsset, themesFile) {
   return out.join('\n')
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, renderThemeExposure, renderThemeBudget }
+// 账本持仓的计算列（权重口径唯一来源）。权重分母：现金 + Σ市值 优先（随刷新现价一起动），
+// 缺现金或全部取不到现价时回退导入快照 total_asset。与 web/src/holdings.ts 的
+// holdingsTotalAsset 同一口径——改这里就要同步改那里，否则界面与提示词又是两个权重。
+function recalcPositions(positions, account) {
+  const num = (v) => (v === null || v === undefined || v === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null)
+  const round2 = (n) => Math.round(n * 100) / 100
+  const round3 = (n) => Math.round(n * 1000) / 1000
+  const acc = (account && typeof account === 'object') ? account : {}
+  const list = Array.isArray(positions) ? positions : []
+  const partial = list.map((p) => {
+    const shares = num(p && p.shares)
+    const cp = num(p && p.current_price)
+    const cost = num(p && p.cost)
+    return {
+      p,
+      market_value: (shares !== null && cp !== null) ? round2(shares * cp) : null,
+      pnl: (shares !== null && cp !== null && cost !== null) ? round2(shares * (cp - cost)) : null,
+      pnl_pct: (cp !== null && cost !== null && cost > 0) ? round3((cp - cost) / cost * 100) : null,
+    }
+  })
+  const cash = num(acc.cash)
+  const hasMarket = partial.some((x) => x.market_value !== null)
+  let totalAsset = (cash !== null && hasMarket)
+    ? cash + partial.reduce((s, x) => s + (x.market_value || 0), 0)
+    : null
+  if (!(totalAsset !== null && totalAsset > 0)) totalAsset = num(acc.total_asset)
+  return partial.map(({ p, market_value, pnl, pnl_pct }) => Object.assign({}, p, {
+    market_value, pnl, pnl_pct,
+    weight_pct: (market_value !== null && totalAsset !== null && totalAsset > 0)
+      ? round2(market_value / totalAsset * 100) : null,
+  }))
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, renderThemeExposure, renderThemeBudget, recalcPositions }

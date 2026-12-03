@@ -82,11 +82,22 @@ fs.writeFileSync(path.join(root, 'packages', 'dsh-invest', 'lib', 'recommendatio
 
 console.log('build ok -> dist/invest-run.host.js, dist/invest-run.client.js, packages/dsh-invest/lib/{prompts,pure,routes,recommendations}.js')
 
-// ---- 运行时脚本部署（v0.42.0 起）----
-// stockchart.js / fetch_pack.js 由本仓库托管（唯一事实来源），提示词按
-// {{BASE_DIR}}/scripts/<name> 调用；构建时同步到工作区，避免仓库副本与工作区副本漂移。
+// ---- 运行时脚本部署（v0.42.0 起；v0.88.2 起带上 Python 取数脚本）----
+// stockchart.js / fetch_pack.js / tushare_query.py / realtime_quote.py / holdings.py / chart.py
+// 由本仓库托管（唯一事实来源），提示词按 {{BASE_DIR}}/scripts/<name> 调用；构建时同步到包内与工作区，
+// 避免仓库副本与工作区副本漂移。插件启动时还会把包内副本补写到 BASE_DIR/scripts（换机安装也能取数）。
 // 工作区目录不存在时静默跳过（例如 CI 环境）。
-const DEPLOY_SCRIPTS = ['stockchart.js', 'fetch_pack.js']
+const DEPLOY_SCRIPTS = ['stockchart.js', 'fetch_pack.js', 'tushare_query.py', 'realtime_quote.py', 'holdings.py', 'chart.py']
+try {
+  const pkgScripts = path.join(root, 'packages', 'dsh-invest', 'scripts')
+  fs.mkdirSync(pkgScripts, { recursive: true })
+  for (const name of DEPLOY_SCRIPTS) {
+    const from = path.join(root, 'scripts', name)
+    if (fs.existsSync(from)) fs.copyFileSync(from, path.join(pkgScripts, name))
+  }
+} catch (e) {
+  console.warn('[打包] 运行时脚本复制失败（不影响构建）: ' + e.message)
+}
 try {
   const baseDir = process.env.DSH_INVEST_BASE_DIR || 'E:/Dsh_WorkSapce/Dify_Agents'
   if (fs.existsSync(baseDir)) {

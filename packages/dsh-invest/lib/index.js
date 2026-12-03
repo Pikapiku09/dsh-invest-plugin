@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, renderThemeExposure, renderThemeBudget } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, renderThemeExposure, renderThemeBudget, recalcPositions } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
@@ -451,6 +451,39 @@ function apply(ctx, config) {
   // 前端产物目录。v0.79.0 起构建进包内（packages/dsh-invest/web-dist/）——别人安装后
   // 不必再装 vite/Node 依赖就能看到界面；开发期可用 DSH_INVEST_WEB_DIST 指向工作区实时产物。
   const PKG_ROOT = (() => { try { return normDir(fileURLToPath(new URL("..", import.meta.url))) } catch (e) { return "" } })()
+  // 运行时脚本：包内一份（构建时由仓库 scripts/ 复制），启动时补写到 BASE_DIR/scripts。
+  // 别人装插件时只装 packages/dsh-invest，没有这一步的话子代理按提示词调用 python scripts/xxx 会直接找不到文件。
+  const RUNTIME_SCRIPTS = ["tushare_query.py", "realtime_quote.py", "holdings.py", "chart.py", "stockchart.js", "fetch_pack.js"]
+  const ensureRuntimeScripts = async () => {
+    const srcDir = PKG_ROOT ? PKG_ROOT + "/scripts" : ""
+    if (!srcDir) return { copied: [], error: "no-pkg-root" }
+    const destDir = BASE_DIR + "/scripts"
+    const copied = []
+    try {
+      await fsp.mkdir(destDir, { recursive: true })
+      for (const name of RUNTIME_SCRIPTS) {
+        const from = srcDir + "/" + name
+        const to = destDir + "/" + name
+        // 只补缺，不覆盖：用户/测试可能在 BASE_DIR/scripts 放了改过的桩或本地补丁
+        if (await fsp.access(to).then(() => true).catch(() => false)) continue
+        const body = await fsp.readFile(from, "utf8").catch(() => "")
+        if (!body) continue
+        await fsp.writeFile(to, body, "utf8")
+        copied.push(name)
+      }
+    } catch (e) {
+      return { copied, error: String((e && e.message) || e) }
+    }
+    return { copied }
+  }
+  // 启动即补写包内脚本；失败只提示，不阻断挂载
+  ensureRuntimeScripts().then((r) => {
+    if (r.copied && r.copied.length) {
+      try { ctx.logger?.info?.("[dsh-invest] 运行时脚本已同步到 " + BASE_DIR + "/scripts：" + r.copied.join(", ")) } catch { /* 日志失败不影响 */ }
+    } else if (r.error) {
+      try { ctx.logger?.warn?.("[dsh-invest] 运行时脚本同步失败：" + r.error) } catch { /* 同上 */ }
+    }
+  }).catch(() => {})
   const PKG_WEB_DIST = PKG_ROOT ? PKG_ROOT + "/web-dist" : ""
   const WEB_DIST_DIR = (() => {
     const envDist = (typeof process !== "undefined" && process.env && process.env.DSH_INVEST_WEB_DIST) || ""
@@ -789,11 +822,19 @@ function apply(ctx, config) {
   // 去重后最多 20 个标的；同时记录 runId / stage / report，保证每条回测数据都可溯源。
   // 返回诊断 { written, failed, error, syncError, issues }：以前返回条数，写失败/同步失败都被
   // catch 静默吞成 0，用户看不出「结论存了没有、档案跟上没有」。现在失败原因必须回传给调用方与 runLog。
-  const persistConclusions = async (mode, question, callId, outputs, reports, policy) => {
-    const diag = { written: 0, failed: 0, error: "", syncError: "", issues: [], noBlocks: false }
+  const persistConclusions = async (mode, question, callId, outputs, reports, policy, shellChannel) => {
+    const diag = { written: 0, failed: 0, error: "", syncError: "", issues: [], noBlocks: false, skipped: "" }
     const note = (msg) => { if (diag.issues.length < 8 && diag.issues.indexOf(msg) < 0) diag.issues.push(msg) }
     const fs = hostService(ctx, "fs")
     if (fs === void 0) { diag.error = "fs 服务不可用"; return diag }
+    // 取数通道受限时，模型写的数字没有 Tushare 来源，写进结论库与标的档案会污染后续决策
+    // （2026-12-03：002298 快诊在无 pwsh 的情况下仍写入「未明」结论并回写档案）。
+    // 报告本身保留供人查看，但结论与档案一行都不动。
+    if (shellChannel && shellChannel.ok === false) {
+      diag.skipped = "shell_blocked"
+      diag.error = "取数通道受限，本轮结论与标的档案未写入（" + String(shellChannel.reason || "无 pwsh/shell").slice(0, 160) + "）"
+      return diag
+    }
     const byCode = new Map()
     let anyBlock = false
     for (const o of outputs) {
@@ -1406,33 +1447,7 @@ function apply(ctx, config) {
       status: String(p.status || "持有"), stop: p.stop ?? null, target: p.target ?? null, note: String(p.note || ""),
     }
   }
-  // 纯函数：按统一口径重算每条的 market_value / pnl / pnl_pct / weight_pct，返回新数组（不改动入参）
-  const recalcPositions = (positions, account) => {
-    const acc = account && typeof account === "object" ? account : {}
-    const list = Array.isArray(positions) ? positions : []
-    // 先算出所有条的 market_value（权重分母回退项 cash + Σmarket_value 需要用到）
-    const partial = list.map((p) => {
-      const shares = numOrNull(p.shares)
-      const cp = numOrNull(p.current_price)
-      const cost = numOrNull(p.cost)
-      const market_value = (shares !== null && cp !== null) ? roundN(shares * cp, 2) : null
-      const pnl = (shares !== null && cp !== null && cost !== null) ? roundN(shares * (cp - cost), 2) : null
-      const pnl_pct = (cp !== null && cost !== null && cost > 0) ? roundN((cp - cost) / cost * 100, 3) : null
-      return { p, market_value, pnl, pnl_pct }
-    })
-    // 权重分母：total_asset 优先；缺失回退 cash + Σmarket_value；仍缺失→weight_pct = null
-    let totalAsset = numOrNull(acc.total_asset)
-    if (totalAsset === null) {
-      const cash = numOrNull(acc.cash)
-      if (cash !== null) totalAsset = cash + partial.reduce((s, x) => s + (x.market_value || 0), 0)
-    }
-    return partial.map(({ p, market_value, pnl, pnl_pct }) => ({
-      ...p,
-      market_value, pnl, pnl_pct,
-      weight_pct: (market_value !== null && totalAsset !== null && totalAsset > 0)
-        ? roundN(market_value / totalAsset * 100, 2) : null,
-    }))
-  }
+  // 计算列（市值/盈亏/权重）统一走 pure.js 的 recalcPositions：与工作台前端同一分母口径
   const positionsDiff = (before, after) => {
     const a = new Map((before || []).map((p) => [p.code, p]))
     const b = new Map((after || []).map((p) => [p.code, p]))
@@ -2260,11 +2275,14 @@ function apply(ctx, config) {
     const doc = await readCurationDoc()
     const prev = doc.stocks[code] || {}
     if (prev.status === "running" && Date.now() - (prev.attemptAt || 0) < 10 * 60 * 1000) return { skipped: "running" }
-    const fresh = options.full ? list.slice() : pendingEntries(doc, code, list)
+    // 整理稿被清理误删后，doc 里仍记着 at/ids；只看 pending 会永远 no-new，所以缺稿视同全量重建
+    const prevKb = prev.at ? await readCurated(code) : ""
+    const kbMissing = !options.full && !!prev.at && !String(prevKb).trim()
+    const fresh = (options.full || kbMissing) ? list.slice() : pendingEntries(doc, code, list)
     if (!fresh.length && !options.full && !options.rewrite) return { skipped: "no-new" }
     // 一次喂给模型的材料有上限：只把「真正喂进去的」记为已收录，剩余的下次继续（避免旧段被静默丢掉）
     const feed = fresh.slice(0, options.full ? 20 : 12)
-    const oldKb = options.full ? "" : (prev.at ? await readCurated(code) : "")
+    const oldKb = options.full ? "" : prevKb
     const name = (data.names && data.names[code]) || (list[0] && list[0].name) || ""
     const modelLabel = await kbModelLabel()
     const route = parseRoute(modelLabel)
@@ -3200,6 +3218,7 @@ function apply(ctx, config) {
           error: job.result.conclusionsPersist.error || "",
           syncError: job.result.conclusionsPersist.syncError || "",
           noBlocks: job.result.conclusionsPersist.noBlocks === true,
+          skipped: job.result.conclusionsPersist.skipped || "",
           issues: (job.result.conclusionsPersist.issues || []).slice(0, 8),
         } : null,
         shellChannel: job.result.shellChannel || null,
@@ -8039,7 +8058,7 @@ function apply(ctx, config) {
         }
       }
       for (const c of roleCodes) routeMap[c] = formatRoute(chosenRoutes[c])
-      conclusionsPersist = await persistConclusions(mode, question, callId, outputs, reports, policy)
+      conclusionsPersist = await persistConclusions(mode, question, callId, outputs, reports, policy, shellChannel)
       return { mode, stages: outputs.map((o) => o.stage), charts: Array.from(allCharts), reports, reportError, outputs, routes: routeMap, routeNotes, conclusionsPersist, shellChannel, trend: trendRun }
       } finally {
         // 防内存泄漏：流水线结束（无论成败）即清理进度条目

@@ -23,6 +23,8 @@ const watchlistPath = path.join(storeDir, 'watchlist.json')
 const conclusionsPath = path.join(storeDir, 'conclusions.jsonl')
 
 const stageOutputs = []
+// 模拟宿主工具视图：默认有 pwsh；置空可复现「取数通道受限」
+let viewTools = ['pwsh']
 const routes = new Map()
 let tool = null
 let failOn = null
@@ -50,12 +52,12 @@ apply({
   },
   effect(fn) { fn() },
   webServer: { register: (route) => { routes.set(route.path, route); return () => {} } },
-  tools: { register: (t) => { tool = t; return () => {} } },
+  tools: { register: (t) => { tool = t; return () => {} }, view: () => ({ visible: viewTools }) },
   systemPrompt: { section: () => {} },
 }, {})
 
 const run = (args) => tool.execute(args, { callId: 'persist_diag_' + Math.random().toString(36).slice(2), agent: parent, signal: new AbortController().signal })
-const reset = () => { failOn = null; stageOutputs.length = 0; for (const f of [watchlistPath, conclusionsPath]) { try { fs.rmSync(f, { force: true }) } catch { /* ignore */ } } }
+const reset = () => { failOn = null; viewTools = ['pwsh']; stageOutputs.length = 0; for (const f of [watchlistPath, conclusionsPath]) { try { fs.rmSync(f, { force: true }) } catch { /* ignore */ } } }
 const readWatchlist = () => JSON.parse(fs.readFileSync(watchlistPath, 'utf8'))
 const findItem = (code) => (readWatchlist().items || []).find((it) => it.code === code)
 const readConclusions = () => fs.readFileSync(conclusionsPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
@@ -211,4 +213,33 @@ test('零结论块：任务保持 done，但 job.error 与 job view 明确告知
   assert.equal(job.result.conclusions.written, 0)
   assert.equal(job.result.conclusions.noBlocks, true)
   assert.match(String(job.result.conclusions.error), /结论库与标的档案未更新/)
+})
+
+test('取数通道受限：任务判失败，结论与标的档案都不写（P0 数据卫生）', async () => {
+  reset()
+  viewTools = ['read_page', 'x_search']
+  const block = '【结论结构化】{"code":"002815.SZ","stance":"持有","target":20,"stop":17.4,"thesis":"无通道下的猜测"}'
+  stageOutputs.push('深度：行情取不到，只能凭记忆。' + block)
+  stageOutputs.push('总判断：同意上面的看法。' + block)
+
+  const started = await call('/dsh-invest/api/run', { templateId: 'stock-quick', code: '002815.SZ' })
+  assert.equal(started.status, 202, JSON.stringify(started.json))
+  const id = started.json.jobId
+  let job = null
+  const deadline = Date.now() + 8000
+  for (;;) {
+    const res = await call('/dsh-invest/api/job?id=' + encodeURIComponent(id), undefined, 'GET')
+    job = res.json
+    if (job.status !== 'queued' && job.status !== 'running') break
+    if (Date.now() > deadline) throw new Error('任务未在 8 秒内结束：' + JSON.stringify(job))
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+
+  assert.equal(job.status, 'failed', '取数受限必须判失败：' + JSON.stringify(job))
+  assert.match(String(job.error), /取数通道受限/)
+  assert.equal(job.result.conclusions.skipped, 'shell_blocked')
+  assert.equal(job.result.conclusions.written, 0)
+  assert.ok(!fs.existsSync(conclusionsPath), '受限轮次不得创建结论库')
+  const items = fs.existsSync(watchlistPath) ? (JSON.parse(fs.readFileSync(watchlistPath, 'utf8')).items || []) : []
+  assert.equal(items.filter((it) => it.code === '002815.SZ').length, 0, '受限轮次不得新建标的档案')
 })

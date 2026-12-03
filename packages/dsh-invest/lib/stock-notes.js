@@ -372,15 +372,14 @@ export async function buildStockNotes(opts = {}) {
     try { await fs.writeFile(path.join(stocksDir, stockRawFileName(code)), md, 'utf8') } catch (e) { /* 写失败不阻断 */ }
   }
 
-  // 清理已不在清单里的旧文件（原始记录与整理稿都清）；报告目录为空时跳过，避免 BASE_DIR 配错把整目录清空
+  // 清理已不在清单里的旧「原始记录」（.raw.md）；整理稿 <代码>.md 是重写本，删了就得等新证据才重建，
+  // 所以这里一律保留，只清派生文件。报告目录为空时跳过，避免 BASE_DIR 配错把整目录清空。
   if (files.length && stocks.size) {
     const keepRaw = new Set(Array.from(stocks.keys()).map(stockRawFileName))
-    const keepCurated = new Set(Array.from(stocks.keys()).map(stockFileName))
     try {
       for (const name of await fs.readdir(stocksDir)) {
-        if (!/\.md$/i.test(name)) continue
-        const isRaw = /\.raw\.md$/i.test(name)
-        if (isRaw ? keepRaw.has(name) : keepCurated.has(name)) continue
+        if (!/\.raw\.md$/i.test(name)) continue
+        if (keepRaw.has(name)) continue
         try { await fs.unlink(path.join(stocksDir, name)) } catch (e) { /* 单个删除失败不阻断 */ }
       }
     } catch (e) { /* 目录不存在等 */ }

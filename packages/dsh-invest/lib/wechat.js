@@ -29,11 +29,26 @@ const today = () => ymd(new Date())
 const sha = (s) => createHash("sha1").update(String(s)).digest("hex")
 
 async function readJson(file, fallback) {
-  try { return JSON.parse(await fsp.readFile(file, "utf8")) } catch { return fallback }
+  let text
+  // 读失败（含 ENOENT）直接回退，不改名——轮询期间的一次瞬时 EPERM 不该把好文件当成坏文件
+  try { text = await fsp.readFile(file, "utf8") } catch { return fallback }
+  try { return JSON.parse(text) } catch {
+    // 内容确实坏了才隔离留证，避免下次写入把唯一的现场覆盖掉
+    try { await fsp.rename(file, file + ".corrupt-" + Date.now()) } catch { /* 隔离失败也继续回退 */ }
+    return fallback
+  }
 }
 async function writeJson(file, value) {
   await fsp.mkdir(dirname(file), { recursive: true })
-  await fsp.writeFile(file, JSON.stringify(value, null, 2), "utf8")
+  // 先写临时文件再 rename：进程被杀/断电时不会留下半截 JSON（公众号索引与配置都是唯一真相）
+  const tmp = file + ".tmp-" + process.pid + "-" + Date.now()
+  try {
+    await fsp.writeFile(tmp, JSON.stringify(value, null, 2), "utf8")
+    await fsp.rename(tmp, file)
+  } catch (e) {
+    try { await fsp.unlink(tmp) } catch { /* ignore */ }
+    throw e
+  }
 }
 
 function normalizeAccounts(accounts) {
