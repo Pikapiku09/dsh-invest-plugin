@@ -93,7 +93,7 @@ export const api = {
   /** 截图 OCR 识别可能要 1–2 分钟，超时放宽到 3 分钟 */
   importHoldings: (input: HoldingsImportInput) => postSlow<HoldingsDraftResponse>(`${BASE}/holdings/import`, input, 180_000),
   holdingsDraft: (id: string) => request<HoldingsDraftResponse>(`${BASE}/holdings/draft?id=${encodeURIComponent(id)}`),
-  confirmHoldings: (input: { draftId: string; positions: HoldingPosition[]; account?: HoldingsAccount }) =>
+  confirmHoldings: (input: { draftId: string; positions: HoldingPosition[]; account?: HoldingsAccount; sellPrices?: Record<string, number> }) =>
     post<HoldingsConfirmResponse>(`${BASE}/holdings/confirm`, input),
   /** 按代码批量取腾讯实时现价；返回 prices 以完整代码（如 603606.SH）为键 */
   holdingsQuotes: (codes: string[]) => postSlow<HoldingsQuotesResponse>(`${BASE}/holdings/quotes`, { codes }, 60_000),
@@ -185,6 +185,10 @@ export const api = {
   watchlistRefresh: () => post<WatchlistRefreshResponse>(`${BASE}/watchlist/refresh`, {}),
   watchlistUpdate: (input: WatchlistUpdateInput) =>
     post<WatchlistUpdateResponse>(`${BASE}/watchlist/update`, input),
+  /** 批量在「观察」与「已移除」之间切换（持有/已清仓必须单只处理，批量会绕过账本结算） */
+  watchlistBatchState: (codes: string[], state: '观察' | '已移除') =>
+    post<{ ok: boolean; state: string; changed: string[]; skipped: Array<{ code: string; reason: string }> }>(
+      `${BASE}/watchlist/batch-state`, { codes, state }),
   // ===== 今日行动卡（P1）：只读判定 + 人工意向（绝不改账本）=====
   decisions: () => request<DecisionsResponse>(`${BASE}/decisions`),
   decisionConfirm: (input: DecisionConfirmInput) =>

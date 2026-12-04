@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
@@ -1585,7 +1585,7 @@ function apply(ctx, config) {
   // 档案 → 持仓账本的反向同步（与 syncWatchlistFromHoldings 对称）：
   //   state=已清仓 → 从账本移除该票；state=持有 → 按档案里的成本/股数 upsert 账本
   // 写入前备份 + 追加审计，与「确认持仓」同一套口径；观察/已移除不动账本，只回一条提示
-  const syncHoldingsFromWatch = async (it) => withLock("holdings", async () => {
+  const syncHoldingsFromWatch = async (it, opts) => withLock("holdings", async () => {
     const fs = hostService(ctx, "fs")
     if (fs === void 0) return { changed: false, action: "none", warnings: ["fs 不可用，未同步持仓账本"] }
     const current = await readHoldingsDoc()
@@ -1624,8 +1624,13 @@ function apply(ctx, config) {
       if (idx >= 0) return { changed: false, action: "none", warnings: ["档案已改为「" + st + "」，但持仓账本里仍有该标的；若要真清仓请改用「已清仓」状态，或在持仓工作区删除"] }
       return { changed: false, action: "none", warnings: [] }
     }
-    const account = normalizeAccount(current.account && typeof current.account === "object" ? current.account : {})
-    const positions = recalcPositions(nextList, account)
+    // 卖出/买入都要结算现金：清仓/减仓把钱退回（成交价优先用 opts.sellPrice），建仓/加仓按成本扣，
+    // 否则总资产会凭空少掉或多出一截（2026-12-04 修复）。
+    const sellPrices = {}
+    if (opts && opts.sellPrice !== undefined && opts.sellPrice !== null && opts.sellPrice !== "") sellPrices[code] = opts.sellPrice
+    const settled = settleHoldings(list, nextList, normalizeAccount(current.account && typeof current.account === "object" ? current.account : {}), sellPrices)
+    const positions = recalcPositions(nextList, settled.account)
+    const account = syncAccountTotal(settled.account, positions)
     const diff = positionsDiff(list, positions)
     const d = new Date()
     const stamp = localYmd() + "_" + z2(d.getHours()) + z2(d.getMinutes()) + z2(d.getSeconds())
@@ -1636,18 +1641,35 @@ function apply(ctx, config) {
     await writeJsonFile(HOLDINGS_FILE, { version: 1, updated_at: updatedAt, account, positions })
     let auditWarning = ""
     try {
-      await appendHoldingsAudit({ ts: updatedAt, action: "watch-sync", watchAction: action, code, diff, positions, account })
+      await appendHoldingsAudit({ ts: updatedAt, action: "watch-sync", watchAction: action, code, diff, positions, account, settlements: settled.settlements, cashDelta: settled.cashDelta })
     } catch (e) { auditWarning = "审计日志写入失败：" + String(e && e.message ? e.message : e).slice(0, 200) }
-    return { changed: true, action, code, updated_at: updatedAt, backup: backupOk ? backup : null, diff, warnings: auditWarning ? [auditWarning] : [] }
+    const warnings = settled.warnings.slice()
+    if (auditWarning) warnings.push(auditWarning)
+    return { changed: true, action, code, updated_at: updatedAt, backup: backupOk ? backup : null, diff, settlements: settled.settlements, cashDelta: settled.cashDelta, warnings }
   })
-  const confirmHoldingsDraft = async (draftId, rawPositions, account) => {
+  const confirmHoldingsDraft = async (draftId, rawPositions, account, sellPrices) => {
     const draft = holdingsDrafts[draftId]
     if (!draft) throw new Error("草稿不存在或已过期，请重新上传/生成")
     const current = await readHoldingsDoc()
     const normalized = (Array.isArray(rawPositions) ? rawPositions : []).map((p) => normalizePosition(p, draft.source)).filter((p) => p.shares > 0)
-    const nextAccount = normalizeAccount(account && typeof account === "object" ? account : (draft.account || {}))
-    // 写入前统一重算计算列，权重分母用 nextAccount
-    const positions = recalcPositions(normalized, nextAccount)
+    const submitted = normalizeAccount(account && typeof account === "object" ? account : (draft.account || {}))
+    // 券商导入快照（csv/截图）的现金本来就是券商口径，再叠加卖出结算会重复计入 → 导入一律不自动结算；
+    // 手工编辑才结算（2026-12-04 用户拍板）。
+    const imported = draft.source === "csv" || draft.source === "screenshot"
+    const settled = imported
+      ? { account: submitted, settlements: [], warnings: [], cashDelta: null }
+      : settleHoldings(current.positions, normalized, submitted, sellPrices)
+    const warnings = settled.warnings.slice()
+    if (!imported && settled.settlements.length) {
+      const prevCash = numOrNull(normalizeAccount(current.account).cash)
+      const nextCash = numOrNull(submitted.cash)
+      if (prevCash !== null && nextCash !== null && Math.abs(prevCash - nextCash) > 0.005) {
+        warnings.push("你同时改了现金又发生了买卖结算（本次结算 " + (settled.cashDelta > 0 ? "+" : "") + settled.cashDelta + " 元），请核对是否重复计入")
+      }
+    }
+    // 写入前统一重算计算列，权重分母用结算后的账户
+    const positions = recalcPositions(normalized, settled.account)
+    const nextAccount = imported ? settled.account : syncAccountTotal(settled.account, positions)
     const diff = positionsDiff(current.positions, positions)
     const fs = hostService(ctx, "fs")
     if (fs === void 0) throw new Error("fs unavailable")
@@ -1663,7 +1685,7 @@ function apply(ctx, config) {
     // 旧行为下前端提示失败，但 持仓.json 其实已经改了，用户重试是重复写、不重试又缺审计与档案同步。
     let auditWarning = ""
     try {
-      await appendHoldingsAudit({ ts: updatedAt, action: "confirm", source: draft.source, draftId, diff, positions, account: nextAccount })
+      await appendHoldingsAudit({ ts: updatedAt, action: "confirm", source: draft.source, draftId, diff, positions, account: nextAccount, settlements: settled.settlements, cashDelta: settled.cashDelta })
     } catch (e) { auditWarning = "审计日志写入失败：" + String(e && e.message ? e.message : e).slice(0, 200) }
     // 账本已落盘 → 同步标的档案（失败不阻断账本写入，但把错误带回前端）
     let watchSync = []
@@ -1671,7 +1693,8 @@ function apply(ctx, config) {
     try { watchSync = await syncWatchlistFromHoldings(positions) }
     catch (e) { watchSyncError = String(e && e.message ? e.message : e).slice(0, 200) }
     delete holdingsDrafts[draftId]
-    return { ok: true, updated_at: updatedAt, backup: backupOk ? backup : null, diff, watchSync, watchSyncError, auditWarning }
+    if (auditWarning) warnings.push(auditWarning)
+    return { ok: true, updated_at: updatedAt, backup: backupOk ? backup : null, diff, watchSync, watchSyncError, settlements: settled.settlements, cashDelta: settled.cashDelta, warnings, auditWarning }
   }
   // 一键刷新现价（直接落账本，不生成草稿、不需要人工确认）：只改 current_price 并重算市值/盈亏/权重
   const refreshHoldingsPrices = async () => {
@@ -3969,6 +3992,8 @@ function apply(ctx, config) {
     enabled: true, at: "15:10",
     bootYmd: "", closeYmd: "", // 开机补跑 / 收盘定时 各自每天只跑一次的日期标记
     lastRunAt: "", lastTrigger: "", lastStatus: "", lastTriggered: [], lastJobId: "", lastNote: "",
+    // 观察标的「可能已经没用」的打标阈值（2026-12-04 用户拍板：只打标+日检轻量判断+人工一键移出，不自动删）
+    staleFarPct: 20, staleFarDays: 5, staleMax: 5, staleYmd: "",
   }
   const readWatchDaily = async () => {
     const raw = await readJsonFile(WATCH_DAILY_FILE, {})
@@ -3991,28 +4016,93 @@ function apply(ctx, config) {
     return Boolean(j && j.templateId === "watch-daily" && (j.status === "running" || j.status === "queued"))
   })
 
+  // 把 staleWatchReason 的结构化原因转成一句人话（给日检提示词与界面用）
+  const staleReasonText = (reasons) => (Array.isArray(reasons) ? reasons : []).map((r) => {
+    if (!r || typeof r !== "object") return String(r)
+    if (r.kind === "far") return "现价高于买区上沿 " + r.dist_pct + "%（自 " + r.since + " 起连续 " + r.days + " 个日检日）"
+    if (r.kind === "expired") return "观察期限 " + r.watch_until + " 已过期"
+    if (r.kind === "incomplete") return "缺触发条件或缺有效期"
+    return String(r.kind || "")
+  }).filter(Boolean).join("；")
+
+  // 观察标的「已经没用」规则打标（零 LLM 成本）：远离买区/计划过期/计划不完整 → monitor.stale。
+  // 状态一律不动，只给日检与界面当候选；偏离天数按日检日累计，staleYmd 保证一天只加一次。
+  const markStaleWatch = async () => {
+    const st = await readWatchDaily()
+    const num = (v, dflt) => { const n = numOrNull(v); return n === null ? dflt : n }
+    const farPct = num(st.staleFarPct, 20)
+    const farDays = num(st.staleFarDays, 5)
+    const staleMax = num(st.staleMax, 5)
+    const today = localYmd()
+    const bump = st.staleYmd !== today
+    return withLock("watchlist", async () => {
+      const doc = await readWatchlist()
+      const candidates = []
+      let changed = false
+      for (const it of (doc.items || [])) {
+        if (!it) continue
+        const m = it.monitor || (it.monitor = {})
+        if (it.state !== "观察") {
+          if (m.stale || m.stale_days || m.stale_since) { m.stale = null; m.stale_days = 0; m.stale_since = null; changed = true }
+          continue
+        }
+        const w = it.watch || {}
+        const price = numOrNull(m.current_price)
+        const anchor = numOrNull(w.buy_high) !== null ? numOrNull(w.buy_high) : numOrNull(w.buy_low)
+        const far = price !== null && anchor !== null && anchor > 0 && ((price - anchor) / anchor) * 100 >= farPct
+        if (bump) {
+          const prevDays = numOrNull(m.stale_days) || 0
+          const days = far ? prevDays + 1 : 0
+          const since = far ? (m.stale_since || today) : null
+          if (days !== prevDays || since !== (m.stale_since || null)) { m.stale_days = days; m.stale_since = since; changed = true }
+        }
+        const reasons = staleWatchReason(it, { farPct, farDays, today })
+        const prevKey = m.stale ? JSON.stringify(m.stale) : ""
+        const nextKey = reasons ? JSON.stringify(reasons) : ""
+        if (prevKey !== nextKey) { m.stale = reasons; changed = true }
+        // 「缺触发条件/有效期」是待补录，不是待清理：只留在 monitor.stale 里给界面提示，不送去让日检判断移出
+        const actionable = Array.isArray(reasons) ? reasons.filter((r) => r && r.kind !== "incomplete") : []
+        if (actionable.length && candidates.length < staleMax) candidates.push({ code: it.code, name: it.name, reasons: actionable })
+      }
+      if (changed) await writeWatchlist(doc)
+      if (bump) await patchWatchDaily({ staleYmd: today })
+      return { candidates, farPct, farDays }
+    })
+  }
+
   const runWatchDaily = async (trigger) => {
     if (watchDailyBusy()) return { ok: false, skipped: "running", message: "已有观察仓日检任务在跑，本次跳过" }
     try { await reconcileWatchFromHoldings() } catch (e) { /* 对账失败不阻断日检 */ }
     const r = await refreshWatchPrices()
+    let stale = { candidates: [] }
+    try { stale = await markStaleWatch() } catch (e) { /* 打标失败不阻断日检 */ }
+    const staleText = stale.candidates.length
+      ? "另外这些观察标的已被规则层标为「可能已经没用」，请对每只只给一句判断：继续留在观察区（stance=观察）还是建议移出观察（stance=拒绝）；不要给买卖点位，也不要改动任何档案：\n"
+        + stale.candidates.map((c) => "- " + c.code + " " + String(c.name || "") + "：" + staleReasonText(c.reasons)).join("\n")
+      : ""
     const watchOnly = (r.doc.items || []).filter((it) => it && it.state === "观察")
     // 规则层触发集合：只有「进入买区」「跌破失效价」两种需要再做买入判断
     const hits = r.fired.filter((a) => a && a.state === "观察" && (a.kind === "buy" || a.kind === "invalidate"))
-    const base = { checkedAt: localHm(), watchCount: watchOnly.length, refreshed: r.refreshed, fetchedAt: r.fetchedAt }
+    const base = { checkedAt: localHm(), watchCount: watchOnly.length, refreshed: r.refreshed, fetchedAt: r.fetchedAt, staleCandidates: stale.candidates.map((c) => c.code) }
     // 日检也要重算「今日行动」：无触发同样要更新（否则行动卡停在昨天的口径）
     try { await recordDecisionEval("watch-daily", { requireSession: false }) } catch (e) { /* 留痕失败不阻断日检 */ }
-    if (!hits.length) {
+    if (!hits.length && !stale.candidates.length) {
       const st = await patchWatchDaily({ lastRunAt: new Date().toISOString(), lastTrigger: trigger, lastStatus: "no-trigger", lastTriggered: [], lastJobId: "", lastNote: "观察 " + watchOnly.length + " 只，本次无触发" })
       return Object.assign({ status: "no-trigger" }, base, st)
     }
     const template = TASK_TEMPLATES.find((t) => t.id === "watch-daily")
     if (!template) throw new Error("watch-daily 模板不存在，无法执行日检")
     const detail = hits.map((a) => "- " + a.code + " " + String(a.name || "") + "：" + String(a.message || "")).join("\n")
-    const custom = "本次日检由规则层筛出 " + hits.length + " 只触发的观察标的，只处理这几只：\n" + detail
+    const custom = hits.length
+      ? "本次日检由规则层筛出 " + hits.length + " 只触发的观察标的，只处理这几只：\n" + detail + (staleText ? "\n\n" + staleText : "")
+      : "本次日检没有触发买入/失效信号，只做观察标的清理判断：\n" + staleText
     const job = enqueueJob(template, "", custom)
     const codes = hits.map((a) => a.code)
-    const st = await patchWatchDaily({ lastRunAt: new Date().toISOString(), lastTrigger: trigger, lastStatus: "fired", lastTriggered: codes, lastJobId: job.id, lastNote: "触发 " + hits.length + " 只：" + codes.join(" / ") })
-    return Object.assign({ status: "fired", jobId: job.id, triggered: codes }, base, st)
+    const status = hits.length ? "fired" : "stale-only"
+    const note = (hits.length ? "触发 " + hits.length + " 只：" + codes.join(" / ") : "无触发")
+      + (stale.candidates.length ? "；待清理判断 " + stale.candidates.length + " 只：" + stale.candidates.map((c) => c.code).join(" / ") : "")
+    const st = await patchWatchDaily({ lastRunAt: new Date().toISOString(), lastTrigger: trigger, lastStatus: status, lastTriggered: codes, lastJobId: job.id, lastNote: note })
+    return Object.assign({ status, jobId: job.id, triggered: codes }, base, st)
   }
 
   // 自动调度：开机补跑（启动后 25 秒，等插件与行情脚本就绪）+ 每分钟检查收盘后定时
@@ -6972,7 +7062,11 @@ function apply(ctx, config) {
           let holdingSync = null
           let holdingSyncError = ""
           if (body.state !== undefined || touchedPosition) {
-            try { holdingSync = await syncHoldingsFromWatch(it) }
+            // 卖出价（清仓/减仓时弹窗填的实际成交价）：留空则后端用现价结算
+            const sellPrice = body.sell_price === undefined || body.sell_price === null || body.sell_price === ""
+              ? null
+              : (Number.isFinite(Number(body.sell_price)) ? Number(body.sell_price) : null)
+            try { holdingSync = await syncHoldingsFromWatch(it, { sellPrice }) }
             catch (e) { holdingSyncError = String(e && e.message ? e.message : e).slice(0, 200) }
           }
           // 真清仓后把档案股数归零，避免「已清仓」还挂着 200 股的自相矛盾
@@ -6981,6 +7075,42 @@ function apply(ctx, config) {
             await writeWatchlist(doc)
           }
           writeJson(res, 200, { ok: true, item: it, updated_at: doc.updated_at, holdingSync, holdingSyncError })
+        } catch (e) { writeJson(res, 400, { error: String(e && e.message ? e.message : e).slice(0, 300) }) }
+      },
+    },
+    {
+      // 标的档案：批量改状态（只允许 观察↔已移除，避免碰到账本结算；持有/已清仓必须单只处理）
+      kind: "exact",
+      path: "/dsh-invest/api/watchlist/batch-state",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const body = await readRequestJson(req)
+          const state = String(body.state || "")
+          if (state !== "已移除" && state !== "观察") { writeJson(res, 400, { error: "批量只允许在「观察」与「已移除」之间切换" }); return }
+          const codes = Array.isArray(body.codes)
+            ? Array.from(new Set(body.codes.map((c) => String(c || "").trim().toUpperCase()).filter((c) => /^\d{6}(\.(SH|SZ|BJ))?$/.test(c))))
+            : []
+          if (!codes.length) { writeJson(res, 400, { error: "codes 不能为空" }); return }
+          const result = await withLock("watchlist", async () => {
+            const doc = await readWatchlist()
+            const changed = []
+            const skipped = []
+            for (const code of codes) {
+              const it = findWatch(doc, code)
+              if (!it) { skipped.push({ code, reason: "档案不存在" }); continue }
+              if (it.state !== "观察" && it.state !== "已移除") { skipped.push({ code, reason: "当前状态「" + it.state + "」不在批量范围内（持有/已清仓请单只处理）" }); continue }
+              if (it.state === state) { skipped.push({ code, reason: "已是「" + state + "」" }); continue }
+              it.state = state
+              if (it.monitor) { it.monitor.stale = null; it.monitor.stale_days = 0; it.monitor.stale_since = null }
+              deriveWatch(it)
+              changed.push(code)
+            }
+            if (changed.length) await writeWatchlist(doc)
+            return { changed, skipped }
+          })
+          writeJson(res, 200, Object.assign({ ok: true, state }, result))
         } catch (e) { writeJson(res, 400, { error: String(e && e.message ? e.message : e).slice(0, 300) }) }
       },
     },
@@ -7237,7 +7367,7 @@ function apply(ctx, config) {
         if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
         try {
           const body = await readRequestJson(req)
-          writeJson(res, 200, await confirmHoldingsDraft(String(body.draftId || ""), body.positions, body.account))
+          writeJson(res, 200, await confirmHoldingsDraft(String(body.draftId || ""), body.positions, body.account, body.sellPrices))
         } catch (e) { writeJson(res, 400, { error: String(e).slice(0, 400) }) }
       },
     },

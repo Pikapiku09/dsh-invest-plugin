@@ -195,6 +195,28 @@ export interface HoldingsConfirmResponse {
   /** 账本 → 标的档案同步结果（如「600519.SH 股数 200」「000001.SZ 持有→已清仓」） */
   watchSync?: string[];
   watchSyncError?: string;
+  /** 本次买卖的现金结算明细（清仓/减仓退现金、建仓/加仓扣现金）与告警 */
+  settlements?: SettlementRow[];
+  cashDelta?: number | null;
+  warnings?: string[];
+  auditWarning?: string;
+}
+
+/** 一笔买卖的现金结算明细（口径唯一来源：src/lib/pure.js settleHoldings） */
+export interface SettlementRow {
+  code: string; name?: string;
+  side: 'sell' | 'buy';
+  shares: number; price: number;
+  /** user = 用户填的成交价 / current = 现价 / cost = 成本价 */
+  price_source: string | null;
+  /** 现金变动：卖出为正、买入为负 */
+  amount: number;
+}
+
+/** 观察标的「可能已经没用」的打标原因（只打标，状态仍由用户决定） */
+export interface StaleReason {
+  kind: 'far' | 'expired' | 'incomplete';
+  dist_pct?: number; since?: string; days?: number; watch_until?: string;
 }
 
 /** POST /holdings/quotes 的响应：腾讯实时行情，按完整代码回传现价 */
@@ -1096,6 +1118,10 @@ export interface WatchMonitor {
   current_price: number | null; refreshed_at: string | null;
   dist_buy_pct: number | null; dist_stop_pct: number | null;
   notify: boolean; last_signal_key: string; last_signal_at: string | null;
+  /** 日检维护的「可能已经没用」打标：只提示，不改状态 */
+  stale?: StaleReason[] | null;
+  stale_days?: number | null;
+  stale_since?: string | null;
 }
 
 export interface WatchlistItem {
@@ -1298,6 +1324,8 @@ export interface DecisionConfirmResponse { ok: boolean; decision?: string }
 export interface WatchlistUpdateInput {
   code: string; name?: string; state?: WatchState;
   watch?: Partial<WatchRules>; position?: Partial<WatchPosition>; notify?: boolean;
+  /** 清仓/减仓时的实际成交价：留空则后端按现价（再退成本）结算现金 */
+  sell_price?: number | null;
 }
 
 /** 档案 → 持仓账本的反向同步结果（清仓=从账本移除；持有=upsert） */
@@ -1309,6 +1337,8 @@ export interface WatchHoldingSync {
   warnings: string[];
   updated_at?: string;
   backup?: string;
+  settlements?: SettlementRow[];
+  cashDelta?: number | null;
 }
 
 export interface WatchlistUpdateResponse {

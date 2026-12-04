@@ -128,6 +128,43 @@ def recalc_position(p, total_asset):
     p["weight_pct"] = _round(market_value / total_asset * 100, 2) if (market_value is not None and total_asset is not None and total_asset > 0) else None
 
 
+def settle_cash(d, sold_shares, price, source):
+    """买卖都结算现金（2026-12-04）：卖出 price 优先 --sell-price，其次现价，最后成本；买入按成本。
+    现金或价格缺失时只提示、不改账。返回 (现金变动, 说明) 或 (None, 说明)。"""
+    acc = d.setdefault("account", {})
+    cash = _calc_num(acc.get("cash"))
+    if cash is None:
+        return None, "[settle] 账户现金缺失，未结算现金；请用 set-account --cash 手工校准"
+    if price is None or sold_shares in (None, 0):
+        return None, "[settle] 缺价格或股数，未结算现金；请用 set-account --cash 手工校准"
+    delta = _round(sold_shares * price, 2)
+    acc["cash"] = _round(cash + delta, 2)
+    return delta, f"[settle] 现金 {'+' if delta >= 0 else ''}{delta}（{sold_shares} 股 × {price}，价源={source}），现金 {cash} → {acc['cash']}"
+
+
+def sync_total_asset(d):
+    """结算后同步 account.total_asset = 现金 + Σ市值；任一持仓缺现价则不动（返回 None）。"""
+    acc = d.get("account") or {}
+    cash = _calc_num(acc.get("cash"))
+    if cash is None:
+        return None
+    total = cash
+    for p in d.get("positions", []):
+        mv = _market_value_of(p)
+        if mv is None:
+            return None
+        total += mv
+    acc["total_asset"] = _round(total, 2)
+    return acc["total_asset"]
+
+
+def recalc_all(d):
+    """结算改了现金/总资产后，所有持仓的权重都要跟着重算。"""
+    ta = resolve_total_asset(d)
+    for p in d.get("positions", []):
+        recalc_position(p, ta)
+
+
 def parse_swing(base: Path) -> list[dict]:
     """解析波段池台账主表：只保留 建仓中/持有/减仓中/清仓中 的纸面持仓。"""
     md = base / ".dsh-invest" / "波段池_持仓.md"
@@ -267,7 +304,14 @@ def cmd_add(args) -> None:
         "market_value": None, "pnl": None, "pnl_pct": None, "weight_pct": None,
         "status": "持有", "stop": args.stop, "target": args.target, "note": args.note or "",
     })
-    recalc_position(d["positions"][-1], resolve_total_asset(d))
+    # 建仓/加仓按成本扣现金（与清仓退现金对称），否则总资产会凭空多出一截
+    price = args.cost if args.cost is not None else getattr(args, "current_price", None)
+    if args.shares:
+        _, msg = settle_cash(d, -args.shares, price, "cost")
+        print(msg, file=sys.stderr)
+    recalc_all(d)
+    sync_total_asset(d)
+    recalc_all(d)
     save(base, d)
 
 
@@ -280,6 +324,7 @@ def cmd_update(args) -> None:
         print(f"[warn] {code} 不在账本，按 add 处理", file=sys.stderr)
         return cmd_add(args)
     hit["source"] = "manual"
+    old_shares = _calc_num(hit.get("shares"))
     for k in ("shares", "cost", "stop", "target", "pool", "status", "note", "name"):
         v = getattr(args, k, None)
         if v not in (None, ""):
@@ -291,7 +336,24 @@ def cmd_update(args) -> None:
         hit["current_price"] = args.current_price
     if getattr(args, "available_shares", None) is not None:
         hit["available_shares"] = args.available_shares
-    recalc_position(hit, resolve_total_asset(d))
+    new_shares = _calc_num(hit.get("shares"))
+    if old_shares is not None and new_shares is not None and new_shares != old_shares:
+        diff = new_shares - old_shares
+        sell_price = getattr(args, "sell_price", None)
+        if diff < 0:
+            price, source = (sell_price, "sell-price") if sell_price is not None else (
+                (_calc_num(hit.get("current_price")), "current") if _calc_num(hit.get("current_price")) is not None
+                else (_calc_num(hit.get("cost")), "cost"))
+            _, msg = settle_cash(d, -diff, price, source)
+        else:
+            price = _calc_num(hit.get("cost"))
+            if price is None:
+                price = _calc_num(hit.get("current_price"))
+            _, msg = settle_cash(d, -diff, price, "cost")
+        print(msg, file=sys.stderr)
+    recalc_all(d)
+    sync_total_asset(d)
+    recalc_all(d)
     save(base, d)
 
 
@@ -300,7 +362,22 @@ def cmd_remove(args) -> None:
     d = load(base)
     code = args.code.upper()
     before = len(d["positions"])
+    gone = next((p for p in d["positions"] if p["code"] == code), None)
     d["positions"] = [p for p in d["positions"] if p["code"] != code]
+    if gone is not None:
+        shares = _calc_num(gone.get("shares"))
+        sell_price = getattr(args, "sell_price", None)
+        if sell_price is not None:
+            price, source = sell_price, "sell-price"
+        elif _calc_num(gone.get("current_price")) is not None:
+            price, source = _calc_num(gone.get("current_price")), "current"
+        else:
+            price, source = _calc_num(gone.get("cost")), "cost"
+        _, msg = settle_cash(d, shares, price, source)
+        print(msg, file=sys.stderr)
+    recalc_all(d)
+    sync_total_asset(d)
+    recalc_all(d)
     save(base, d)
     print(f"[remove] {code}: {before} → {len(d['positions'])}")
 
@@ -336,8 +413,11 @@ def main() -> None:
         p.add_argument("--note", default="")
         p.add_argument("--current-price", type=float, dest="current_price", default=None)
         p.add_argument("--available-shares", type=int, dest="available_shares", default=None)
+        # 减仓/清仓的实际成交价：留空则按现价（再退成本）结算现金
+        p.add_argument("--sell-price", type=float, dest="sell_price", default=None)
 
     r = sub.add_parser("remove"); r.add_argument("code")
+    r.add_argument("--sell-price", type=float, dest="sell_price", default=None)
     a = sub.add_parser("set-account")
     a.add_argument("--cash", type=float, default=None)
     a.add_argument("--total-asset", type=float, dest="total_asset", default=None)

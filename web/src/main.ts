@@ -35,7 +35,7 @@ import { APP_VERSION } from './version';
 import { handbookIndexForView, renderHandbookPanel } from './handbook';
 import { lastPromptedVersion, lastSeenVersion, markVersionPrompted, markVersionSeen, renderUpdateDialog, renderWhatsNew, shouldPromptUpdate, unseenReleases } from './whats-new';
 import { compareStockName } from './stock-index';
-import type { ConclusionRecord, HoldingPosition, HoldingsImportInput, Job, LiveWatchResponse, ModelSettingsSaveInput, TaskTemplate, UpdateCheckResponse, WatchAlert, WorkbenchView, WatchlistUpdateInput, LedgerColKey, DaoRole } from './types';
+import type { ConclusionRecord, HoldingPosition, HoldingsImportInput, Job, LiveWatchResponse, ModelSettingsSaveInput, SettlementRow, TaskTemplate, UpdateCheckResponse, WatchAlert, WorkbenchView, WatchlistUpdateInput, LedgerColKey, DaoRole } from './types';
 
 const viewElement = document.getElementById('view')!;
 const pollingJobs = new Set<string>();
@@ -1284,13 +1284,22 @@ async function saveWatchItem(code: string): Promise<void> {
   }
   body.watch = watchPatch;
   body.position = posPatch;
+  // 减仓也要结算现金：股数变少时先问成交价（留空按现价），否则账本不知道该退多少钱
+  if (posPatch.shares !== undefined && posPatch.shares !== null) {
+    const item = (state.watchlist?.items || []).find((x) => x.code === code);
+    const before = Number(item?.position?.shares ?? 0);
+    const after = Number(posPatch.shares);
+    if (Number.isFinite(before) && Number.isFinite(after) && after < before) {
+      body.sell_price = askSellPrice(code, item?.name || '', before - after, item?.monitor?.current_price != null ? String(item.monitor.current_price) : '');
+    }
+  }
   state.watchlistSaving = true;
   try {
     const result = await api.watchlistUpdate(body as unknown as WatchlistUpdateInput);
     state.watchEditOpen = false;
     const sync = result.holdingSync;
     if (result.holdingSyncError) toast(`规则已保存，但持仓账本同步失败：${result.holdingSyncError}`, 'error');
-    else if (sync?.changed) toast(`监控规则已保存，持仓账本已同步（${sync.action}）。`, 'success');
+    else if (sync?.changed) toast(`监控规则已保存，持仓账本已同步（${sync.action}）。${settlementNote(sync.settlements, sync.cashDelta)}`, 'success');
     else toast('监控规则已保存。', 'success');
     const warning = sync?.warnings?.[0];
     if (warning) toast(warning, 'info');
@@ -1340,14 +1349,41 @@ async function markAlertsRead(): Promise<void> {
   } catch (error) { toast(`标记失败：${errorMessage(error)}`, 'error'); }
 }
 
+/** 卖出价弹窗：清仓/减仓必须让用户填实际成交价，账本才知道该退多少现金。
+ *  留空或取消 = 按现价（再退成本）结算；输入非法数字同样退回现价。 */
+function askSellPrice(code: string, name: string, shares: number, currentPrice: string): number | null {
+  const hint = currentPrice ? `（留空按现价 ${currentPrice} 结算）` : '（留空按现价结算）';
+  const raw = window.prompt(`「${name || code}」卖出 ${shares} 股，请输入实际成交价（元）${hint}`, '');
+  if (raw === null || raw.trim() === '') return null;
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n) || n <= 0) { toast('成交价不是有效数字，已改为按现价结算。', 'info'); return null; }
+  return n;
+}
+
+/** 结算结果提示：把后端算出来的现金变动讲清楚，避免用户以为总资产凭空变了 */
+function settlementNote(rows: SettlementRow[] | undefined, cashDelta: number | null | undefined): string {
+  if (!rows || !rows.length) return '';
+  const detail = rows.slice(0, 3).map((r) => `${r.code} ${r.side === 'sell' ? '卖出' : '买入'} ${r.shares} 股 × ${r.price}（${r.price_source === 'user' ? '成交价' : r.price_source === 'current' ? '现价' : '成本'}）`).join('；');
+  const delta = typeof cashDelta === 'number' ? `，现金 ${cashDelta > 0 ? '+' : ''}${cashDelta}` : '';
+  return ` 已结算：${detail}${rows.length > 3 ? ' 等' : ''}${delta}。`;
+}
+
 async function changeWatchState(code: string, next: string): Promise<void> {
   const valid = ['观察', '持有', '已清仓', '已移除'];
   if (!valid.includes(next)) return;
+  let sellPrice: number | null = null;
+  if (next === '已清仓') {
+    const item = (state.watchlist?.items || []).find((x) => x.code === code);
+    const shares = Number(item?.position?.shares ?? 0);
+    if (Number.isFinite(shares) && shares > 0) {
+      sellPrice = askSellPrice(code, item?.name || '', shares, item?.monitor?.current_price != null ? String(item.monitor.current_price) : '');
+    }
+  }
   try {
-    const result = await api.watchlistUpdate({ code, state: next as WatchlistUpdateInput['state'] });
+    const result = await api.watchlistUpdate({ code, state: next as WatchlistUpdateInput['state'], sell_price: sellPrice });
     const sync = result.holdingSync;
     if (result.holdingSyncError) toast(`档案已更新，但持仓账本同步失败：${result.holdingSyncError}`, 'error');
-    else if (sync?.changed) toast(`档案状态「${next}」，持仓账本已同步（${sync.action}）。`, 'success');
+    else if (sync?.changed) toast(`档案状态「${next}」，持仓账本已同步（${sync.action}）。${settlementNote(sync.settlements, sync.cashDelta)}`, 'success');
     else toast('档案状态已更新为「' + next + '」。', 'success');
     const warning = sync?.warnings?.[0];
     if (warning) toast(warning, 'info');
@@ -1357,6 +1393,18 @@ async function changeWatchState(code: string, next: string): Promise<void> {
     toast(`状态更新失败：${errorMessage(error)}`, 'error');
     await loadWatchlist();
   }
+}
+
+/** 观察标的「移出观察」：单只或一键全部（只处理已被日检打标的待清理项） */
+async function removeWatchItems(codes: string[]): Promise<void> {
+  const list = codes.filter(Boolean);
+  if (!list.length) return;
+  try {
+    const result = await api.watchlistBatchState(list, '已移除');
+    const skipped = result.skipped?.length ? `；跳过 ${result.skipped.length} 只（${result.skipped[0].code}：${result.skipped[0].reason}）` : '';
+    toast(`已移出观察 ${result.changed.length} 只${skipped}。可随时在档案里改回「观察」。`, 'success');
+    await loadWatchlist();
+  } catch (error) { toast(`移出观察失败：${errorMessage(error)}`, 'error'); }
 }
 
 async function loadTemplates(): Promise<void> {
@@ -2956,19 +3004,89 @@ function addDraftRow(): void {
   document.querySelector<HTMLInputElement>(`[data-field="draft-${index}-code"]`)?.focus();
 }
 
+/** 手工草稿里将被卖出的持仓（整只删掉或股数变少）：确认前必须逐只填成交价，账本才知道退多少现金 */
+function settlementRows(ledger: HoldingPosition[], next: HoldingPosition[]): Array<{ code: string; name: string; shares: number; currentPrice: string }> {
+  const byCode = new Map(next.map((p) => [String(p.code || '').trim().toUpperCase(), p]));
+  const rows: Array<{ code: string; name: string; shares: number; currentPrice: string }> = [];
+  for (const p of ledger) {
+    const code = String(p.code || '').trim().toUpperCase();
+    const before = Number(p.shares);
+    if (!code || !Number.isFinite(before) || before <= 0) continue;
+    const after = byCode.get(code);
+    const afterShares = after ? Number(after.shares) : 0;
+    if (!Number.isFinite(afterShares)) continue;
+    const sold = before - afterShares;
+    if (sold > 0) rows.push({ code, name: String(p.name || ''), shares: sold, currentPrice: p.current_price != null ? String(p.current_price) : '' });
+  }
+  return rows;
+}
+
+/** 卖出结算汇总表：返回 { 代码: 成交价 }（留空的代码不返回，后端按现价结算）；取消返回 null */
+function askSettlementPrices(rows: Array<{ code: string; name: string; shares: number; currentPrice: string }>): Promise<Record<string, number> | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999;';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:var(--panel,#1c1f24);color:inherit;border-radius:10px;padding:18px 20px;min-width:460px;max-width:760px;box-shadow:0 12px 40px rgba(0,0,0,.45);';
+    box.innerHTML = '<h3 style="margin:0 0 6px">卖出结算</h3>'
+      + '<p style="margin:0 0 12px;opacity:.8;font-size:13px">下面这些持仓将被卖出。请填实际成交价，现金按「股数 × 成交价」退回，总资产在清仓前后保持不变；留空则按现价结算。</p>'
+      + '<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr>'
+      + '<th style="text-align:left;padding:4px">标的</th><th style="text-align:right;padding:4px">卖出股数</th>'
+      + '<th style="text-align:right;padding:4px">现价</th><th style="text-align:right;padding:4px">成交价</th></tr></thead><tbody>'
+      + rows.map((r, i) => '<tr>'
+        + `<td style="padding:4px">${escapeHtml(r.name ? r.name + ' ' : '')}${escapeHtml(r.code)}</td>`
+        + `<td style="text-align:right;padding:4px">${r.shares}</td>`
+        + `<td style="text-align:right;padding:4px">${escapeHtml(r.currentPrice || '—')}</td>`
+        + `<td style="text-align:right;padding:4px"><input data-settle-index="${i}" type="text" inputmode="decimal" placeholder="${escapeHtml(r.currentPrice || '现价')}" style="width:96px;text-align:right" /></td>`
+        + '</tr>').join('')
+      + '</tbody></table>'
+      + '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">'
+      + '<button data-settle-cancel class="button button-secondary">取消</button>'
+      + '<button data-settle-ok class="button button-primary">确认并写入账本</button></div>';
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+    const close = (value: Record<string, number> | null): void => { overlay.remove(); resolve(value); };
+    box.querySelector('[data-settle-cancel]')?.addEventListener('click', () => close(null));
+    box.querySelector('[data-settle-ok]')?.addEventListener('click', () => {
+      const prices: Record<string, number> = {};
+      box.querySelectorAll<HTMLInputElement>('[data-settle-index]').forEach((el) => {
+        const row = rows[Number(el.dataset.settleIndex)];
+        const raw = el.value.trim();
+        if (!row || raw === '') return;
+        const n = Number(raw);
+        if (Number.isFinite(n) && n > 0) prices[row.code] = n;
+      });
+      close(prices);
+    });
+  });
+}
+
 async function confirmHoldingsDraft(): Promise<void> {
   const draft = state.holdingsDraft;
   if (!draft || state.holdingsConfirming) return;
   const errors = validateHoldingsDraft(draft);
   if (errors.length) { toast(`请先修正草稿中的 ${errors.length} 项问题。`, 'error'); return; }
+  const nextPositions = positionsForConfirm(draft.positions, draft.account);
+  // 券商导入快照（csv/截图）以导入现金为准，不叠加结算；手工编辑才逐只问成交价
+  const imported = draft.source === 'csv' || draft.source === 'screenshot';
+  let sellPrices: Record<string, number> | undefined;
+  if (!imported) {
+    const rows = settlementRows(state.holdings?.positions || [], nextPositions);
+    if (rows.length) {
+      const picked = await askSettlementPrices(rows);
+      if (picked === null) { toast('已取消，账本未发生任何修改。', 'info'); return; }
+      sellPrices = picked;
+    }
+  }
   state.holdingsConfirming = true;
   state.holdingsActionError = '';
   render();
   try {
     const response = await api.confirmHoldings({
       draftId: draft.draftId,
-      positions: positionsForConfirm(draft.positions, draft.account),
+      positions: nextPositions,
       account: draft.account ? { ...draft.account } : undefined,
+      sellPrices,
     });
     if (!response.ok) throw new Error('确认接口未返回成功状态。');
     state.holdingsDraft = null;
@@ -2980,7 +3098,9 @@ async function confirmHoldingsDraft(): Promise<void> {
       ? ` 标的档案已同步 ${synced.length} 项（${synced.slice(0, 3).join('、')}${synced.length > 3 ? ' 等' : ''}）。`
       : '';
     const syncError = response.watchSyncError ? ` 标的档案同步失败：${response.watchSyncError}` : '';
-    toast(`账本已确认写入。${response.backup ? ` 原账本备份：${response.backup}` : ''}${syncNote}${syncError}`, syncError ? 'error' : 'success');
+    const settleNote = settlementNote(response.settlements, response.cashDelta);
+    toast(`账本已确认写入。${settleNote}${response.backup ? ` 原账本备份：${response.backup}` : ''}${syncNote}${syncError}`, syncError ? 'error' : 'success');
+    if (response.warnings?.length) toast(response.warnings[0], 'info');
     // 同步重载：持仓工作区数据 + 标的档案（股数/成本/状态机立即一致）
     await Promise.all([loadHoldings(), loadWatchlist()]);
   } catch (error) {
@@ -3343,6 +3463,12 @@ document.addEventListener('click', (event) => {
   else if (action === 'watch-apply-proposal' && target.dataset.code) void applyProposal(target.dataset.code);
   else if (action === 'watch-save' && target.dataset.code) void saveWatchItem(target.dataset.code);
   else if (action === 'watch-create' && target.dataset.code) void createWatch(target.dataset.code);
+  else if (action === 'watch-remove' && target.dataset.code) void removeWatchItems([target.dataset.code]);
+  else if (action === 'watch-remove-stale') {
+    void removeWatchItems((state.watchlist?.items || [])
+      .filter((it) => it.state === '观察' && (it.monitor?.stale?.length || 0) > 0)
+      .map((it) => it.code));
+  }
   else if (action === 'quick-check' && target.dataset.code) void runQuickCheck(target.dataset.code);
   else if (action === 'watch-dist-mode' && target.dataset.mode) {
     state.watchDistMode = target.dataset.mode === 'stop' ? 'stop' : 'target';

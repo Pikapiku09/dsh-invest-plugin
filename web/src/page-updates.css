@@ -275,6 +275,10 @@
 .archive-holdings .holding-item-main:hover { background: var(--surface-2); }
 .archive-holdings .holding-quick { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 9px; border: 0; border-left: 1px solid var(--line); background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .archive-holdings .holding-quick:hover { filter: brightness(1.12); }
+/* 日检打的「可能已经没用」标记：整行提示 + 单只移出按钮 */
+.archive-holdings .holding-item { flex-wrap: wrap; }
+.archive-holdings .holding-stale { flex: 1 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px 6px; border-top: 1px dashed var(--line); }
+.archive-holdings .holding-stale small { color: var(--warn, #d9a441); }
 .archive-holdings .holding-footer { margin-top: 6px; }
 .archive-holdings .holding-footer + .holding-footer { margin-top: 2px; color: var(--muted); font-size: 10px; }
 

@@ -618,4 +618,101 @@ function recalcPositions(positions, account) {
   }))
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions }
+// 买卖的现金结算（口径唯一来源）。清仓/减仓按成交价把钱退回现金——成交价优先用用户填的，
+// 没填用现价，现价也没有就用成本（保本，总资产仍不变）；建仓/加仓按成本价从现金里扣。
+// 现金为 null 时不动账户，只把明细交给调用方去提示。total_asset 由调用方在 recalcPositions
+// 之后用 syncAccountTotal 同步，这里不碰。
+function settleHoldings(prevPositions, nextPositions, account, sellPrices) {
+  const num = (v) => (v === null || v === undefined || v === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null)
+  const round2 = (n) => Math.round(n * 100) / 100
+  const key = (p) => String((p && p.code) || '').toUpperCase().trim()
+  const prev = new Map()
+  for (const p of Array.isArray(prevPositions) ? prevPositions : []) { const k = key(p); if (k) prev.set(k, p) }
+  const next = new Map()
+  for (const p of Array.isArray(nextPositions) ? nextPositions : []) { const k = key(p); if (k) next.set(k, p) }
+  const prices = (sellPrices && typeof sellPrices === 'object') ? sellPrices : {}
+  const settlements = []
+  const warnings = []
+  let cashDelta = 0
+  for (const code of new Set([...prev.keys(), ...next.keys()])) {
+    const before = prev.get(code)
+    const after = next.get(code)
+    const prevShares = before ? (num(before.shares) || 0) : 0
+    const nextShares = after ? (num(after.shares) || 0) : 0
+    const delta = nextShares - prevShares
+    if (delta === 0) continue
+    const name = String((after && after.name) || (before && before.name) || '')
+    const label = code + (name ? ' ' + name : '')
+    if (delta < 0) {
+      const sold = Math.abs(delta)
+      const userPrice = num(prices[code])
+      const cur = before ? num(before.current_price) : null
+      const cost = before ? num(before.cost) : null
+      const price = userPrice !== null ? userPrice : (cur !== null ? cur : cost)
+      const source = userPrice !== null ? 'user' : (cur !== null ? 'current' : (cost !== null ? 'cost' : null))
+      if (price === null) { warnings.push(label + ' 卖出 ' + sold + ' 股，但既无成交价也无现价/成本，现金未结算，请手工核对'); continue }
+      const amount = round2(sold * price)
+      cashDelta += amount
+      settlements.push({ code, name, side: 'sell', shares: sold, price, price_source: source, amount })
+    } else {
+      const cost = after ? num(after.cost) : null
+      const cur = after ? num(after.current_price) : null
+      const price = cost !== null ? cost : cur
+      const source = cost !== null ? 'cost' : (cur !== null ? 'current' : null)
+      if (price === null) { warnings.push(label + ' 新增 ' + delta + ' 股，但既无成本也无现价，现金未扣减，请手工核对'); continue }
+      const amount = round2(delta * price)
+      cashDelta -= amount
+      settlements.push({ code, name, side: 'buy', shares: delta, price, price_source: source, amount: -amount })
+    }
+  }
+  const acc = (account && typeof account === 'object') ? account : {}
+  const cash = num(acc.cash)
+  if (cash === null && settlements.length) warnings.push('账本没有可用现金（account.cash 为空），本次结算未写入现金，请手工补录')
+  const settled = cash === null ? null : round2(cash + cashDelta)
+  const nextAccount = cash === null ? Object.assign({}, acc) : Object.assign({}, acc, { cash: settled, available_cash: settled })
+  return { account: nextAccount, settlements, warnings, cashDelta: cash === null ? null : round2(cashDelta) }
+}
+
+// 结算后把导入快照口径的 total_asset 同步成「现金 + Σ市值」：否则 holdings.py 的权重分母、
+// 提示词与悟道看到的总资产都停在清仓前的旧值。任一持仓取不到现价时不动（宁可留旧值也不造数）。
+function syncAccountTotal(account, positions) {
+  const num = (v) => (v === null || v === undefined || v === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null)
+  const acc = (account && typeof account === 'object') ? account : {}
+  const cash = num(acc.cash)
+  if (cash === null) return Object.assign({}, acc)
+  const mvs = (Array.isArray(positions) ? positions : []).map((p) => num(p && p.market_value))
+  if (mvs.some((v) => v === null)) return Object.assign({}, acc)
+  const total = Math.round((cash + mvs.reduce((s, v) => s + v, 0)) * 100) / 100
+  return Object.assign({}, acc, { total_asset: total })
+}
+
+// 观察标的「已经没用」的规则判定（零成本、确定性）。命中任一条就打标，状态仍由用户决定：
+//   far        现价高出买区上沿 ≥ farPct，且已连续 farDays 个日检日（monitor.stale_days 由日检维护）
+//   expired    观察期限 watch_until 已过期
+//   incomplete 缺触发条件或缺有效期——日检与行动层都无法判断，等于挂着空计划
+function staleWatchReason(item, opts) {
+  const o = (opts && typeof opts === 'object') ? opts : {}
+  const farPct = Number.isFinite(Number(o.farPct)) ? Number(o.farPct) : 20
+  const farDays = Number.isFinite(Number(o.farDays)) ? Number(o.farDays) : 5
+  const today = normalizeYmd(o.today) || String(o.today || localYmd())
+  const it = (item && typeof item === 'object') ? item : {}
+  if (String(it.state || '') !== '观察') return null
+  const w = it.watch || {}
+  const m = it.monitor || {}
+  const num = (v) => (v === null || v === undefined || v === '') ? null : (Number.isFinite(Number(v)) ? Number(v) : null)
+  const price = num(m.current_price)
+  const anchor = num(w.buy_high) !== null ? num(w.buy_high) : num(w.buy_low)
+  const dist = (price !== null && anchor !== null && anchor > 0)
+    ? Math.round(((price - anchor) / anchor) * 10000) / 100 : null
+  const reasons = []
+  if (dist !== null && dist >= farPct && (num(m.stale_days) || 0) >= farDays) {
+    reasons.push({ kind: 'far', dist_pct: dist, since: normalizeYmd(m.stale_since) || String(m.stale_since || today), days: num(m.stale_days) || 0 })
+  }
+  // 观察期限必须先归一成 YYYY-MM-DD 再比：localYmd() 是紧凑的 20261204，直接字符串比会把 2026-12-31 判成已过期
+  const until = normalizeYmd(w.watch_until)
+  if (until && until < today) reasons.push({ kind: 'expired', watch_until: until })
+  if (!w.trigger || !until) reasons.push({ kind: 'incomplete' })
+  return reasons.length ? reasons : null
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason }

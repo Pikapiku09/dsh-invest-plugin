@@ -396,3 +396,88 @@ test('watchlist/update 支持保存分批止盈与执行股数（白名单不得
   assert.equal(pos.target_3, 15)
   assert.equal(pos.target_3_qty, 200)
 })
+
+// ===== 清仓/建仓的现金结算（2026-12-04：清仓后总资产不得凭空减少）=====
+
+test('档案点「已清仓」并填成交价 → 现金按成交价增加、总资产同步为现金', async (t) => {
+  const h = makeHarness([watchItem('600519.SH', '贵州茅台', '持有', {}, { cost: 1500, shares: 200 })])
+  t.after(h.cleanup)
+  // 清仓前：现金 200000 + 200 股 × 1600 = 520000
+  writeHoldings(h.base, [{ code: '600519.SH', name: '贵州茅台', shares: 200, cost: 1500, current_price: 1600 }], { cash: 200000, total_asset: 520000 })
+
+  const saved = await h.call('POST', '/dsh-invest/api/watchlist/update', { code: '600519.SH', state: '已清仓', sell_price: 1620 })
+  assert.equal(saved.status, 200)
+  const sync = saved.json.holdingSync
+  assert.equal(sync.action, '清仓')
+  assert.equal(sync.cashDelta, 324000, '200 股 × 1620 成交价')
+  assert.equal(sync.settlements[0].price_source, 'user')
+  const doc = readHoldings(h.base)
+  assert.deepEqual(doc.positions, [])
+  assert.equal(doc.account.cash, 524000)
+  assert.equal(doc.account.total_asset, 524000, '清仓后总资产 = 现金，不能停在旧值')
+})
+
+test('档案点「已清仓」不填成交价 → 按现价结算，清仓前后总资产不变', async (t) => {
+  const h = makeHarness([watchItem('600519.SH', '贵州茅台', '持有', {}, { cost: 1500, shares: 200 })])
+  t.after(h.cleanup)
+  writeHoldings(h.base, [{ code: '600519.SH', name: '贵州茅台', shares: 200, cost: 1500, current_price: 1600 }], { cash: 200000, total_asset: 520000 })
+
+  const saved = await h.call('POST', '/dsh-invest/api/watchlist/update', { code: '600519.SH', state: '已清仓' })
+  const sync = saved.json.holdingSync
+  assert.equal(sync.settlements[0].price_source, 'current')
+  assert.equal(sync.cashDelta, 320000)
+  const doc = readHoldings(h.base)
+  assert.equal(doc.account.cash, 520000)
+  assert.equal(doc.account.total_asset, 520000, '按现价清仓：总资产前后一致')
+})
+
+test('档案建仓 → 按成本从现金里扣（没有现价时总资产保留旧值，不造数）', async (t) => {
+  const h = makeHarness([watchItem('600519.SH', '贵州茅台', '观察', { buy_low: 1500, buy_high: 1550 }, {})])
+  t.after(h.cleanup)
+  writeHoldings(h.base, [], { cash: 500000, total_asset: 500000 })
+
+  const saved = await h.call('POST', '/dsh-invest/api/watchlist/update', {
+    code: '600519.SH', state: '持有', position: { cost: 1500, shares: 200 },
+  })
+  const sync = saved.json.holdingSync
+  assert.equal(sync.action, '建仓')
+  assert.equal(sync.settlements[0].side, 'buy')
+  assert.equal(sync.settlements[0].amount, -300000)
+  const doc = readHoldings(h.base)
+  assert.equal(doc.account.cash, 200000)
+  assert.equal(doc.account.total_asset, 500000, '新仓没有现价 → 市值算不出 → 总资产保持旧值')
+})
+
+test('批量移出观察：只动观察标的，持有/已清仓/不存在被跳过，标记一并清空', async (t) => {
+  const stale = watchItem('600003.SH', '待清理样例', '观察', { buy_low: 4, buy_high: 5 })
+  stale.monitor.stale = [{ kind: 'far', dist_pct: 100, days: 5 }]
+  stale.monitor.stale_days = 5
+  stale.monitor.stale_since = '2026-11-28'
+  const h = makeHarness([
+    stale,
+    watchItem('600519.SH', '贵州茅台', '持有', {}, { cost: 1500, shares: 200 }),
+    watchItem('000001.SZ', '平安银行', '已清仓', {}, { shares: 0 }),
+  ])
+  t.after(h.cleanup)
+
+  const bad = await h.call('POST', '/dsh-invest/api/watchlist/batch-state', { codes: ['600003.SH'], state: '已清仓' })
+  assert.equal(bad.status, 400, '批量只允许 观察↔已移除')
+
+  const moved = await h.call('POST', '/dsh-invest/api/watchlist/batch-state', {
+    codes: ['600003.SH', '600519.SH', '000001.SZ', '999999.SH', '600003.SH'],
+    state: '已移除',
+  })
+  assert.equal(moved.status, 200)
+  assert.deepEqual(moved.json.changed, ['600003.SH'], '重复代码只算一次')
+  const skipped = Object.fromEntries(moved.json.skipped.map((s) => [s.code, s.reason]))
+  assert.match(skipped['600519.SH'], /持有/)
+  assert.match(skipped['000001.SZ'], /已清仓/)
+  assert.match(skipped['999999.SH'], /不存在/)
+
+  const items = h.readWatchlistFile().items
+  const target = items.find((item) => item.code === '600003.SH')
+  assert.equal(target.state, '已移除')
+  assert.equal(target.monitor.stale, null, '移出后清掉待清理标记')
+  assert.equal(target.monitor.stale_days, 0)
+  assert.equal(items.find((item) => item.code === '600519.SH').state, '持有', '持有仓位不得被批量误改')
+})

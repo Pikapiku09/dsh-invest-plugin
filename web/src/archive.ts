@@ -17,6 +17,23 @@ const ALERT_KIND_LABEL: Record<string, string> = {
   buy: '买入', invalidate: '观察失效', stop: '止损', target: '止盈', add: '加仓', trim: '减仓',
 };
 
+/** 日检标记 → 人话。actionable=true 只要「该移出」类（远离买区/过期）；缺触发条件或有效期属待补录，不算待清理 */
+export function staleReasonText(reasons: WatchlistItem['monitor']['stale'], actionable = false): string {
+  if (!reasons || !reasons.length) return '';
+  return reasons.map((r) => {
+    if (r.kind === 'far') return `现价高出买区 ${r.dist_pct ?? '—'}%（连续 ${r.days ?? '—'} 个日检日）`;
+    if (r.kind === 'expired') return `观察期限 ${r.watch_until ?? ''} 已过期`;
+    if (r.kind === 'incomplete') return actionable ? '' : '缺触发条件或有效期（待补录）';
+    return '';
+  }).filter(Boolean).join('；');
+}
+
+/** 该标的的日检标记拆成「待清理」（可一键移出）与「待补录」（只需补字段）两路 */
+function staleParts(item: WatchlistItem): { cleanup: string; fields: string } {
+  const reasons = item.monitor?.stale;
+  return { cleanup: staleReasonText(reasons, true), fields: (reasons || []).some((r) => r.kind === 'incomplete') ? '缺触发条件或有效期（待补录）' : '' };
+}
+
 /** 该标的最新的相关提醒（alerts 已按时间倒序）：优先未读，其次最近一条 */
 function alertForCode(alerts: WatchAlert[], code: string): WatchAlert | undefined {
   const mine = alerts.filter((alert) => alert.code === code);
@@ -85,7 +102,10 @@ function holdingPanel(state: AppState): string {
 
 /** 观察栏：最近扫描出来的观察标的，按最近结论时间倒序，支持一键个股快检 */
 function watchPanel(state: AppState): string {
-  const head = `<div class="archive-section-title"><h3>${icon('search', 16)}观察</h3><span>最近扫描</span></div>`;
+  const staleCount = (state.watchlist?.items || []).filter((it) => it.state === '观察' && !!staleParts(it).cleanup).length;
+  const head = `<div class="archive-section-title"><h3>${icon('search', 16)}观察</h3><span>最近扫描</span>`
+    + (staleCount ? `<button class="text-button" data-action="watch-remove-stale" title="把日检标为「可能已经没用」的观察标的一次移出（可随时改回）">移出待清理 ${staleCount} 只</button>` : '')
+    + '</div>';
   const doc = state.watchlist;
   const items = (doc?.items || [])
     .filter((it) => it.state === '观察')
@@ -103,9 +123,16 @@ function watchPanel(state: AppState): string {
     const name = (it.name && it.name !== it.code) ? it.name : (state.index?.codes?.[it.code]?.name || it.code);
     const alert = alertForCode(alerts, it.code);
     const qtyText = (typeof w.buy_qty === 'number' && Number.isFinite(w.buy_qty)) ? ` · 计划 ${w.buy_qty} 股` : '';
+    const stale = staleParts(it);
+    const staleLine = (stale.cleanup || stale.fields)
+      ? `<div class="holding-stale"><small>${stale.cleanup ? '待清理：' + escapeHtml(stale.cleanup) : '待补录：' + escapeHtml(stale.fields)}</small>`
+        + (stale.cleanup ? '<button class="text-button" data-action="watch-remove" data-code="' + escapeHtml(it.code) + '">移出观察</button>' : '')
+        + '</div>'
+      : '';
     return `<div class="holding-item ${state.selectedCode === it.code ? 'selected' : ''} ${alert ? 'alert-hl ' + alertTone(alert) : ''}">
       <button class="holding-item-main" data-action="select-code" data-code="${escapeHtml(it.code)}"><span><strong>${escapeHtml(name)}</strong><small>${escapeHtml(it.code)} · 买区 ${escapeHtml(zone)}${escapeHtml(qtyText)}</small></span><span class="holding-qty"><small>${ts ? escapeHtml(formatDateTime(ts, true)) : '—'}</small>${alertBadge(alert, state.watchlist?.items || [])}</span></button>
       <button class="holding-quick" data-action="quick-check" data-code="${escapeHtml(it.code)}" title="对该观察标的发起个股快检">${icon('sparkles', 13)} 快检</button>
+      ${staleLine}
     </div>`;
   }).join('');
   return `<section class="archive-holdings">${head}<div class="holding-list">${rows}</div>
@@ -193,6 +220,8 @@ function monitorPanel(state: AppState, code: string, records: ConclusionRecord[]
        ['理想买点 / 购买仓位数', v(w.ideal_buy) + ' / ' + (typeof w.buy_qty === 'number' && Number.isFinite(w.buy_qty) ? w.buy_qty + ' 股' : '待定')],
        ['失效价', v(w.stop)],
        ['结论目标 / 止损', v(w.target) + ' / ' + v(w.stop)],
+       ...(staleParts(it).cleanup ? [['日检待清理判定', staleParts(it).cleanup + '（只提示，移出与否由你决定）', 'watch-fact-warn'] as [string, string, string?]] : []),
+       ...(staleParts(it).fields ? [['日检待补录', staleParts(it).fields + '（补上后不再提示）', 'watch-fact-warn'] as [string, string, string?]] : []),
        ['失效条件', w.invalidate_if || '—'], ['核心逻辑', w.thesis || '—']]
     : [['成本 / 股数', v(p.cost) + ' / ' + (p.shares !== null ? p.shares + ' 股' : '—')],
        // 建仓线在持有期同样要可见：只知止盈止损、不知当初买在哪，就判断不了该减还是该扛
