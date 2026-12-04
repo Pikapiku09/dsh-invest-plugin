@@ -164,7 +164,9 @@ test('返回值可直接拼进教练提示词，且不破坏单一教练口径',
   const prompt = buildCoachPrompt({ personaName: r.personaName, personaRole: r.personaRole, question: '这周有哪些强势股可以买' })
   assert.match(prompt, /选股分析师/)
   assert.match(prompt, /只讲判断框架/)
-  assert.doesNotMatch(prompt, /取数脚本/)
+  // v0.88.5 起教练可用只读工具，但口吻不能退回流水线：不得要求「先跑取数脚本」，且必须写明只读
+  assert.doesNotMatch(prompt, /必须先跑取数脚本|先跑取数脚本/)
+  assert.match(prompt, /严禁写/)
   const coach = routeDaoPerspective('你好')
   const p2 = buildCoachPrompt({ personaName: coach.personaName, personaRole: coach.personaRole, question: '你好' })
   assert.match(p2, /不是替用户选股/)

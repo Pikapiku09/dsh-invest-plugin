@@ -64,7 +64,7 @@ export function modelSettingsDirtyCount(state: AppState): number {
   const daoModel = modelDaoModel(state) !== (state.modelSettings.dao?.model || 'inherit') ? 1 : 0;
   const daoEffort = modelDaoEffort(state) !== (state.modelSettings.dao?.effort || 'default') ? 1 : 0;
   const daoMaxTokens = modelDaoMaxTokens(state) !== (state.modelSettings.dao?.maxTokens || 2000) ? 1 : 0;
-  const daoTimeout = modelDaoTimeout(state) !== (state.modelSettings.dao?.timeoutMs || 90000) ? 1 : 0;
+  const daoTimeout = modelDaoTimeout(state) !== (state.modelSettings.dao?.timeoutMs || 180000) ? 1 : 0;
   return roles + templates + host + stockKbModel + stockKbAuto + stockKbConcurrency
     + daoModel + daoEffort + daoMaxTokens + daoTimeout;
 }
@@ -252,7 +252,7 @@ export function modelDaoMaxTokens(state: AppState): number {
 /** 悟道超时草稿（毫秒） */
 export function modelDaoTimeout(state: AppState): number {
   if (state.modelDaoTimeoutDraft !== null) return state.modelDaoTimeoutDraft;
-  return state.modelSettings?.dao?.timeoutMs || 90000;
+  return state.modelSettings?.dao?.timeoutMs || 180000;
 }
 
 function daoCard(state: AppState): string {
@@ -266,7 +266,7 @@ function daoCard(state: AppState): string {
   const dirty = model !== currentModel
     || effort !== (info?.effort || 'default')
     || maxTokens !== (info?.maxTokens || 2000)
-    || timeout !== (info?.timeoutMs || 90000);
+    || timeout !== (info?.timeoutMs || 180000);
   const options = [...(settings.modelOptions || [])].filter((option) => option.value !== 'inherit');
   if (model !== 'inherit' && !options.some((option) => option.value === model)) {
     options.push({ value: model, label: '当前自定义 / ' + model });

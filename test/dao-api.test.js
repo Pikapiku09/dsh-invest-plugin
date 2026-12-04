@@ -34,6 +34,7 @@ const subagents = {
     model.answered += 1
     if (model.fail) return { result: Promise.reject(new Error('provider unavailable')) }
     const prompt = Array.isArray(spec.prompt) ? spec.prompt.map((b) => (b && b.text) || '').join('\n') : String(spec.prompt || '')
+    model.lastPrompt = prompt
     const text = /提炼成|原子/.test(prompt)
       ? '[{"title":"不要一次打满","body":"一次打满仓位后没有容错空间。","kind":"纪律","tags":["深度","消息"]},' +
         '{"title":"追高即错","body":"追高本质是怕错过，等回踩再买。","kind":"反思","tags":["通用"]}]'
@@ -233,4 +234,41 @@ test('环回限制与方法限制', async () => {
   assert.equal(method.status, 405)
   const entryMethod = await call('/dsh-invest/api/dao/entry', { method: 'GET' })
   assert.equal(entryMethod.status, 405)
+})
+
+test('教练提示词带上持仓账本与标的档案，剔除落账规则，且带只读工具约定（v0.88.5）', async () => {
+  fs.mkdirSync(path.join(base, '.dsh-invest'), { recursive: true })
+  fs.writeFileSync(path.join(base, '.dsh-invest', '持仓.json'), JSON.stringify({
+    updated_at: '2026-12-04T01:00:00.000Z',
+    account: { total_asset: 100000, cash: 30000 },
+    positions: [{ code: '600118.SH', name: '中国卫星', pool: '波段', shares: 1000, cost: 20, current_price: 19, market_value: 19000, pnl: -1000, pnl_pct: -5, weight_pct: 19, status: '持有', stop: 18.45 }],
+  }), 'utf8')
+  fs.writeFileSync(path.join(storeDir, 'watchlist.json'), JSON.stringify({
+    version: 1, updated_at: null,
+    items: [
+      { code: '600118.SH', name: '中国卫星', state: '持有', watch: { stance: '减仓', last_conclusion_ts: '2026-12-03T02:00:00.000Z', thesis: '卫星互联网订单兑现', invalidate_if: '订单不及预期' }, position: { cost: 20, stop: 18.45, target: 26 }, monitor: { current_price: 19, dist_stop_pct: 2.98 } },
+      { code: '600879.SZ', name: '航天电子', state: '已清仓', watch: {}, position: {}, monitor: {} },
+    ],
+  }), 'utf8')
+
+  const r = await call('/dsh-invest/api/dao/chat', { body: { persona: '教练', messages: [{ role: 'user', text: '中国卫星该不该清仓' }] } })
+  assert.equal(r.status, 200)
+  const prompt = model.lastPrompt
+  assert.match(prompt, /我的持仓账本/)
+  assert.match(prompt, /600118\.SH \| 中国卫星/, '持仓表要进提示词')
+  assert.match(prompt, /我的标的档案/)
+  assert.match(prompt, /600118\.SH 中国卫星｜持有｜现价 19｜成本 20｜止损 18\.45/, '档案一行一只，带成本与止损')
+  assert.doesNotMatch(prompt, /600879\.SZ/, '已清仓不进注入')
+  assert.doesNotMatch(prompt, /账本使用规则/, '教练不落账，落账规则不能进提示词')
+  assert.match(prompt, /严禁写/)
+  assert.match(prompt, /web_search/)
+})
+
+test('账本与档案都缺失时对话照常可用，不注入空块', async () => {
+  fs.rmSync(path.join(base, '.dsh-invest', '持仓.json'), { force: true })
+  fs.rmSync(path.join(storeDir, 'watchlist.json'), { force: true })
+  const r = await call('/dsh-invest/api/dao/chat', { body: { persona: '教练', messages: [{ role: 'user', text: '在吗' }] } })
+  assert.equal(r.status, 200)
+  assert.doesNotMatch(model.lastPrompt, /我的持仓账本/)
+  assert.doesNotMatch(model.lastPrompt, /我的标的档案/)
 })

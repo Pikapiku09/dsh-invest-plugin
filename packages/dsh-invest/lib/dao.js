@@ -213,6 +213,47 @@ const DEFAULT_COACH_GUIDE = [
   "⑥ 默认 400 字以内；不确定就说不确定，并说明还缺什么信息。",
 ].join("\n")
 
+// 标的档案 → 一行一只的注入块。教练要能回答「这只票我止损放哪、为什么买」，
+// 所以买入区/止盈止损/最近结论/逻辑/失效条件都得给；但已清仓、已移除的不占位。
+const ARCHIVE_KEEP_STATES = ["观察", "持有"]
+const ARCHIVE_MAX_ITEMS = 20
+const ARCHIVE_FIELD_CHARS = 60
+const archiveNum = (v) => {
+  if (v === null || v === undefined || v === "") return null
+  const n = typeof v === "number" ? v : Number(String(v).trim())
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null
+}
+const archiveText = (v) => String(v === null || v === undefined ? "" : v).replace(/\s*\n+\s*/g, " ").trim()
+const buildArchiveBlock = (items) => {
+  const list = (Array.isArray(items) ? items : [])
+    .filter((it) => it && ARCHIVE_KEEP_STATES.includes(String(it.state || "").trim()))
+    .slice(0, ARCHIVE_MAX_ITEMS)
+  if (!list.length) return ""
+  const f = (v) => { const n = archiveNum(v); return n === null ? "-" : String(n) }
+  const pct = (v) => { const n = archiveNum(v); return n === null ? "" : "（" + (n > 0 ? "+" : "") + n + "%）" }
+  return list.map((it) => {
+    const w = it.watch || {}, pos = it.position || {}, m = it.monitor || {}
+    const state = String(it.state || "").trim()
+    const parts = [String(it.code || "-") + " " + String(it.name || ""), state, "现价 " + f(m.current_price)]
+    if (state === "持有") {
+      parts.push("成本 " + f(pos.cost))
+      parts.push("止损 " + f(pos.stop) + pct(m.dist_stop_pct))
+      parts.push("止盈 " + f(pos.target))
+    } else {
+      const none = archiveNum(w.buy_low) === null && archiveNum(w.buy_high) === null
+      parts.push("买入区 " + (none ? "-" : f(w.buy_low) + "~" + f(w.buy_high)) + pct(m.dist_buy_pct))
+      parts.push("止损 " + f(w.stop))
+      parts.push("止盈 " + f(w.target))
+    }
+    // last_conclusion_ts 为空时不能走 localDate：new Date(null) 是 1970-01-01
+    const ts = archiveText(w.last_conclusion_ts)
+    parts.push("最近结论：" + (archiveText(w.stance) || "-") + (ts ? "（" + localDate(ts) + "）" : ""))
+    parts.push("逻辑：" + (archiveText(w.thesis).slice(0, ARCHIVE_FIELD_CHARS) || "-"))
+    parts.push("失效条件：" + (archiveText(w.invalidate_if).slice(0, ARCHIVE_FIELD_CHARS) || "-"))
+    return "- " + parts.join("｜")
+  }).join("\n")
+}
+
 // 对话人格：不复用分析型 persona（P_DEEP 那些含取数铁律、工具约定、输出模板，
 // 拿来聊天会一直要求「先跑取数脚本」，把对话带成流水线）
 const buildCoachPrompt = (opts) => {
@@ -226,6 +267,11 @@ const buildCoachPrompt = (opts) => {
     .map((turn) => (turn && turn.role === "assistant" ? "助手：" : "我：") + trimText(turn && turn.text, 1200))
     .join("\n")
   const entries = briefEntries(o.entries, 2000)
+  // 持仓账本与标的档案：用户既定事实，答「仓位/止损/为什么买」时不能反问用户。
+  // 账本块末尾的「账本使用规则」要求用 pwsh 落账，与教练的只读约定冲突，注入前剔除。
+  const portfolio = trimText(String(o.portfolio || "").split("\n")
+    .filter((line) => !line.startsWith("【账本使用规则】")).join("\n"), 4000)
+  const archive = trimText(o.archive, 3000)
   // 作者方法片段（徐小明/倩男游神，待验证）：只作思考框架参考，不覆盖用户条目与已验证规则
   const methods = trimText(o.methods, 1200)
   const identity = isCoach
@@ -233,9 +279,15 @@ const buildCoachPrompt = (opts) => {
     : "你是「悟道」里的" + personaName + "，以" + role + "的视角与用户聊交易心得，只谈方法论、纪律与复盘；涉及具体标的只讲判断框架，不给点位。"
   return [
     identity,
-    "硬约束：① 只依据用户说的事实与下面的「我的悟道条目」，不编造行情、财报、消息；② 不确定就直说不确定，并说明需要什么信息；③ 不调用任何工具，不联网取数。",
+    "账本与档案里的仓位、止损、买入区间是用户既定事实：可以引用，也可以指出它与纪律的冲突，但不主动给新的买点、止损或目标价。",
+    "硬约束：① 只依据用户说的事实、下面的持仓账本与标的档案、悟道条目，以及你用工具查到的真实数据；不编造行情、财报、消息；② 不确定就直说不确定，并说明需要什么信息；"
+      + "③ 工具：可用 read/glob/grep 读本地文件、用隐藏窗口的 pwsh 跑只读命令与取数脚本（scripts/tushare_query.py、realtime_quote.py）、用 web_search/read_page 联网查询；工具查到的数字必须标来源与日期。"
+      + "严禁桌面自动化（mcp__wincu__*、任何弹窗或抢键鼠）；严禁写、改、删任何文件（账本、档案、报告、悟道条目都不写——需要落账时只提示用户去持仓工作区确认）；"
+      + "严禁递归调用 invest_run、子代理或 workflow。注入块里已有的事实不要重复取数。",
     "【回答准则】（优先级高于任何默认文风）\n" + guide,
     methods ? "【作者方法参考（待验证，只作思考框架；与用户条目冲突时以条目原文指出，与已验证规则冲突时以已验证规则为准）】\n" + methods : "",
+    portfolio ? "【我的持仓账本（用户已确认的实盘持仓；数字以账本为准，账本外标的按空仓处理）】\n" + portfolio : "",
+    archive ? "【我的标的档案（观察/持有；买入区、止盈止损、逻辑与失效条件都是用户自己定的）】\n" + archive : "",
     entries ? "【我的悟道条目（用户沉淀，可引用）】\n" + entries : "",
     history ? "【对话历史】\n" + history : "",
     "【本轮问题】" + trimText(o.question, 1500),
@@ -425,5 +477,5 @@ export {
   DAO_COACH_LABEL,
   normalizeDaoStore, sanitizeDaoItem, upsertDaoItem, deleteDaoItem,
   selectDaoEntries, buildDaoBlock, buildDaoBlocks, daoStats,
-  briefEntries, buildCoachPrompt, buildDistillPrompt, normalizeCoachPersona, routeDaoPerspective, parseDistillJson, parseDistillDrafts, draftFromText, localDate,
+  briefEntries, buildCoachPrompt, buildArchiveBlock, buildDistillPrompt, normalizeCoachPersona, routeDaoPerspective, parseDistillJson, parseDistillDrafts, draftFromText, localDate,
 }

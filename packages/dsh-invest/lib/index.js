@@ -14,7 +14,7 @@ import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
 import { buildCuratePrompt, sanitizeCurated, validateCurated, rawTimelineMarkdown } from "./stock-curator.js"
 import {
   DAO_COACH_LABEL, normalizeDaoStore, upsertDaoItem, deleteDaoItem, selectDaoEntries,
-  buildDaoBlock, buildDaoBlocks, daoStats, buildCoachPrompt, buildDistillPrompt, parseDistillJson, parseDistillDrafts,
+  buildDaoBlock, buildDaoBlocks, daoStats, buildCoachPrompt, buildArchiveBlock, buildDistillPrompt, parseDistillJson, parseDistillDrafts,
   routeDaoPerspective, normalizeCoachPersona, draftFromText,
 } from "./dao.js"
 import { num, dedupeByCode, latestDisclosedPeriod, buildFundamentals, CAVEAT, MIN_PEERS } from "./fundamentals.js"
@@ -2518,7 +2518,8 @@ function apply(ctx, config) {
   // 但对话不能因此不可用；同一个进程内不再重试，避免每次都多花一个来回。
   let daoOptionsBroken = false
   const DAO_EFFORTS = ["", "off", "low", "medium", "high", "max"]
-  const DAO_DEFAULTS = { model: "", effort: "low", maxTokens: 2000, distillMaxTokens: 1200, timeoutMs: 90000 }
+  // timeoutMs 默认 180 秒：教练现在能读账本、跑取数脚本、联网查，工具往返比纯聊天慢
+  const DAO_DEFAULTS = { model: "", effort: "low", maxTokens: 2000, distillMaxTokens: 1200, timeoutMs: 180000 }
   const daoConfig = async () => {
     let raw = {}
     try {
@@ -2596,11 +2597,16 @@ function apply(ctx, config) {
     // 教练要能指出「这条纪律是你自己写的」，所以给它看全部条目（按置顶/最近取前 12 条，字数在 prompt 层再收）
     const entries = (await readDaoStore()).items.slice(0, 12)
     const guide = await readDaoGuide()
+    // 教练答「仓位多少、止损在哪、为什么买」时不能反问用户：账本与标的档案随每轮注入。
+    // 两块都读不到就留空（buildCoachPrompt 不注入），对话照常可用。
+    const portfolio = await readHoldingsBlock()
+    const archive = buildArchiveBlock((await readWatchlist()).items)
     const prompt = buildCoachPrompt({
       personaName: perspective.personaName, personaRole: perspective.personaRole,
       entries, messages: list.slice(0, -1), question: last.text,
       guide: guide.text,
       methods: KB_AUTH_DAO,
+      portfolio, archive,
     })
     const started = Date.now()
     const answer = await runDaoPrompt(prompt, "悟道对话", cfg.timeoutMs, daoAgentOptions(cfg, "chat"))

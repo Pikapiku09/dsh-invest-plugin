@@ -1464,7 +1464,7 @@ async function saveModelSettings(): Promise<void> {
   if (daoModel !== (settings.dao?.model || 'inherit')
     || daoEffort !== (settings.dao?.effort || 'default')
     || daoMaxTokens !== (settings.dao?.maxTokens || 2000)
-    || daoTimeout !== (settings.dao?.timeoutMs || 90000)) {
+    || daoTimeout !== (settings.dao?.timeoutMs || 180000)) {
     if (daoModel !== 'inherit' && !isValidModelRoute(daoModel)) {
       toast('悟道模型的格式不正确（应为 provider/model，可选 @effort）。', 'error');
       return;
