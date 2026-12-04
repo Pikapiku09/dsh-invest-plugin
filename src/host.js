@@ -106,7 +106,7 @@ return {
     }
     const readHistoryBlock = async (question, context, mode) => {
       let codes = extractInvestCodes(String(question || '') + ' ' + String(context || ''))
-      if (!codes.length && /持仓|组合|复盘|波段|总判断|all/i.test(String(question || '') + ' ' + String(mode || ''))) {
+      if (!codes.length && mode !== '选股' && /持仓|组合|复盘|波段|总判断|all/i.test(String(question || '') + ' ' + String(mode || ''))) {
         const fs = ctx.get('fs')
         if (fs !== undefined) {
           try {
@@ -435,13 +435,16 @@ return {
           ? '【已缓存锚定】真实最新交易日 = ' + anchor + '（由流水线缓存提供，跳过 index_daily 锚定步骤，直接按此日期取数）'
           : '【交易日缓存为空】按日期锚定铁律完成 index_daily 锚定后，用 pwsh 执行 node -e 把 JSON {"date":"' + localYmd() + '","trade_date":"你的锚定结果YYYYMMDD"} 写入 ' + TRADE_CACHE + '（目录不存在先创建），供本日后续运行复用') + '\n' + realtimeLine
         const history = []
-        const holdingsBlock = await readHoldingsBlock()
+        // 全市场海选（mode=选股）只看新标的：四个阶段都不注入任何持仓信息（2026-12-04 用户要求）。
+        const screeningOnly = mode === '选股'
+        const holdingsBlock = screeningOnly ? '' : await readHoldingsBlock()
         const historyBlock = await readHistoryBlock(question, context, mode)
         const runStage = async (s) => {
           const t0 = Date.now()
           const parts = ['用户问题：' + question]
           if (context) parts.push('【对话上下文（记忆）】' + context + '\n请结合上述上下文继续分析，保持口径一致。')
           parts.push(anchorLine)
+          if (screeningOnly) parts.push('【本轮为全市场海选·只看新标的】不注入、也不读取任何持仓账本与标的档案（不要执行 holdings.py、不要读 持仓.json）；只分析新建仓机会。')
           if (holdingsBlock) parts.push(holdingsBlock)
           if (historyBlock) parts.push(historyBlock)
           if (allCharts.size) {

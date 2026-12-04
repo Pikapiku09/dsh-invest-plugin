@@ -4,6 +4,7 @@ import type {
   ModelSettingsResponse, TaskTemplate, WorkbenchView, WatchlistResponse, LedgerColKey, BacktestResponse, ConclusionAuditResponse, WatchDailyStatus, StrategyHealthResponse, SectorHeatmapResponse, TrialsResponse, RealPerformanceResponse,
   StockNoteMeta, StockNoteDetail, UpdateCheckResponse, FundamentalsResponse,
   LiveWatchResponse, CompareResponse, DecisionsResponse,
+  ThemeExposureResponse,
   StopReviewsResponse, OpportunityResponse, StopReviewDraft,
   DaoEntry, DaoStats, DaoDraft, DaoTurn, DaoKind, DaoRole, DaoDistillDraft,
   WechatDailyResponse, WechatIssueIndex,
@@ -204,6 +205,8 @@ export interface AppState {
   view: WorkbenchView;
   index: IndexResponse | null;
   holdings: HoldingsResponse | null;
+  /** 主题集中度（只做展示，不参与分析与闸门）；读取失败时为 null，面板显示未获取 */
+  holdingsThemes: ThemeExposureResponse | null;
   templates: TaskTemplate[];
   jobs: Job[];
   /** 后端任务并发信息：并发上限 / 运行中 / 排队中 */
@@ -448,7 +451,7 @@ export interface AppState {
 const DAO_PERSISTED = readDaoThread();
 
 export const state: AppState = {
-  view: 'overview', index: null, holdings: null, templates: [], jobs: [],
+  view: 'overview', index: null, holdings: null, holdingsThemes: null, templates: [], jobs: [],
   jobsMeta: { concurrency: 0, running: 0, queued: 0 },
   indexLoading: true, holdingsLoading: true, templatesLoading: false, jobsLoading: false,
   indexError: '', holdingsError: '', templatesError: '', jobsError: '',

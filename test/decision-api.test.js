@@ -293,7 +293,7 @@ test('回踩确认缺参考位：必须补「确认突破参考位」人工检�
   assert.equal(after.json.items[0].planQty, null)
 })
 
-test('主题表缺失：显式标「未校验」并阻断数量，不假装通过集中度检查', async (t) => {
+test('主题表缺失：不再阻断行动卡（集中度已退出闸门，只在持仓工作区展示）', async (t) => {
   freeze(t)
   const h = makeHarness({ themes: null })
   t.after(h.cleanup)
@@ -301,8 +301,10 @@ test('主题表缺失：显式标「未校验」并阻断数量，不假装通�
   await h.call('POST', '/dsh-invest/api/decisions/confirm', { code: '600519.SH', signature: first.json.items[0].signature, decision: '接受', reason: '' })
   const after = await h.call('GET', '/dsh-invest/api/decisions')
   const item = after.json.items[0]
-  assert.equal(item.action, '待人工确认')
-  assert.equal(item.planQty, null)
+  assert.equal(item.action, '可试仓')
+  assert.equal(item.planQty, 500)
+  assert.ok(!item.reasons.join(' ').includes('集中度'), '不应再出现集中度理由：' + item.reasons.join(' '))
+  assert.ok(!('主题集中度' in (item.manualChecks || {})), '不应再有主题集中度人工检查项')
 })
 
 test('非交易时段：GET 不产生有效触发，接受之后也不能升到可试仓', async (t) => {

@@ -1,6 +1,6 @@
 import type {
   ConclusionRecord, HoldingsConfirmResponse, HoldingsDraftResponse, HoldingsImportInput,
-  HoldingsQuotesResponse, HoldingsRefreshQuotesResponse, HoldingsResponse, IndexResponse, Job, ModelSettingsResponse, ModelSettingsSaveInput,
+  HoldingsQuotesResponse, HoldingsRefreshQuotesResponse, HoldingsResponse, ThemeExposureResponse, IndexResponse, Job, ModelSettingsResponse, ModelSettingsSaveInput,
   HoldingPosition, HoldingsAccount, StockResolveResponse, TaskTemplate,
   WatchlistResponse, WatchlistUpdateInput, WatchlistRefreshResponse, WatchDailyStatus, WatchlistUpdateResponse,
   DecisionsResponse, DecisionConfirmInput, DecisionConfirmResponse,
@@ -88,6 +88,8 @@ export const api = {
   /** 实盘绩效（持仓工作区）：真实交割单重建 */
   realPerformance: () => request<RealPerformanceResponse>(`${BASE}/real-performance`),
   holdings: () => request<HoldingsResponse>(`${BASE}/holdings`),
+  /** 主题集中度：只做展示（持仓工作区），不参与任何分析或买入闸门 */
+  holdingsThemes: () => request<ThemeExposureResponse>(`${BASE}/holdings/themes`),
   /** 截图 OCR 识别可能要 1–2 分钟，超时放宽到 3 分钟 */
   importHoldings: (input: HoldingsImportInput) => postSlow<HoldingsDraftResponse>(`${BASE}/holdings/import`, input, 180_000),
   holdingsDraft: (id: string) => request<HoldingsDraftResponse>(`${BASE}/holdings/draft?id=${encodeURIComponent(id)}`),

@@ -139,6 +139,29 @@ export interface HoldingsResponse {
   none?: boolean;
 }
 
+/** 主题集中度（只做展示，2026-12-04 起不参与任何分析或买入闸门） */
+export interface ThemeExposureRow {
+  name: string;
+  mv: number;
+  weight_pct: number | null;
+  cap_pct: number | null;
+  over_pct: number;
+  level: 'ok' | 'warn' | 'bad' | 'unknown' | string;
+  codes: string[];
+}
+
+export interface ThemeExposureResponse {
+  checked: boolean;
+  cap_pct?: number;
+  total_asset?: number | null;
+  market_value?: number;
+  themes: ThemeExposureRow[];
+  members?: Record<string, string[]>;
+  over: string[];
+  unclassified: string[];
+  themes_file?: string;
+}
+
 export interface HoldingsDiff {
   added: HoldingPosition[];
   modified: HoldingPosition[];

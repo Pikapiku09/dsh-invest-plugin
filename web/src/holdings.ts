@@ -509,11 +509,35 @@ function draftReview(state: AppState): string {
    </section>`;
 }
 
+function themeExposurePanel(state: AppState): string {
+  const exp = state.holdingsThemes;
+  const note = '仅作展示：不参与选股、深度、总判断与任何买入闸门；改 themes.json 只影响这块显示。';
+  if (!exp) {
+    return `<section class="panel theme-exposure">${sectionHeading('主题集中度', note)}
+      <p class="field-help">集中度未获取（接口未响应或账本为空），刷新账本后重试。</p></section>`;
+  }
+  if (!exp.checked) {
+    return `<section class="panel theme-exposure">${sectionHeading('主题集中度', note)}
+      <p class="field-help">主题表缺失或为空（<span class="mono">${escapeHtml(exp.themes_file || '.dsh-invest/store/themes.json')}</span>），本次未校验——不要假定集中度合规。</p></section>`;
+  }
+  const rows = (exp.themes || []).filter((t) => t.codes.length);
+  const levelText = (level: string) => level === 'bad' ? '⚠ 超上限' : level === 'warn' ? '接近上限' : level === 'unknown' ? '未知' : '正常';
+  const body = rows.length
+    ? `<div class="table-scroll"><table class="data-table"><thead><tr><th>主题</th><th class="numeric">市值</th><th class="numeric">权重</th><th class="numeric">上限</th><th>状态</th><th>成分</th></tr></thead><tbody>${
+      rows.map((t) => `<tr><td>${escapeHtml(t.name)}</td><td class="numeric">${formatNumber(Math.round(t.mv))}</td><td class="numeric">${t.weight_pct === null ? '—' : escapeHtml(String(t.weight_pct) + '%')}</td><td class="numeric">${t.cap_pct === null ? '—' : escapeHtml(String(t.cap_pct) + '%')}</td><td>${levelText(t.level)}</td><td>${escapeHtml(t.codes.join(' / '))}</td></tr>`).join('')
+    }</tbody></table></div>`
+    : '<p class="field-help">当前没有归入主题的持仓。</p>';
+  const unclassified = (exp.unclassified || []).length
+    ? `<p class="field-help">未归入主题表 ${exp.unclassified.length} 只：${escapeHtml(exp.unclassified.join(' / '))}——实际集中度可能被低估。</p>`
+    : '';
+  return `<section class="panel theme-exposure">${sectionHeading('主题集中度', note)}${body}${unclassified}</section>`;
+}
+
 export function renderHoldings(state: AppState): string {
   // 加载中不再禁用：万一某次请求没回（服务重启中、连接半开），用户还能再点一次重试，
   // 而不是对着一个灰按钮无路可走（v0.55.1 死锁修复的一部分）
   const header = pageHeader('持仓工作区', '集中维护账户与持仓；市值／盈亏／权重按 成本·股数·现价 自动重算，权重＝市值÷账户总资产。所有来源都经过草稿、差异预览、人工确认后才写入。', `<button class="button button-secondary" data-action="refresh-holdings" ${state.holdingsConfirming ? 'disabled' : ''} title="${state.holdingsLoading ? '正在读取账本，点击可立即重试' : '重新读取账本（不改动任何数据）'}">${state.holdingsLoading ? '<span class="spinner"></span>刷新中…' : `${icon('refresh', 14)}刷新账本`}</button>`);
   if (state.holdingsDraftLoading && !state.holdingsDraft) return header + skeletonPage();
   if (state.holdingsDraft) return header + draftReview(state);
-  return header + renderRealPerformance(state) + currentSummary(state) + currentLedger(state) + importSources(state);
+  return header + renderRealPerformance(state) + currentSummary(state) + currentLedger(state) + themeExposurePanel(state) + importSources(state);
 }

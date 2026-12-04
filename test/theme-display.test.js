@@ -1,15 +1,14 @@
-// H5 主题集中度门禁（v0.52）
+// 主题集中度：已退出分析与门禁，只做展示（2026-12-04 用户要求）
 //
-// 为什么必须钉住：这是把「板块集中 40%」从提示词自觉变成可计算门禁的那一步。
-// 若 themes.json 缺失时静默跳过，界面会显示「无硬约束」，用户会误以为集中度合格——
-// 本测试就是防这种「假装查过」。
+// 为什么还要测：删掉门禁后必须钉住「真的没有了」，否则以后有人加回来不会有人发现；
+// 同时展示接口仍要如实反映 themes.json 的状态（缺失就标未校验，不假装查过）。
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-const base = fs.mkdtempSync(path.join(os.tmpdir(), 'invest-theme-gate-'))
+const base = fs.mkdtempSync(path.join(os.tmpdir(), 'invest-theme-display-'))
 const store = path.join(base, '.dsh-invest', 'store')
 const scripts = path.join(base, 'scripts')
 fs.mkdirSync(store, { recursive: true })
@@ -17,7 +16,7 @@ fs.mkdirSync(scripts, { recursive: true })
 // 必须在动态 import 之前设置：BASE_DIR 在模块加载时读取一次
 process.env.DSH_INVEST_BASE_DIR = base
 
-// 账本：只剩崇达一只（3000 股 × 14.38 = 43,140 = 43.14%），泛电子必然超 40%
+// 账本：崇达一只（3000 股 × 14.38 = 43,140 = 43.14%），泛电子必然超 40%
 fs.writeFileSync(path.join(base, '.dsh-invest', '持仓.json'), JSON.stringify({
   version: 1,
   account: { total_asset: 100000, cash: 56860, available_cash: 56860 },
@@ -82,68 +81,77 @@ apply({
   systemPrompt: { section: () => {} },
 }, {})
 
-const ROUTE = '/dsh-invest/api/compare'
-async function call(body) {
-  const route = registered.find((item) => item.path === ROUTE)
+const makeRes = () => {
+  let status = 0
+  let text = ''
+  return {
+    res: {
+      setHeader() {},
+      set statusCode(v) { status = v },
+      get statusCode() { return status },
+      end(v) { text = v === undefined ? '' : String(v) },
+    },
+    read: () => ({ status: status || 200, json: text ? JSON.parse(text) : null }),
+  }
+}
+async function callCompare(body) {
+  const route = registered.find((item) => item.path === '/dsh-invest/api/compare')
   assert.ok(route, '对比路由未注册')
   const req = {
-    method: 'POST', url: ROUTE, socket: { remoteAddress: '127.0.0.1' },
+    method: 'POST', url: '/dsh-invest/api/compare', socket: { remoteAddress: '127.0.0.1' },
     headers: { host: 'localhost:3080', 'content-type': 'application/json' },
     on() {},
     async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body), 'utf8') },
   }
-  let status = 0
-  let text = ''
-  const res = {
-    setHeader() {},
-    set statusCode(v) { status = v },
-    get statusCode() { return status },
-    end(v) { text = v === undefined ? '' : String(v) },
+  const r = makeRes()
+  await route.handler(req, r.res)
+  return r.read()
+}
+async function callThemes() {
+  const route = registered.find((item) => item.path === '/dsh-invest/api/holdings/themes')
+  assert.ok(route, '集中度展示路由未注册')
+  const req = {
+    method: 'GET', url: '/dsh-invest/api/holdings/themes', socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: 'localhost:3080' }, on() {}, async *[Symbol.asyncIterator]() {},
   }
-  await route.handler(req, res)
-  return { status: status || 200, json: text ? JSON.parse(text) : null }
+  const r = makeRes()
+  await route.handler(req, r.res)
+  return r.read()
 }
 const PAIR = { codes: ['000823.SZ', '002815.SZ'], withAnswer: false }
 
-test('H5：已持标的命中超限主题 → warn「不得加仓」', async () => {
-  const r = await call(PAIR)
+test('对比不再有 H5 主题门禁，也不返回 verdict.theme', async () => {
+  const r = await callCompare(PAIR)
   assert.equal(r.status, 200)
-  const g = r.json.verdict.gates
-  const held = g.find((x) => x.rule === 'H5' && x.code === '002815.SZ')
-  assert.ok(held, '已持有的崇达必须被 H5 拦下：' + JSON.stringify(g))
-  assert.equal(held.level, 'warn')
-  assert.match(held.text, /泛电子/)
-  assert.match(held.text, /不得加仓/)
-  assert.match(held.text, /43\.1%/)
+  assert.ok(!r.json.verdict.gates.some((x) => x.rule === 'H5'), '不应再有 H5：' + JSON.stringify(r.json.verdict.gates))
+  assert.equal(r.json.verdict.theme, undefined, 'verdict.theme 应已移除')
+  assert.ok(!r.json.warnings.some((w) => /集中度/.test(w)), '不应再有集中度告警：' + JSON.stringify(r.json.warnings))
 })
 
-test('H5：空仓标的属于超限主题 → bad「新建仓会进一步集中」', async () => {
-  const g = (await call(PAIR)).json.verdict.gates
-  const fresh = g.find((x) => x.rule === 'H5' && x.code === '000823.SZ')
-  assert.ok(fresh, '空仓的超声电子同属泛电子，必须被标 bad')
-  assert.equal(fresh.level, 'bad')
-  assert.match(fresh.text, /新建仓会进一步集中|先减该主题/)
-})
-
-test('verdict.theme 带出各主题占用，供总判断引用', async () => {
-  const v = (await call(PAIR)).json.verdict.theme
-  assert.equal(v.cap_pct, 40)
-  assert.deepEqual(v.over, ['泛电子'])
-  const fe = v.rows.find((t) => t.name === '泛电子')
+test('展示接口返回各主题占用（泛电子 43.14%，超 40%）', async () => {
+  const r = await callThemes()
+  assert.equal(r.status, 200)
+  assert.equal(r.json.checked, true)
+  assert.equal(r.json.cap_pct, 40)
+  assert.deepEqual(r.json.over, ['泛电子'])
+  const fe = r.json.themes.find((t) => t.name === '泛电子')
   assert.equal(fe.weight_pct, 43.14)
   assert.equal(fe.level, 'bad')
-  assert.deepEqual(fe.codes, ['002815.SZ'], 'codes 只列「实际持有」的成员，空仓成员不该算进占用')
-  assert.equal(v.warning, '')
+  assert.ok(String(r.json.themes_file).endsWith('themes.json'))
 })
 
-test('themes.json 缺失：不出 H5，但必须显式告警未校验（不得假装合规）', async () => {
+test('themes.json 缺失：展示接口如实标未校验，对比仍无门禁', async () => {
   fs.rmSync(THEMES_FILE)
   try {
-    const r = await call(PAIR)
+    const shown = await callThemes()
+    assert.equal(shown.status, 200)
+    assert.equal(shown.json.checked, false, '缺主题表必须标未校验，不能假装查过')
+    assert.deepEqual(shown.json.themes, [])
+
+    const r = await callCompare(PAIR)
     assert.equal(r.status, 200)
-    assert.ok(!r.json.verdict.gates.some((x) => x.rule === 'H5'), '没有主题表就不该编出 H5')
-    assert.equal(r.json.verdict.theme.rows.length, 0)
-    assert.ok(r.json.warnings.some((w) => /未校验主题集中度/.test(w)), '必须告警：' + JSON.stringify(r.json.warnings))
+    assert.ok(!r.json.verdict.gates.some((x) => x.rule === 'H5'))
+    assert.ok(!r.json.warnings.some((w) => /集中度/.test(w)))
   } finally {
     fs.writeFileSync(THEMES_FILE, JSON.stringify(THEMES), 'utf8')
   }

@@ -586,67 +586,6 @@ function computeThemeExposure(positions, themesDoc, totalAsset) {
   }
 }
 
-// 主题集中度 → 注入各角色的 Markdown 行（纯函数，便于单测断言真实注入文本）。
-// themesFile 只用于报错时告诉人「该补哪个文件」，不参与计算。
-// 主题表缺失/为空时必须显式写「未校验」——宁可报脏也不能假装查过。
-function renderThemeExposure(themesDoc, positions, totalAsset, themesFile) {
-  const where = themesFile || '.dsh-invest/store/themes.json'
-  if (!themesDoc || typeof themesDoc !== 'object') {
-    return ['【主题集中度】主题表缺失（' + where + '），本次未校验——不要假定集中度合规']
-  }
-  const r = computeThemeExposure(positions, themesDoc, totalAsset)
-  if (!r.checked) return ['【主题集中度】主题表为空（' + where + '），本次未校验']
-  const out = []
-  out.push('【主题集中度（上限 ' + r.cap_pct + '%，泛电子=PCB/半导体/被动元件/军工电子 合并口径）】')
-  out.push('| 主题 | 市值 | 权重 | 上限 | 状态 |')
-  out.push('|---|---|---|---|---|')
-  for (const t of r.themes) {
-    if (!t.codes.length) continue
-    const st = t.level === 'bad' ? '⚠ 超 ' + Math.abs(t.over_pct) + 'pp'
-      : (t.level === 'warn' ? '接近上限' : (t.level === 'unknown' ? '未知' : 'ok'))
-    out.push('| ' + t.name + ' | ' + Math.round(t.mv) + ' | ' + (t.weight_pct === null ? '-' : t.weight_pct + '%')
-      + ' | ' + r.cap_pct + '% | ' + st + ' |')
-  }
-  if (r.unclassified.length) {
-    out.push('| 未分类 | - | - | ' + r.cap_pct + '% | ⚠ 待补 themes.json：' + r.unclassified.join(' / ') + ' |')
-  }
-  if (r.over.length) {
-    out.push('⚠ ' + r.over.join('、') + ' 已超 ' + r.cap_pct + '% 主题上限：**新建仓前须先减该主题或改选非该主题标的，该主题标的不得加仓**。')
-  }
-  if (r.unclassified.length) {
-    out.push('⚠ ' + r.unclassified.length + ' 只标的未纳入主题表，集中度可能被低估，判仓位前先补 themes.json。')
-  }
-  return out
-}
-
-// 选股环节的主题预算前置约束（纯函数，便于单测）：海选前就告诉模型「哪些主题已满」，
-// 避免选出一堆注定买不了的标的，再把集中度推到更高。
-function renderThemeBudget(themesDoc, positions, totalAsset, themesFile) {
-  const where = themesFile || '.dsh-invest/store/themes.json'
-  const base = '【主题预算硬约束（先看这条再选股）】同一个主题的候选标的在名单里最多 2 只，且必须按主题分组标注；'
-    + '已触及主题上限的板块，其标的只能作为「替换标的」出现（同时给出卖出同主题哪一只），不得作为新增仓位推荐。'
-  if (!themesDoc || typeof themesDoc !== 'object') {
-    return base + '\n（主题表缺失，' + where + ' 不存在，本次无法给出各主题当前权重——按 40% 上限自行保守判断，并在报告里注明「主题权重未校验」。）'
-  }
-  const exp = computeThemeExposure(positions, themesDoc, totalAsset)
-  if (!exp.checked) {
-    return base + '\n（主题表为空，本次无法给出各主题当前权重——按 40% 上限保守判断，并在报告里注明「主题权重未校验」。）'
-  }
-  const rows = exp.themes.filter((t) => t.codes.length)
-  const hot = rows.filter((t) => t.level === 'bad' || t.level === 'warn')
-  const out = [base]
-  out.push('当前主题占用（上限 ' + exp.cap_pct + '%）：' + rows.map((t) => t.name + ' ' + t.weight_pct + '%').join(' / '))
-  if (hot.length) {
-    out.push('⚠ 已超限：' + exp.over.join('、') + '——这些主题的标的**不得作为新建仓推荐**，只能进「替换建议（先减同主题的哪一只）」，或直接排除。')
-  } else {
-    out.push('当前没有主题超限；但名单若集中同一主题 3 只以上，等于变相加仓，同样违反纪律。')
-  }
-  if (exp.unclassified.length) {
-    out.push('⚠ 账本有 ' + exp.unclassified.length + ' 只标的未归入主题表：' + exp.unclassified.join(' / ') + '，实际集中度可能更高。')
-  }
-  return out.join('\n')
-}
-
 // 账本持仓的计算列（权重口径唯一来源）。权重分母：现金 + Σ市值 优先（随刷新现价一起动），
 // 缺现金或全部取不到现价时回退导入快照 total_asset。与 web/src/holdings.ts 的
 // holdingsTotalAsset 同一口径——改这里就要同步改那里，否则界面与提示词又是两个权重。
@@ -680,4 +619,4 @@ function recalcPositions(positions, account) {
   }))
 }
 
-export { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, renderThemeExposure, renderThemeBudget, recalcPositions }
+export { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions }

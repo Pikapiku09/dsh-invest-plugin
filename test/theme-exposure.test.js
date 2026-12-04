@@ -2,7 +2,7 @@
 // 运行：node --test test/theme-exposure.test.js
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { computeThemeExposure, renderThemeExposure, renderThemeBudget } = require('../src/lib/pure.js')
+const { computeThemeExposure } = require('../src/lib/pure.js')
 
 // 与真实账本同一口径（2026-11-27 11:20 的 持仓.json）
 const TOTAL = 110958.27
@@ -122,51 +122,11 @@ test('members：未持有的成员也要能反查主题（空仓股同样要过�
   assert.deepEqual(r.themes.find((t) => t.name === '泛电子').codes, ['002815.SZ'])
 })
 
-// ---- renderThemeExposure：断言真正注入给各角色的文本 ----
-test('注入文本：泛电子超限行 + 告警句，未持仓主题不出现', () => {
-  const lines = renderThemeExposure(DOC, LEDGER, TOTAL, 'X/themes.json')
-  const text = lines.join('\n')
-  assert.ok(text.includes('| 泛电子 | 53623 | 48.33% | 40% | ⚠ 超 8.33pp |'), text)
-  assert.ok(text.includes('| 军工卫星 | 23270 | 20.97% | 40% | ok |'), text)
-  assert.ok(text.includes('⚠ 泛电子 已超 40% 主题上限'), text)
-  assert.ok(text.includes('该主题标的不得加仓'), text)
-  assert.ok(!text.includes('| 电力公用 |'), '未持仓主题不应出现在表里')
-  assert.ok(!text.includes('未分类'), '全部归好类时不该有未分类行')
-})
-
-test('注入文本：主题表缺失/为空必须明说未校验', () => {
-  assert.ok(renderThemeExposure(null, LEDGER, TOTAL, 'X/themes.json').join('')
-    .includes('主题表缺失（X/themes.json），本次未校验——不要假定集中度合规'))
-  const empty = renderThemeExposure({ themes: {} }, LEDGER, TOTAL, 'X/themes.json').join('')
-  assert.ok(empty.includes('主题表为空（X/themes.json），本次未校验'))
-})
-
-test('注入文本：未分类标的单独成行并提示可能低估', () => {
-  const pos = LEDGER.concat([{ code: '999999.SZ', market_value: 1000 }])
-  const text = renderThemeExposure(DOC, pos, TOTAL, 'X/themes.json').join('\n')
-  assert.ok(text.includes('| 未分类 | - | - | 40% | ⚠ 待补 themes.json：999999.SZ |'), text)
-  assert.ok(text.includes('集中度可能被低估'), text)
-})
-
-// ---- renderThemeBudget：选股环节的前置硬约束 ----
-test('选股预算：列出当前占用并点名超限主题', () => {
-  const text = renderThemeBudget(DOC, LEDGER, TOTAL, 'X/themes.json')
-  assert.ok(text.includes('【主题预算硬约束（先看这条再选股）】'), text)
-  assert.ok(text.includes('同一个主题的候选标的在名单里最多 2 只'), text)
-  assert.ok(text.includes('当前主题占用（上限 40%）：泛电子 48.33% / 军工卫星 20.97%'), text)
-  assert.ok(text.includes('⚠ 已超限：泛电子'), text)
-  assert.ok(text.includes('不得作为新建仓推荐'), text)
-})
-
-test('选股预算：主题表缺失必须降级为「自证未校验」而非沉默', () => {
-  const text = renderThemeBudget(null, LEDGER, TOTAL, 'X/themes.json')
-  assert.ok(text.includes('主题表缺失，X/themes.json 不存在'), text)
-  assert.ok(text.includes('主题权重未校验'), text)
-})
-
-test('选股预算：未分类标的要在选股前就提醒', () => {
-  const pos = LEDGER.concat([{ code: '999999.SZ', market_value: 1000 }])
-  const text = renderThemeBudget(DOC, pos, TOTAL, 'X/themes.json')
-  assert.ok(text.includes('账本有 1 只标的未归入主题表：999999.SZ'), text)
+// ---- 回归：集中度渲染函数已按用户要求退出分析环节（2026-12-04），只保留展示用的 computeThemeExposure ----
+test('pure 不再导出 renderThemeExposure / renderThemeBudget', () => {
+  const pure = require('../src/lib/pure.js')
+  assert.equal(pure.renderThemeExposure, undefined)
+  assert.equal(pure.renderThemeBudget, undefined)
+  assert.equal(typeof pure.computeThemeExposure, 'function', '展示接口仍要用它')
 })
 

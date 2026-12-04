@@ -313,6 +313,8 @@ async function loadHoldings(withFeedback = false): Promise<void> {
     const data = await api.holdings();
     if (serial !== holdingsSerial) return; // 已有更新的请求在跑，丢弃这次结果
     state.holdings = data;
+    // 集中度只做展示：拿不到就留 null，面板自己说明「未获取」，绝不影响账本本身
+    try { state.holdingsThemes = await api.holdingsThemes(); } catch { state.holdingsThemes = null; }
     if (withFeedback) {
       const count = data?.positions?.length || 0;
       const stamp = data?.updated_at ? formatDateTime(data.updated_at, true) : '未知';

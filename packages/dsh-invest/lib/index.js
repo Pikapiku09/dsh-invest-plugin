@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, renderThemeExposure, renderThemeBudget, recalcPositions } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
@@ -500,7 +500,7 @@ function apply(ctx, config) {
   // 「悟道」条目库：交易心得 / 复盘沉淀，跑流水线时按角色注入（写前留一份 .bak 供手救）
   const DAO_FILE = BASE_DIR + "/.dsh-invest/store/dao.json"
   const DAO_BAK_FILE = BASE_DIR + "/.dsh-invest/store/dao.bak.json"
-  // 主题分类表：把「板块集中度 40%」从提示词自觉变成可计算的门禁依据（一票可属多主题）
+  // 主题分类表：只用于持仓工作区的集中度展示（2026-12-04 起不再当门禁依据；一票可属多主题）
   const THEMES_FILE = BASE_DIR + "/.dsh-invest/store/themes.json"
 
   // 主题分类表（.dsh-invest/store/themes.json）：读取失败返回 null，由调用方显式报「未校验」
@@ -512,10 +512,8 @@ function apply(ctx, config) {
       return (d && typeof d === "object") ? d : null
     } catch (e) { return null }
   }
-  // 主题集中度 → Markdown 段（实现在 pure.js 的 renderThemeExposure，便于单测断言真实注入文本）
-  const formatThemeExposure = (doc, positions, totalAsset) => renderThemeExposure(doc, positions, totalAsset, THEMES_FILE)
-
   // 读取账本 → 紧凑 Markdown 摘要（不存在/损坏时返回空串，绝不阻断流水线）
+  // 主题集中度已按用户要求退出分析环节（2026-12-04）：这里不再注入，只在持仓工作区展示。
   const readHoldingsBlock = async () => {
     const fs = hostService(ctx, "fs")
     if (fs === undefined) return ""
@@ -548,8 +546,6 @@ function apply(ctx, config) {
             + " | " + f(p.status) + "/" + f(p.stop) + " | " + String(p.note || "").replace(/\n/g, " ").slice(0, 60) + " |")
         }
       }
-      // 主题集中度：放在「账本使用规则」之前，让所有角色先看到集中度事实，再读使用规则
-      out.push(...formatThemeExposure(await readThemesDoc(), list, acc.total_asset))
       out.push("【账本使用规则】① 本账本只记录用户与 AI 确认过的实盘/纸面持仓，**不含 LihuQuantify 模拟盘（短线池）数据**，严禁把量化系统的模拟盘数字混进来；② 凡涉及个股/组合/加减仓/复盘，先按上表核对：是否已持有、成本与浮盈亏、止损位、仓位占比（数量×现价÷总资产）；③ 结论必须区分「已持有（加仓/减仓/持有）」与「新建仓」，账本外的标的按空仓处理；④ 用户在对话中口述持仓变动时，必须用 pwsh 执行 python \"" + BASE_DIR + "/scripts/holdings.py\" add/update 落账；⑤ 账本与用户口述冲突时以用户为准并明确提示差异，严禁编造账本外的持仓数字。")
       return out.join("\n")
     } catch (e) { return "" }
@@ -573,14 +569,7 @@ function apply(ctx, config) {
       + "当前持仓：" + list + "。\n"
       + "若某只已持有标的确实质地极佳，最多在报告末尾用「【已持有·不入选】代码 名称 一句话理由」单独列出（供参考），**不得**计入候选池、评分与买入计划。"
   }
-  // 选股环节的主题预算前置约束：海选前就告诉模型「哪些主题已满」，避免选出注定买不了的标的
-  const themeBudgetLine = async () => {
-    const doc = await readThemesDoc()
-    const ledger = await readHoldingsDoc()
-    const acc = (ledger && ledger.account) || {}
-    const list = Array.isArray(ledger && ledger.positions) ? ledger.positions : []
-    return renderThemeBudget(doc, list, acc.total_asset, THEMES_FILE)
-  }
+  // 主题预算硬约束已按用户要求移除（2026-12-04）：集中度不再干涉选股，只在持仓工作区展示。
 
   // P3：读取结构化结论事件日志（invest_run 每次运行追加）
   const readConclusionRecords = async () => {
@@ -610,7 +599,9 @@ function apply(ctx, config) {
   // P3：按问题中的代码（组合问题则按账本）注入最近一条历史结论，并强制做差异分析
   const readHistoryBlock = async (question, context, mode) => {
     let codes = extractInvestCodes(String(question || "") + " " + String(context || ""))
-    if (!codes.length && /持仓|组合|复盘|波段|总判断|all/i.test(String(question || "") + " " + String(mode || ""))) {
+    // 全市场海选（mode=选股）不注入任何持仓信息：连「按账本取上次结论」这条回退也要关掉，
+    // 否则海选模板问题里的「总判断」字样会把持仓代码和历史结论带进四个阶段（2026-12-04 用户决定）。
+    if (!codes.length && mode !== "选股" && /持仓|组合|复盘|波段|总判断|all/i.test(String(question || "") + " " + String(mode || ""))) {
       const fs = hostService(ctx, "fs")
       if (fs !== void 0) {
         try {
@@ -3014,7 +3005,7 @@ function apply(ctx, config) {
     { id: "morning-news", name: "早盘异动", description: "隔夜消息与大盘 → 影响标的行情", mode: "消息", roles: ["消息", "选股"], preset: "fast", needsCode: false, placeholder: "", question: "扫描隔夜消息、政策、大盘情绪及持仓/近期关注标的异动，随后补充受影响标的的最新行情与相对强弱，按可信度和影响排序。{input}" },
     { id: "swing-weekly", name: "波段周检", description: "双池准入复核 → 纸面决策（v3.0）", mode: "波段池", roles: ["波段", "总判断"], sequence: ["波段", "总判断"], preset: "inherit", needsCode: false, placeholder: "", question: "执行本周波段池周检（纪律 v3.0，状态 S1 纸面前向验证：只记纸面虚拟买卖点，不投入任何资金，输出一律标【纸面】）：\n① 读取 .dsh-invest/波段池_持仓.md 台账；\n② 按**所属池**逐一复核准入——反转池 R：R1 估值分位（近 3 年日历窗 PE/PB ≤30%）/ R2 周线止跌 / R3 基本面不恶化；动量池 M：M1 周收盘站上 30 周线且 20 周线斜率≥0 / M2 突破周量≥前 4 周均量 1.5 倍 / M3 收盘距 30 周线≤+35%；\n③ 逐只给纸面指令（继续持有/加仓≤1次/减仓/清仓/移出观察/换池），并校验高价股硬闸 P_max=单票上限%×总资产÷100（反转池 20%、动量池 15%），股价超限即不可建仓，禁止用\"只买一手\"绕过；\n④ 对拟持有标的给出三行模板（买入理由/失效条件/时间盒）与赔率=(目标−成本)/(成本−止损)，赔率<3:1 一律挂观察；\n⑤ 更新台账，并把本次周检写入「周检记录」；\n⑥ 最后尝试推送 NAS：powershell -File E:\\Dsh_WorkSapce\\Dify_Agents\\scripts\\swing-weekly.ps1（NAS 离线时脚本自动降级为本地镜像，失败不得阻断周检）。\n纪律：出场取「或」——−15% 硬止损 / 动量池周收盘破 30 周线 / 自峰值回撤 20% / 满 126 交易日收割；反转池用逻辑止损+估值止损替代趋势止损；严禁固定百分比移动止盈；持仓合计≤4 只；每月最多 1 次调仓。{input}" },
     { id: "watch-daily", name: "观察仓日检", description: "观察仓批量刷新 → 触发者逐只判断是否买入（默认每日自动）", mode: "个股", roles: ["深度", "总判断"], sequence: ["深度", "总判断"], preset: "balanced", needsCode: false, placeholder: "", question: "执行观察仓日检：只处理标的档案中 state=观察 的标的，不重跑全市场选股。\n① 用 pwsh 读取台账 " + BASE_DIR + "/.dsh-invest/store/watchlist.json（关键字段：code/name/state、watch.buy_low/buy_high/ideal_buy/stop/invalidate_if/thesis、monitor.current_price）；台账不存在或观察仓为空时，直接说明「观察仓为空」并结束，不要改跑全市场选股。\n② 对每只用 Tushare 日线（daily，最近 60 个交易日）+ 最新价格复核：现价是否已进入买入区间、原买入逻辑（thesis）是否仍成立、失效条件（invalidate_if）是否已被触发。\n③ 每只结论只给一个立场，六态全用、并写清执行含义：**看多**=计划买入（即「可买」，给建议买入价、首批股数、止损、赔率=(目标−成本)/(成本−止损)）/ **观察**=等触发（给等待价与触发条件）/ **持有**=已持有，不新买 / **减仓**=只减不加 / **离场**=清仓不买 / **拒绝**=原计划失效、建议移出观察。\n④ 多只可买时按赔率排序，并校验仓位约束：单票≤25%、单日新增≤总仓位 50%；赔率<3:1 一律归入继续观察。\n⑤ 报告按六态分组（看多可买 / 观察等待 / 持有 / 减仓 / 离场 / 拒绝），先给结论表再给理由，全文不超过 1000 字。\n⑥ 每只标的各输出一行【结论结构化】JSON（code/stance/target/stop/watch_until/trigger/thesis/invalidate_if）：stance 取 看多/观察/持有/减仓/离场/拒绝；watch_until 为 YYYY-MM-DD 观察期限；trigger 为结构化触发条件 {kind, low, high, reference}，kind 取 zone（买区 low/high）或 pullback_confirm（另带突破参考位 reference），无可靠触发条件时 trigger 置 null，不得编造。\n{input}" },
-    { id: "market-screen-full", name: "海选·全流程", description: "选股 → 消息核验 → 深度 → 总判断（四角色严格串行）", mode: "选股", roles: ["选股", "消息", "深度", "总判断"], sequence: ["选股", "消息", "深度", "总判断"], preset: "balanced", needsCode: false, placeholder: "", question: "全市场海选全流程（四阶段严格串行，每层只做自己那段，不要重复上游已取的数据）：\n【只要新标的】候选池必须排除账户当前持仓（已持有标的不得进入候选、评分与买入计划）。\n① 选股：扫全市场，候选池 ≤8 只，逐只给评分/入场区间/止损/建议仓位（单票≤25%）。\n② 消息：只针对这 ≤8 只候选及其所属主线做定向消息核验（催化、风险、情绪阶段），显式标注「消息面无支撑」的标的；只做信息整理，不给买卖结论。\n③ 深度：只对评分最高的 3-4 只做技术/资金/财务深度诊断，给出失效条件；不要展开未被选中的标的。\n④ 总判断：在组合层面给出最终 ≤3 只的优先级排序、仓位分配、相关性与调仓顺序（结合当前持仓避免重复暴露），并说明与上次结论的差异。{input}" },
+    { id: "market-screen-full", name: "海选·全流程", description: "选股 → 消息核验 → 深度 → 总判断（四角色严格串行）", mode: "选股", roles: ["选股", "消息", "深度", "总判断"], sequence: ["选股", "消息", "深度", "总判断"], preset: "balanced", needsCode: false, placeholder: "", question: "全市场海选全流程（四阶段严格串行，每层只做自己那段，不要重复上游已取的数据）：\n【只要新标的】候选池只放新建仓机会；本轮不提供任何持仓信息，也不要分析已持有标的。\n① 选股：扫全市场，候选池 ≤8 只，逐只给评分/入场区间/止损/建议仓位（单票≤25%）。\n② 消息：只针对这 ≤8 只候选及其所属主线做定向消息核验（催化、风险、情绪阶段），显式标注「消息面无支撑」的标的；只做信息整理，不给买卖结论。\n③ 深度：只对评分最高的 3-4 只做技术/资金/财务深度诊断，给出失效条件；不要展开未被选中的标的。\n④ 总判断：在组合层面给出最终 ≤3 只的优先级排序、仓位分配、相关性与调仓顺序，并说明与上次结论的差异。{input}" },
   ]
   const jobStore = Object.create(null)
   const jobOrder = []
@@ -4194,20 +4185,7 @@ function apply(ctx, config) {
     }
     return out
   }
-  // 主题集中度门禁：表缺失/未校验 → 不通过；所属主题已达上限 → 不通过（多主题取最严）
-  const themeCheckOf = (code, exposure) => {
-    if (!exposure || !exposure.checked) return { ok: false, reason: "主题集中度未校验（缺 themes.json 或主题表为空）" }
-    const names = (exposure.members && exposure.members[String(code || "").toUpperCase()]) || []
-    if (!names.length) return { ok: false, reason: "标的不在任何主题内，无法校验集中度" }
-    for (const name of names) {
-      const row = (exposure.themes || []).find((t) => t.name === name)
-      if (!row || row.weight_pct === null || row.cap_pct === null) continue
-      if (row.weight_pct >= row.cap_pct) {
-        return { ok: false, reason: "主题「" + name + "」已占 " + row.weight_pct + "%，达上限 " + row.cap_pct + "%：同主题取最严值" }
-      }
-    }
-    return { ok: true, reason: "" }
-  }
+  // 主题集中度门禁已按用户要求移除（2026-12-04）：集中度只做展示，不拦任何买入动作。
   // 市场节奏（P2）：上证指数日线 → 上行/下行/震荡/未知 → 节奏档。
   // 取数失败或陈旧一律「未知」：宁可少做，也不把未知当中性放行。
   const DECISION_REGIME = { "上行": "进攻", "震荡": "中性", "下行": "防御", "未知": "未知" }
@@ -4348,7 +4326,6 @@ function apply(ctx, config) {
       const sh = liveNum(p.shares)
       return sh !== null && sh > 0
     })
-    const exposure = computeThemeExposure(positions, await readThemesDoc(), totalAsset)
     const intents = latestIntentBySignature(await readDecisionRecords())
     const nowIso = now.toISOString()
     const items = []
@@ -4377,8 +4354,6 @@ function apply(ctx, config) {
       if (triggerObj && triggerObj.kind === "pullback_confirm" && (triggerObj.reference === null || triggerObj.reference === void 0 || triggerObj.reference === "")) {
         manualChecks["确认突破参考位"] = false
       }
-      const themeCheck = themeCheckOf(code, exposure)
-      manualChecks["主题集中度"] = themeCheck.ok
       const result = evaluateAction({
         item: { code, name: it.name || code },
         conclusion,
@@ -4391,7 +4366,6 @@ function apply(ctx, config) {
         userDecision,
       })
       const reasons = result.reasons.slice()
-      if (!themeCheck.ok && themeCheck.reason) reasons.push(themeCheck.reason)
       // 看空立场（减仓/离场/拒绝）不因价格落进买区就变可买：只能维持计划失效，等重新研究。
       // 注意这段只是「计划处置」；看空是否可见由下面的 researchStance 独立决定，不受 blockers 影响。
       const bearish = BEARISH_STANCE_SET.has(String(conclusion.stance || ""))
@@ -4954,24 +4928,7 @@ function apply(ctx, config) {
       if (sh === null || sh <= 0) continue
       heldMap.set(code, p)
     }
-    // H5 主题集中度：把「泛电子已占 48%」从口头纪律变成门禁（themes.json 缺失时降级为告警，绝不假装查过）
-    const themeDoc = await readThemesDoc()
-    const themeExp = themeDoc
-      ? computeThemeExposure(Array.isArray(ledger && ledger.positions) ? ledger.positions : [], themeDoc, totalAsset)
-      : null
-    const themeOfCode = new Map()
-    if (themeExp && themeExp.checked) {
-      // 用 members（含未持有成员）反查：否则「空仓但属于已满主题」的标的会被全部放过
-      const themeRows = new Map()
-      for (const t of themeExp.themes) themeRows.set(t.name, t)
-      for (const code of Object.keys(themeExp.members || {})) {
-        const rowsHit = (themeExp.members[code] || []).map((n) => themeRows.get(n)).filter(Boolean)
-        if (rowsHit.length) themeOfCode.set(code, rowsHit)
-      }
-    }
-    const themeWarning = (!themeDoc || !themeExp || !themeExp.checked)
-      ? "主题表缺失或为空（" + THEMES_FILE + "），本次未校验主题集中度——不要假定组合集中度合规"
-      : ""
+    // H5 主题集中度门禁已按用户要求移除（2026-12-04）：集中度只做展示，不参与对比判定。
     const concl = await liveLatestConclusions(codes)
     const stocks = []
     for (const s of (pack.stocks || [])) {
@@ -5087,15 +5044,6 @@ function apply(ctx, config) {
       if (p.invalidate_if) {
         gates.push({ code: s.code, name: s.name, rule: "H2", level: "info", text: "失效条件（需人工核对是否已触发）：" + p.invalidate_if })
       }
-      for (const t of (themeOfCode.get(String(s.code || "").toUpperCase()) || [])) {
-        if (t.level !== "bad") continue
-        gates.push({
-          code: s.code, name: s.name, rule: "H5", level: p.held ? "warn" : "bad",
-          text: p.held
-            ? "所属主题「" + t.name + "」已占 " + liveFmt(t.weight_pct, 1) + "%（上限 " + t.cap_pct + "%），该主题标的不得加仓"
-            : "所属主题「" + t.name + "」已占 " + liveFmt(t.weight_pct, 1) + "%，超 " + t.cap_pct + "% 上限；新建仓会进一步集中，先减该主题或改选非该主题标的",
-        })
-      }
       if (p.stop_conflict) {
         gates.push({ code: s.code, name: s.name, rule: "STOP", level: "info", text: "止损建议偏离：" + p.stop_conflict_note + "（执行口径以档案为准）" })
       }
@@ -5110,20 +5058,11 @@ function apply(ctx, config) {
       stocks,
       verdict: {
         dims, score, tied, gates,
-        theme: themeExp && themeExp.checked
-          ? {
-            cap_pct: themeExp.cap_pct,
-            over: themeExp.over,
-            warning: themeWarning,
-            rows: themeExp.themes.filter((t) => t.codes.length)
-              .map((t) => ({ name: t.name, weight_pct: t.weight_pct, level: t.level, codes: t.codes })),
-          }
-          : { cap_pct: 40, over: [], warning: themeWarning, rows: [] },
         summary_hint: (tied ? "六维打平（" : "维度胜场：") + dimSummary + (tied ? "）" : "") +
           (leader && !tied ? "，" + leader.name + " 领先" : "") +
           (gates.filter((g) => g.level !== "info").length ? "；" + gates.filter((g) => g.level !== "info").length + " 条硬约束需先处理" : ""),
       },
-      warnings: (pack.warnings || []).concat(themeWarning ? [themeWarning] : []),
+      warnings: (pack.warnings || []),
     }
   }
   const appendCompareLog = async (rec) => {
@@ -5174,16 +5113,8 @@ function apply(ctx, config) {
     let answerError = null
     if (!(body && body.withAnswer === false)) {
       const lines = []
-      const themeInfo = (facts && facts.verdict && facts.verdict.theme) || { cap_pct: 40, rows: [], over: [], warning: "" }
       lines.push("你是 A 股同口径对比助手。只依据下方【同口径事实】作答：禁止新增、换算、推测任何未给出的数字；缺失一律写「—（待核实）」。")
-      lines.push("硬性纪律（用户的）：① 单票权重上限 " + COMPARE_WEIGHT_CAP + "%；② 赔率=(目标−现价)/(现价−生效止损)，< " + COMPARE_MIN_ODDS + ":1 不建仓；③ 失效条件只有用户能最终认定，你只能引用原文提示；④ 主题集中度上限 " + themeInfo.cap_pct + "%（泛电子=PCB/半导体/被动元件/军工电子合并计算），已超限的主题只能减不能加。")
-      if (themeInfo.rows && themeInfo.rows.length) {
-        lines.push("【主题占用（上限 " + themeInfo.cap_pct + "%）】" + themeInfo.rows
-          .map((r) => r.name + " " + r.weight_pct + "%" + (r.level === "bad" ? "⚠超限" : (r.level === "warn" ? "接近上限" : "")))
-          .join(" / ")) 
-      } else if (themeInfo.warning) {
-        lines.push("【主题占用】" + themeInfo.warning)
-      }
+      lines.push("硬性纪律（用户的）：① 单票权重上限 " + COMPARE_WEIGHT_CAP + "%；② 赔率=(目标−现价)/(现价−生效止损)，< " + COMPARE_MIN_ODDS + ":1 不建仓；③ 失效条件只有用户能最终认定，你只能引用原文提示。")
       lines.push("输出五段，总长 ≤600 字，不要复述整张表：")
       lines.push("① 结论卡：一句话（选谁／都不选／先解决持仓超限），点明触发几条硬约束。")
       lines.push("② 维度解读：价格位置、趋势动量、资金、估值、质量、计划与赔率，各一句并带数字。")
@@ -6104,6 +6035,22 @@ function apply(ctx, config) {
           const raw = await fs.readText(await fs.resolve(HOLDINGS_FILE))
           writeJson(res, 200, JSON.parse(raw))
         } catch (e) { writeJson(res, 200, { none: true }) }
+      },
+    },
+    {
+      // 主题集中度：只做展示（2026-12-04 起不再参与任何分析、选股或买入闸门）
+      kind: "exact",
+      path: "/dsh-invest/api/holdings/themes",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const ledger = await readHoldingsDoc()
+          const acc = (ledger && ledger.account) || {}
+          const positions = Array.isArray(ledger && ledger.positions) ? ledger.positions : []
+          const exp = computeThemeExposure(positions, await readThemesDoc(), Number(acc.total_asset))
+          writeJson(res, 200, Object.assign({ themes_file: THEMES_FILE }, exp))
+        } catch (e) { writeJson(res, 500, { error: String(e && e.message ? e.message : e).slice(0, 200) }) }
       },
     },
     {
@@ -7723,11 +7670,13 @@ function apply(ctx, config) {
         ? "【已缓存锚定】真实最新交易日 = " + anchor + "（由流水线缓存提供，跳过 index_daily 锚定步骤，直接按此日期取数）"
         : "【交易日缓存为空】按日期锚定铁律完成 index_daily 锚定后，用 pwsh 执行 node -e 把 JSON {\"date\":\"" + localYmd() + "\",\"trade_date\":\"你的锚定结果YYYYMMDD\"} 写入 " + TRADE_CACHE + "（目录不存在先创建），供本日后续运行复用") + "\n" + realtimeLine
       const history = []
-      const holdingsBlock = await readHoldingsBlock()
-      // 选股环节：把持仓表换成「硬排除清单」，避免海选把已持有标的当新机会重复分析；
+      // 全市场海选（mode=选股）：四个阶段都不注入任何持仓信息——不读账本、不给排除清单，
+      // 也不让角色自己去读 持仓.json（用户 2026-12-04 决定：海选只分析新股）。
+      const screeningOnly = mode === "选股"
+      const holdingsBlock = screeningOnly ? "" : await readHoldingsBlock()
+      // 选股环节：把持仓表换成「硬排除清单」，避免把已持有标的当新机会重复分析；
       // 深度/总判断/波段仍注入完整账本（需要成本、仓位、止损来做仓位与加减仓判断）。
-      const screeningExclusion = heldExclusionLine(await readHeldPositions())
-      const themeBudget = await themeBudgetLine()
+      const screeningExclusion = screeningOnly ? "" : heldExclusionLine(await readHeldPositions())
       const historyBlock = await readHistoryBlock(question, context, mode)
       // 公众号日报（全民操盘手预测图 / 投资明见技术分析）：外部观点，注入所有角色作辅助参考
       const wechatBrief = trend.trendBrief(trendPinned)
@@ -7748,9 +7697,9 @@ function apply(ctx, config) {
         if (marketBlock) parts.push(marketBlock)
         // 「悟道」纪律放在账本/历史之前：后面这些块又长又多，纪律排在后段容易被模型忽略
         if (daoBlocks[s.code]) parts.push(daoBlocks[s.code])
+        if (screeningOnly) parts.push("【本轮为全市场海选·只看新标的】不注入、也不读取任何持仓账本与标的档案（不要执行 holdings.py、不要读 持仓.json）；只分析新建仓机会。")
         if (s.code === "选股" && screeningExclusion) parts.push(screeningExclusion)
         else if (holdingsBlock) parts.push(holdingsBlock)
-        if (s.code === "选股" && themeBudget) parts.push(themeBudget)
         if (wechatBrief) parts.push(wechatBrief)
         if (historyBlock) parts.push(historyBlock)
         if (allCharts.size) {
