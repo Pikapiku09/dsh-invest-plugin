@@ -94,7 +94,7 @@ function stopReviewRow(item: StopReviewRecord, code: string): string {
 
 /**
  * 标的档案里的「止损人工复核」：只记录「为什么不按机械止损」，绝不修改 position.stop。
- * signature 来自今日行动卡（服务端按同一公式生成）；拿不到就不给提交入口，免得落一条对不上计划的记录。
+ * signature 来自服务端的行动判定（/decisions，与原今日行动卡同一公式）；拿不到就不给提交入口，免得落一条对不上计划的记录。
  */
 export function renderStopReviewBlock(
   items: StopReviewRecord[] | null | undefined,
@@ -115,7 +115,7 @@ export function renderStopReviewBlock(
       + '<label class="watch-field"><span>复核日（必填）</span><input data-field="stop-review-until" data-code="' + escapeHtml(code) + '" data-stop-review-field="reviewUntil" type="text" inputmode="numeric" value="' + escapeHtml(String(draft.reviewUntil || '')) + '" placeholder="YYYY-MM-DD" /></label>'
       + '<div class="stop-review-actions"><button class="button button-primary" data-action="stop-review-create" data-code="' + escapeHtml(code) + '"' + (opts.saving ? ' disabled' : '') + '>' + (opts.saving ? '提交中…' : '记录人工复核') + '</button>'
       + '<small class="muted">只记录复核理由与新失效条件；止损价仍由你手动改，系统不会自动改档案。</small></div></div>'
-    : '<p class="muted compact">该标的今日没有行动卡计划标识（签名），先在概览刷新今日行动卡再回来记录；不伪造计划标识。</p>';
+    : '<p class="muted compact">该标的今日没有计划标识（签名），先点右上角「刷新数据」（或重新打开工作台）再回来记录；不伪造计划标识。</p>';
   const notice = opts.notice ? '<div class="inline-note">' + escapeHtml(opts.notice) + '</div>' : '';
   const error = formError ? '<div class="inline-warning">' + escapeHtml(formError) + '</div>' : '';
   return '<section class="panel stop-review-panel">'

@@ -468,7 +468,10 @@ function apply(ctx, config) {
         if (await fsp.access(to).then(() => true).catch(() => false)) continue
         const body = await fsp.readFile(from, "utf8").catch(() => "")
         if (!body) continue
-        await fsp.writeFile(to, body, "utf8")
+        // 先写临时文件再 rename：并发读者（子代理/验收测试）不会拿到半截脚本
+        const tmp = to + ".tmp-" + process.pid
+        await fsp.writeFile(tmp, body, "utf8")
+        await fsp.rename(tmp, to)
         copied.push(name)
       }
     } catch (e) {

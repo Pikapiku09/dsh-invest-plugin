@@ -508,6 +508,8 @@ export function renderOverview(state: AppState): string {
   // 概览第一屏给「现在怎么样了」（盘中盯盘），其次才是「上次分析」。
   // 行业暴露面板已移除：热力快照从未生成过，且 4 只持仓里 2 只是 ETF 无行业分类，
   // 面板长期停在一句「跑脚本生成快照」的提示上，占位置不产生信息。API 与生成脚本保留备用。
-  // 第一屏：今日行动（要不要动）→ 盘中盯盘（现在怎么样）→ 上次分析（最近判断）→ 最近运行（追溯）
-  return header + warning + renderStopReviewDue(state.stopReviews) + renderDecisionPanel(state) + livePanel(state) + lastAnalysis + recentRuns;
+  // 第一屏：市场节奏（能不能加仓）→ 盘中盯盘（现在怎么样）→ 上次分析（最近判断）→ 最近运行（追溯）
+  // 今日行动卡已按用户要求从概览移除（2026-12-04）：判定接口与 renderDecisionPanel 保留，
+  // 标的档案的止损人工复核仍靠它给的计划签名（plan_signature）才能提交。
+  return header + warning + renderStopReviewDue(state.stopReviews) + renderMarketStrip(state.decisions?.market) + livePanel(state) + lastAnalysis + recentRuns;
 }

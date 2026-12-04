@@ -62,9 +62,10 @@ test('止损复核区块：按代码过滤、显示状态、给出新建与标�
   assert.doesNotMatch(html, /修改止损/);
 });
 
-test('止损复核区块：没有计划标识时不伪造，提示先刷新行动卡', () => {
+test('止损复核区块：没有计划标识时不伪造，提示先刷新数据', () => {
   const html = renderStopReviewBlock([], '600519.SH', { signature: '', draft: {} });
-  assert.match(html, /今日行动卡/);
+  assert.match(html, /计划标识/);
+  assert.match(html, /刷新数据/);
   assert.doesNotMatch(html, /data-action="stop-review-create"/);
 });
 

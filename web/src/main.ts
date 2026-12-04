@@ -15,6 +15,7 @@ import { stopReviewFormError } from './p2-view';
 import { closeReader, initialiseReader, openMarkdown, openReport } from './reader';
 import { hydrateCharts } from './markdown';
 import { recordsForCode, reportForRun } from './selectors';
+import { isEditingFormControl } from './render-guard';
 import { allRunRows } from './run-history';
 import { emptyManualPosition, daoDraftFromEntry, emptyDaoDraft, DEFAULT_ASK_SUGGESTIONS, persistAskSuggestions, persistAskThreads, persistDaoThread, state, TEMPLATE_ORDER_STORE, DAO_KINDS } from './state';
 import { normalizeDistillPayload } from './dao-distill';
@@ -2217,7 +2218,7 @@ async function refreshAll(): Promise<void> {
   if (state.refreshing) return;
   state.refreshing = true;
   render();
-  const jobs: Promise<void>[] = [loadIndex(), loadHoldings(), loadWatchlist(), loadWatchDaily()];
+  const jobs: Promise<void>[] = [loadIndex(), loadHoldings(), loadWatchlist(), loadWatchDaily(), loadDecisions(true)];
   if (state.view === 'tasks') { jobs.push(loadTemplates(), loadJobs()); }
   if (state.view === 'model-settings') jobs.push(loadModelSettings());
   if (state.view === 'strategy-health') jobs.push(loadStrategyHealth(true));
@@ -3102,6 +3103,14 @@ function syncAfterJobDone(): Promise<void> {
   return postJobSyncChain;
 }
 
+// 任务轮询期间不打断正在操作的表单：render() 是整页 innerHTML 重绘，会把打开着的下拉框/
+// 输入框整个换掉，选中的值还没触发 change 就被销毁——模型设置页因此表现为「改不了模型、
+// 页面一直在刷新」。焦点在表单控件上时只更新数据，等焦点离开再补一次重绘。
+let deferredRender = false;
+function editingFormControl(): boolean {
+  return isEditingFormControl(document.activeElement, viewElement);
+}
+
 async function pollJob(id: string): Promise<void> {
   if (pollingJobs.has(id)) return;
   pollingJobs.add(id);
@@ -3112,7 +3121,8 @@ async function pollJob(id: string): Promise<void> {
       try {
         const job = await api.job(id);
         failures = 0;
-        mergeJob(job); render();
+        mergeJob(job);
+        if (editingFormControl()) deferredRender = true; else render();
         if (job.status === 'done') {
           toast('分析已完成，正在重建索引并归档报告。', 'success');
           cacheRecentJobs(state.jobs);
@@ -3130,6 +3140,16 @@ async function pollJob(id: string): Promise<void> {
     }
   } finally { pollingJobs.delete(id); }
 }
+
+// 焦点离开表单后补上被推迟的重绘（focusout 时 activeElement 可能仍是旧节点，等一拍再判断）
+document.addEventListener('focusout', () => {
+  if (!deferredRender) return;
+  window.setTimeout(() => {
+    if (!deferredRender || editingFormControl()) return;
+    deferredRender = false;
+    render();
+  }, 0);
+});
 
 /** 取消任务：排队中的摘出队列，运行中的立刻中断（当前阶段终止，结果不归档） */
 async function cancelJob(id: string): Promise<void> {

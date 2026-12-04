@@ -133,8 +133,9 @@ export function renderTasks(state: AppState): string {
   const liveText = activeCount
     ? `运行 ${meta.running} · 排队 ${meta.queued}${concurrency ? ` · 并发上限 ${concurrency}` : ''}`
     : concurrency > 1 ? `执行器空闲 · 最多并发 ${concurrency}` : '执行器空闲';
-  // 观察仓日检已有独立的顶部状态条（含开关/定时/立即运行/进度），这里不再重复一张模板卡
-  const templates = orderedTemplates(state.templates, state.templateOrder).filter((template) => template.id !== 'watch-daily');
+  // 观察仓日检已有独立的顶部状态条（含开关/定时/立即运行/进度），这里不再重复一张模板卡；
+  // 深度对比只在个股知识库「同口径对比」里通过「升级为深度对比」进入，不占一键任务的卡片位
+  const templates = orderedTemplates(state.templates, state.templateOrder).filter((template) => template.id !== 'watch-daily' && template.id !== 'compare-deep');
   const subtitle = concurrency > 1
     ? `把常用研究流程封装成模板；最多可同时运行 ${concurrency} 个任务，其余自动排队，提交后自动跟踪阶段、耗时与归档报告。`
     : '把常用研究流程封装成模板；提交后自动跟踪阶段、耗时与归档报告。';
