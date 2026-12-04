@@ -6,16 +6,17 @@ import type { DaoDistillDraft, DaoKind, DaoRole } from './types'
 const KINDS: DaoKind[] = ['纪律', '反思', '复盘', '心得']
 const ROLES: DaoRole[] = ['选股', '消息', '深度', '总判断', '波段']
 const PERSONA_LABELS: Record<string, string> = {
-  教练: '悟道教练', 悟道教练: '悟道教练',
+  // 2026-12-04 用户改名：前台统一「悟道大师」；旧值（教练 / 悟道教练）仍要能读成人话
+  教练: '悟道大师', 悟道教练: '悟道大师', 悟道大师: '悟道大师',
   选股: '选股分析师', 消息: '消息分析师', 深度: '深度分析师', 总判断: '总判断师', 波段: '波段池管理师',
 }
 
 const text = (value: unknown): string => String(value == null ? '' : value).replace(/\r\n/g, '\n').trim()
 
-/** 视角显示名：单教练后后端一律回「悟道教练」，旧的历史值也能读成人话 */
+/** 视角显示名：单大师后后端一律回「悟道大师」，旧的历史值也能读成人话 */
 export function personaLabel(persona: unknown): string {
   const name = text(persona)
-  return PERSONA_LABELS[name] || name || '悟道教练'
+  return PERSONA_LABELS[name] || name || '悟道大师'
 }
 
 /** 注入位置：空标签 = 通用（每个角色都会带上） */

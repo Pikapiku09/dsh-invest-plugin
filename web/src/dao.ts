@@ -64,7 +64,7 @@ function listPanel(state: AppState): string {
     ? items.map((item) => entryCard(state, item)).join('')
     : state.daoEntries.length
       ? `<p class="dao-list-empty muted">没有符合筛选条件的条目。</p>`
-      : emptyState('还没有条目', '先和教练聊，聊出有用的东西再打成标签入库；也可以直接新建一条。', 'book');
+      : emptyState('还没有条目', '先和悟道大师聊，聊出有用的东西再打成标签入库；也可以直接新建一条。', 'book');
   return `<div class="dao-list">
     <div class="dao-list-head">
       <div class="search-field">${icon('search', 16)}<input data-field="dao-query" value="${escapeHtml(state.daoQuery)}" placeholder="搜索标题 / 正文 / 标签" aria-label="搜索悟道条目" /></div>
@@ -220,7 +220,7 @@ function composer(state: AppState, showReveal: boolean): string {
       </button>
     </div>
     <div class="dao-under">
-      <span class="dao-persona" title="悟道只有这一位教练：追问、拆解，再陪你落到纪律">${icon('chat', 13)}${escapeHtml(persona)}</span>
+      <span class="dao-persona" title="悟道只有这一位大师：追问、拆解，再陪你落到纪律">${icon('chat', 13)}${escapeHtml(persona)}</span>
       <span class="dao-under-spacer"></span>
       <button class="text-button" data-action="dao-distill"${state.daoThread.length < 2 || state.daoDistilling ? ' disabled' : ''}>${state.daoDistilling ? '提炼中…' : '沉淀为条目'}</button>
       <button class="text-button" data-action="dao-clear-thread"${state.daoThread.length ? '' : ' disabled'}>${icon('trash', 12)}清空</button>

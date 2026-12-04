@@ -50,13 +50,14 @@ test('标签上限 2：三个合法角色只留前两个，与页面「最多选
   assert.deepEqual(drafts[0].tags, ['选股', '消息'])
 })
 
-test('来源/视角/注入位置：对话来源、悟道教练、通用即所有角色', () => {
+test('来源/视角/注入位置：对话来源、悟道大师、通用即所有角色', () => {
   assert.equal(injectLabel([]), '通用（所有角色）')
   assert.equal(injectLabel(['选股', '消息']), '选股 / 消息')
-  assert.equal(personaLabel('悟道教练'), '悟道教练')
-  assert.equal(personaLabel(''), '悟道教练')
+  assert.equal(personaLabel('悟道教练'), '悟道大师', '旧名读成悟道大师')
+  assert.equal(personaLabel('教练'), '悟道大师')
+  assert.equal(personaLabel(''), '悟道大师')
   assert.equal(personaLabel('深度'), '深度分析师')
   const drafts = normalizeDistillPayload({ drafts: [{ body: '正文', persona: '教练' }] })
   assert.equal(drafts[0].source, 'chat')
-  assert.equal(drafts[0].persona, '悟道教练')
+  assert.equal(drafts[0].persona, '悟道大师')
 })

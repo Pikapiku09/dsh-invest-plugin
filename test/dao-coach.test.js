@@ -11,11 +11,12 @@ import {
   normalizeCoachPersona, routeDaoPerspective, buildCoachPrompt, buildDistillPrompt, parseDistillDrafts, parseDistillJson, sanitizeDaoItem,
 } from '../packages/dsh-invest/lib/dao.js'
 
-test('前台 persona 不传或旧值都归一为悟道教练', () => {
+test('前台 persona 不传或旧值都归一为悟道大师', () => {
   for (const legacy of [undefined, null, '', '   ', '深度', '深度分析师', '总判断', '教练', '波段', '玉皇大帝']) {
     assert.equal(normalizeCoachPersona(legacy), DAO_COACH_LABEL, '旧值 ' + String(legacy) + ' 应归一')
   }
-  assert.equal(normalizeCoachPersona('悟道教练'), '悟道教练')
+  assert.equal(normalizeCoachPersona('悟道教练'), '悟道大师', '旧名仍归一为悟道大师')
+  assert.equal(normalizeCoachPersona('教练'), '悟道大师')
 })
 
 test('沉淀提示词要求 1-3 条 JSON 数组，并保留来源人格与标签白名单', () => {
@@ -172,7 +173,7 @@ test('返回值可直接拼进教练提示词，且不破坏单一教练口径',
   assert.match(p2, /不是替用户选股/)
 })
 
-test('草稿来源人格保留实际视角，只有通用/空才回悟道教练', () => {
+test('草稿来源人格保留实际视角，只有通用/空才回悟道大师', () => {
   const raw = '[{"title":"仓位别一次打满","body":"分三批。","tags":["总判断"]}]'
   assert.equal(parseDistillDrafts(raw)[0].persona, DAO_COACH_LABEL, '不传人格仍是教练')
   assert.equal(parseDistillDrafts(raw, { persona: '总判断师' })[0].persona, '总判断师')

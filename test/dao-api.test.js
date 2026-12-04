@@ -156,7 +156,7 @@ test('参数校验：空正文、非法 id 返回 400；历史 persona 值不再
   const persona = await call('/dsh-invest/api/dao/chat', { body: { persona: '玉皇大帝', messages: [{ role: 'user', text: '在吗' }] } })
   assert.notEqual(persona.status, 400, '前台只有一个教练，历史/未知 persona 值应归一而不是报参数错')
   assert.equal(persona.status, 200)
-  assert.equal(persona.json.persona, '悟道教练')
+  assert.equal(persona.json.persona, '悟道大师')
 })
 
 test('chat / distill：模型不可用时是 503 且提示可读，不吞成 400', async (t2) => {
@@ -196,7 +196,7 @@ test('对话按问题自动选实际视角，并把来源回给前端', async ()
   assert.equal(decision.json.persona, '总判断师', '决策意图压过前端传来的旧 persona')
 
   const general = await call('/dsh-invest/api/dao/chat', { body: { persona: '教练', messages: [{ role: 'user', text: '在吗' }] } })
-  assert.equal(general.json.persona, '悟道教练', '模棱两可就回通用教练')
+  assert.equal(general.json.persona, '悟道大师', '模棱两可就回通用大师')
 })
 
 test('沉淀返回 {drafts} 多条，旧 draft 只是首条副本', async () => {

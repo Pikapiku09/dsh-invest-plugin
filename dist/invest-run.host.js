@@ -1338,7 +1338,56 @@ return {
         const screeningOnly = mode === '选股'
         const holdingsBlock = screeningOnly ? '' : await readHoldingsBlock()
         const historyBlock = await readHistoryBlock(question, context, mode)
-        const runStage = async (s) => {
+        // 阶段输出契约（2026-12-04）：历史上阶段子代理会把完整报告写进文件，最后一条只留
+        // 一句「已交付给 lead」，流水线只拿到那句话，正式报告就成了空壳。
+        const OUTPUT_CONTRACT = [
+          '【输出契约（必须遵守）】',
+          '1. 你的最后一条消息就是交付给用户的完整报告正文：结论、分析、表格、价位、风险，一样都不能少。',
+          '2. 禁止只留一句交接语：不要出现「已交付给 lead」「已回报 lead」「完整报告见上一条」「报告落在 xxx.md」这类话。',
+          '3. 禁止把报告写进文件后只在最后一条消息里留摘要或路径；需要留档可以另存文件，但正文必须同时完整出现在最后一条消息里。',
+          '4. 禁止元叙述（「有一处缺口需要 lead 处理」「我先把总结发给 lead」）；有缺口就在正文里直接写缺口。',
+        ].join('\n')
+        const HANDOVER_ONLY_RE = /已交付给\s*lead|已回报\s*lead|已发给\s*lead|已提交给\s*lead|完整报告见|报告落在|详见上一条|见上一条输出|摘要已回报/i
+        const STAGE_TEXT_MAX = 9000
+        const rescueStageText = async (text, result) => {
+          const original = String(text || '')
+          if (original.length >= 1500 || !HANDOVER_ONLY_RE.test(original)) return { text: original, note: '' }
+          const blocks = result && Array.isArray(result.output) ? result.output : []
+          let best = original
+          for (const b of blocks) {
+            const t = String((b && b.type === 'text' && b.text) || '')
+            if (t.length > best.length) best = t
+          }
+          const notes = []
+          if (best.length > original.length) notes.push('已从子代理输出块取回正文（' + best.length + ' 字）')
+          const refs = []
+          for (const m of original.match(/[A-Za-z]:[\\/][^\s)）\]]+\.md/g) || []) refs.push(m)
+          for (const m of original.match(/(?:[^\s)）\]]*[\\/])?(?:选股|波段池|深度|总判断|消息|观察)[^\s)）\]]*\.md/g) || []) {
+            const name = m.replace(/^.*[\\/]/, '')
+            refs.push(REPORTS_DIR + '/' + name)
+            refs.push(BASE_DIR + '/' + m.replace(/^\.\//, ''))
+          }
+          let appended = ''
+          const seen = new Set()
+          for (const ref of refs) {
+            if (seen.has(ref) || appended) continue
+            seen.add(ref)
+            try {
+              const fsp = await import('node:fs/promises')
+              const body = String(await fsp.readFile(ref, 'utf8')).trim()
+              if (body.length > 300) {
+                appended = '\n\n【以下为子代理写入文件的报告原文（流水线自动读回）】\n' + body.slice(0, 12000)
+                notes.push('已读回报告文件 ' + ref.replace(/^.*[\\/]/, '') + '（' + body.length + ' 字）')
+              }
+            } catch (e) { /* 读不到就跳过，按缺口如实标注 */ }
+          }
+          const merged = best + appended
+          if (merged.length < 300) {
+            return { text: '⚠ 阶段输出不完整：只收到交接语，未取回完整正文。\n\n' + original, note: '输出不完整' }
+          }
+          return { text: merged, note: notes.join('；') }
+        }
+        const runStage = async (s, groupLabel, groupIndex) => {
           const t0 = Date.now()
           const parts = ['用户问题：' + question]
           if (context) parts.push('【对话上下文（记忆）】' + context + '\n请结合上述上下文继续分析，保持口径一致。')
@@ -1353,6 +1402,7 @@ return {
             parts.push('【' + h.stage + ' 产出（请基于其继续，勿重复取数已覆盖内容）】\n' + h.text)
           }
           parts.push('请按你的角色职责完成分析并输出完整结果。')
+          parts.push(OUTPUT_CONTRACT)
           // v0.75.7：工具红线前置（见 CHANGELOG）
           const basePrompt = ['【工具红线·最高优先级，违反即事故】',
             '1. 严禁任何桌面自动化/窗口类工具（mcp__wincu__*、launch_app、type_text、keypress、screenshot、ocr 等）：会弹窗、抢键鼠，窗口一关任务当场被杀。',
@@ -1387,15 +1437,30 @@ return {
                   try { Promise.resolve(run.dispose ? run.dispose() : null).catch(() => {}) } catch (e) { /* ignore */ }
                   reject(new Error('阶段执行超时（' + Math.round(STAGE_TIMEOUT_MS / 60000) + ' 分钟），已主动终止子代理'))
                 }, STAGE_TIMEOUT_MS)
-                Promise.resolve(run.result).then((v) => { clearTimeout(timer); resolve(v) }, (e) => { clearTimeout(timer); reject(e) })
+                // 心跳（2026-12-04）：阶段内每 45 秒刷一次进度，长阶段前端不再只有计时在走
+                const beat = setInterval(() => {
+                  try {
+                    setProgress({
+                      stage: (groupLabel ? groupLabel + ' · ' : '') + s.name + '（已运行 ' + Math.round((Date.now() - t0) / 1000) + ' 秒）',
+                      index: groupIndex || 0,
+                      total: groups.length,
+                      status: 'running',
+                      elapsedMs: Date.now() - t0,
+                      done: outputs.filter(o => o.ok).map(o => ({ stage: o.stage, ms: o.elapsedMs, route: o.route })),
+                    })
+                  } catch (e) { /* 进度写不进去不影响阶段本身 */ }
+                }, 45000)
+                Promise.resolve(run.result).then((v) => { clearTimeout(timer); clearInterval(beat); resolve(v) }, (e) => { clearTimeout(timer); clearInterval(beat); reject(e) })
               })
               if (result && result.stopReason === 'error') {
                 throw new Error('子代理执行失败（stopReason=error）' + (result.diagnostic ? '：' + String(result.diagnostic).slice(0, 200) : ''))
               }
               const both = extractBoth(result)
-              const full = String(both.text)
+              const rescued = await rescueStageText(both.text, result)
+              const full = rescued.text
               collectCharts(full).forEach(c => allCharts.add(c))
-              return { stage: s.name, code: s.code, ok: true, elapsedMs: Date.now() - t0, route: routeLabel, text: full.slice(0, 9000), reasoning: String(both.reasoning).slice(0, 4000) }
+              const note = [rescued.note, full.length > STAGE_TEXT_MAX ? '正文过长，注入下游时截断至 ' + STAGE_TEXT_MAX + ' 字' : ''].filter(Boolean).join('；')
+              return { stage: s.name, code: s.code, ok: true, elapsedMs: Date.now() - t0, route: routeLabel, text: full.slice(0, STAGE_TEXT_MAX), note, reasoning: String(both.reasoning).slice(0, 4000) }
             } catch (e) {
               lastErr = String(e).slice(0, 600)
               // 路由类错误：换回继承宿主后再试一次（不重试同一条坏路由）
@@ -1417,7 +1482,7 @@ return {
           const g = groups[gi]
           const groupLabel = g.map(x => x.name).join(' + ')
           setProgress({ stage: groupLabel, index: gi + 1, total: groups.length, status: 'running', done: outputs.filter(o => o.ok).map(o => ({ stage: o.stage, ms: o.elapsedMs, route: o.route })) })
-          const results = await Promise.all(g.map(s => runStage(s)))
+          const results = await Promise.all(g.map(s => runStage(s, groupLabel, gi + 1)))
           for (const r of results) {
             outputs.push(r)
             if (r.ok) history.push({ stage: r.stage, text: r.text })

@@ -198,19 +198,29 @@ const briefEntries = (entries, maxChars) => {
   return lines.join("\n")
 }
 
-const DAO_COACH_LABEL = "悟道教练"
+// 2026-12-04 用户改名：前台统一叫「悟道大师」。旧值（教练 / 悟道教练）仍要认，
+// 否则 dao.json 与历史回合里存的老标签会被当成「某个分析师视角」，口吻就变了。
+const DAO_COACH_LABEL = "悟道大师"
+const DAO_COACH_LEGACY = ["教练", "悟道教练"]
+const isCoachPersona = (name) => {
+  const tag = trimText(name, 20)
+  return !tag || tag === DAO_COACH_LABEL || DAO_COACH_LEGACY.indexOf(tag) >= 0
+}
 
 // 固定回答准则：优先用 prompts/dao-coach.md（或 .dsh-invest/dao-coach.md 覆盖），
 // 文件读不到时用这段精简版兜底——任何安装形态下，悟道都得有稳定的说话方式。
 // 没有这一段，模型会本能地把「知道的都摆出来」：小标题、要点列表、三列大表，
 // 看着全面，实际上把判断稀释掉了。
+// 2026-12-04 用户要求：持仓/档案分析最多占三分之一，其余篇幅用来引导、探究、讨论。
 const DEFAULT_COACH_GUIDE = [
   "① 结论先行：第一行就是判断，加粗；不写开场白、不复述问题。",
   "② 一条回答只讲一件事：最多三条依据，每条一句话。",
-  "③ 最后给一条今天就能执行的动作，写清动作、时点、触发条件。",
-  "④ 不罗列、不堆要点；表格只在两个以上对象需要多维度对比时用，最多 3 列、最多一张，表后必须有自己的结论。",
-  "⑤ 引用用户自己的条目原文（加引号）指出冲突，不要泛泛说「你之前也说过」。",
-  "⑥ 默认 400 字以内；不确定就说不确定，并说明还缺什么信息。",
+  "③ 持仓账本与标的档案的分析最多占全文三分之一，且只在与本轮问题直接相关时才写；不要逐条复述仓位、止损、买入区间。",
+  "④ 其余篇幅必须是引导性、探究性、讨论性的内容：反问他的假设、指出他话里的矛盾、给一个可检验的判断标准、追问他的下一步。",
+  "⑤ 结尾给一个具体的下一步追问或可检验的判断标准；只有在他明确要动作时才给一条今天能执行的动作。",
+  "⑥ 不罗列、不堆要点；表格只在两个以上对象需要多维度对比时用，最多 3 列、最多一张，表后必须有自己的结论。",
+  "⑦ 引用用户自己的条目原文（加引号）指出冲突，不要泛泛说「你之前也说过」。",
+  "⑧ 默认 400 字以内；不确定就说不确定，并说明还缺什么信息。",
 ].join("\n")
 
 // 标的档案 → 一行一只的注入块。教练要能回答「这只票我止损放哪、为什么买」，
@@ -259,7 +269,7 @@ const buildArchiveBlock = (items) => {
 const buildCoachPrompt = (opts) => {
   const o = opts || {}
   const personaName = trimText(o.personaName, 20) || DAO_COACH_LABEL
-  const isCoach = personaName === DAO_COACH_LABEL
+  const isCoach = isCoachPersona(personaName)
   // 角色简码与显示名不一定同形（市场重点消息获取师 / 总判断师），由调用方显式给，别靠截字符串
   const role = isCoach ? "" : (trimText(o.personaRole, 12) || personaName)
   const guide = trimText(o.guide, 6000) || DEFAULT_COACH_GUIDE
@@ -275,19 +285,20 @@ const buildCoachPrompt = (opts) => {
   // 作者方法片段（徐小明/倩男游神，待验证）：只作思考框架参考，不覆盖用户条目与已验证规则
   const methods = trimText(o.methods, 1200)
   const identity = isCoach
-    ? "你是「悟道」交易教练，陪用户复盘交易认知与纪律。你的价值是把模糊的感受逼成可执行的动作，不是替用户选股，也不给具体点位（买点、止损、目标价）。"
-    : "你是「悟道」里的" + personaName + "，以" + role + "的视角与用户聊交易心得，只谈方法论、纪律与复盘；涉及具体标的只讲判断框架，不给点位。"
+    ? "你是「悟道大师」，陪用户复盘交易认知与纪律。你的价值是把模糊的感受逼成可执行的动作，不是替用户选股，也不给具体点位（买点、止损、目标价）。"
+    : "你是「悟道大师」里的" + personaName + "，以" + role + "的视角与用户聊交易心得，只谈方法论、纪律与复盘；涉及具体标的只讲判断框架，不给点位。"
   return [
     identity,
     "账本与档案里的仓位、止损、买入区间是用户既定事实：可以引用，也可以指出它与纪律的冲突，但不主动给新的买点、止损或目标价。",
     "硬约束：① 只依据用户说的事实、下面的持仓账本与标的档案、悟道条目，以及你用工具查到的真实数据；不编造行情、财报、消息；② 不确定就直说不确定，并说明需要什么信息；"
-      + "③ 工具：可用 read/glob/grep 读本地文件、用隐藏窗口的 pwsh 跑只读命令与取数脚本（scripts/tushare_query.py、realtime_quote.py）、用 web_search/read_page 联网查询；工具查到的数字必须标来源与日期。"
+      + "③ 篇幅分配：持仓账本与标的档案的分析最多占全文三分之一，且只写与本轮问题直接相关的部分；其余篇幅必须用来引导、探究、讨论（反问假设、指出矛盾、给可检验的判断标准、追问下一步），不要把回答写成持仓复盘报告；"
+      + "④ 工具：可用 read/glob/grep 读本地文件、用隐藏窗口的 pwsh 跑只读命令与取数脚本（scripts/tushare_query.py、realtime_quote.py）、用 web_search/read_page 联网查询；工具查到的数字必须标来源与日期。"
       + "严禁桌面自动化（mcp__wincu__*、任何弹窗或抢键鼠）；严禁写、改、删任何文件（账本、档案、报告、悟道条目都不写——需要落账时只提示用户去持仓工作区确认）；"
       + "严禁递归调用 invest_run、子代理或 workflow。注入块里已有的事实不要重复取数。",
     "【回答准则】（优先级高于任何默认文风）\n" + guide,
     methods ? "【作者方法参考（待验证，只作思考框架；与用户条目冲突时以条目原文指出，与已验证规则冲突时以已验证规则为准）】\n" + methods : "",
-    portfolio ? "【我的持仓账本（用户已确认的实盘持仓；数字以账本为准，账本外标的按空仓处理）】\n" + portfolio : "",
-    archive ? "【我的标的档案（观察/持有；买入区、止盈止损、逻辑与失效条件都是用户自己定的）】\n" + archive : "",
+    portfolio ? "【我的持仓账本（用户已确认的实盘持仓；数字以账本为准，账本外标的按空仓处理。背景事实：不必逐条复述）】\n" + portfolio : "",
+    archive ? "【我的标的档案（观察/持有；买入区、止盈止损、逻辑与失效条件都是用户自己定的。背景事实：不必逐条复述）】\n" + archive : "",
     entries ? "【我的悟道条目（用户沉淀，可引用）】\n" + entries : "",
     history ? "【对话历史】\n" + history : "",
     "【本轮问题】" + trimText(o.question, 1500),
@@ -320,8 +331,8 @@ const DAO_PERSPECTIVE_KEYWORDS = [
 const DAO_DECISION_WORDS = DAO_PERSPECTIVE_KEYWORDS.find(([role]) => role === "总判断")[1]
 const DAO_GENERAL_PERSPECTIVE = { personaName: DAO_COACH_LABEL, personaRole: "", roleTag: "通用" }
 
-// 草稿的来源人格：前台入口恒为教练，但后台自动路由选出的实际视角要保留进草稿，
-// 否则每条待审批都标着「悟道教练」，用户看不出这条经验是哪个视角说的话。
+// 草稿的来源人格：前台入口恒为悟道大师，但后台自动路由选出的实际视角要保留进草稿，
+// 否则每条待审批都标着「悟道大师」，用户看不出这条经验是哪个视角说的话。
 // 只认五个实际视角（角色简码或显示名），通用/空/历史杂值一律回教练——宁缺勿错。
 const DAO_DRAFT_PERSONAS = {
   选股: "选股分析师", 选股分析师: "选股分析师",

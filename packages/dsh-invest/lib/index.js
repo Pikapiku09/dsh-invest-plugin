@@ -2515,7 +2515,7 @@ function apply(ctx, config) {
   // 参数问题（400）与模型问题（503）必须分开：前者改输入就能过，后者重试/换模型才有用
   const daoInputError = (message) => Object.assign(new Error(message), { code: "DAO_INPUT" })
 
-  // 前台只有一个「悟道教练」入口：历史 persona 值一律归一到教练，不再报 400；
+  // 前台只有一个「悟道大师」入口：历史 persona 值一律归一到大师，不再报 400；
   // 真正的视角由 routeDaoPerspective(问题) 在 daoChat/daoDistill 内决定。
   const daoPersona = (raw) => ({ name: normalizeCoachPersona(raw), role: "" })
 
@@ -2630,7 +2630,7 @@ function apply(ctx, config) {
   const daoDistill = async (personaRaw, messagesRaw) => {
     const list = daoMessages(messagesRaw)
     if (!list.length) throw daoInputError("对话为空，没有可沉淀的内容")
-    // 草稿来源保留实际视角：按对话里最后一次用户提问路由，而不是一律写「悟道教练」
+    // 草稿来源保留实际视角：按对话里最后一次用户提问路由，而不是一律写「悟道大师」
     const lastUser = list.slice().reverse().find((turn) => turn.role === "user")
     const perspective = routeDaoPerspective(lastUser ? lastUser.text : (list[list.length - 1] || {}).text)
     void daoPersona(personaRaw)
@@ -7819,7 +7819,58 @@ function apply(ctx, config) {
       const daoBlocks = daoPicked.blocks
       const daoCounts = daoPicked.counts
       const daoSummaryEntries = selectDaoEntries(daoStore, "总判断", { maxChars: 800 })
-      const runStage = async (s) => {
+      // 阶段输出契约（2026-12-04）：阶段子代理历史上会把完整报告写进文件或中间消息，
+      // 最后一条只留一句「已交付给 lead」，流水线只拿到那句话，正式报告就成了空壳。
+      const OUTPUT_CONTRACT = [
+        "【输出契约（必须遵守）】",
+        "1. 你的最后一条消息就是交付给用户的完整报告正文：结论、分析、表格、价位、风险，一样都不能少。",
+        "2. 禁止只留一句交接语：不要出现「已交付给 lead」「已回报 lead」「完整报告见上一条」「报告落在 xxx.md」这类话。",
+        "3. 禁止把报告写进文件后只在最后一条消息里留摘要或路径；需要留档可以另存文件，但正文必须同时完整出现在最后一条消息里。",
+        "4. 禁止元叙述（「有一处缺口需要 lead 处理」「我先把总结发给 lead」）；有缺口就在正文里直接写缺口。",
+      ].join("\n")
+      // 交接语检测：正文很短且命中这些说法，就认为子代理没把报告交出来
+      const HANDOVER_ONLY_RE = /已交付给\s*lead|已回报\s*lead|已发给\s*lead|已提交给\s*lead|完整报告见|报告落在|详见上一条|见上一条输出|摘要已回报/i
+      const STAGE_TEXT_MAX = 9000
+      // 兜底：① 从 result.output 里取最长的 text 块；② 正文引用了报告文件就读回来拼上；
+      // 两者都没有就如实标「输出不完整」，不静默用交接语当报告。
+      const rescueStageText = async (text, result) => {
+        const original = String(text || "")
+        if (original.length >= 1500 || !HANDOVER_ONLY_RE.test(original)) return { text: original, note: "" }
+        const blocks = result && Array.isArray(result.output) ? result.output : []
+        let best = original
+        for (const b of blocks) {
+          const t = String((b && b.type === "text" && b.text) || "")
+          if (t.length > best.length) best = t
+        }
+        const notes = []
+        if (best.length > original.length) notes.push("已从子代理输出块取回正文（" + best.length + " 字）")
+        const refs = []
+        for (const m of original.match(/[A-Za-z]:[\\/][^\s)）\]]+\.md/g) || []) refs.push(m)
+        for (const m of original.match(/(?:[^\s)）\]]*[\\/])?(?:选股|波段池|深度|总判断|消息|观察)[^\s)）\]]*\.md/g) || []) {
+          const name = m.replace(/^.*[\\/]/, "")
+          refs.push(REPORTS_DIR + "/" + name)
+          refs.push(BASE_DIR + "/" + m.replace(/^\.\//, ""))
+        }
+        const seen = new Set()
+        let appended = ""
+        for (const ref of refs) {
+          if (seen.has(ref) || appended) continue
+          seen.add(ref)
+          try {
+            const body = String(await fsp.readFile(ref, "utf8")).trim()
+            if (body.length > 300) {
+              appended = "\n\n【以下为子代理写入文件的报告原文（流水线自动读回）】\n" + body.slice(0, 12000)
+              notes.push("已读回报告文件 " + ref.replace(/^.*[\\/]/, "") + "（" + body.length + " 字）")
+            }
+          } catch (e) { /* 文件读不到就跳过，按缺口如实标注 */ }
+        }
+        const merged = best + appended
+        if (merged.length < 300) {
+          return { text: "⚠ 阶段输出不完整：只收到交接语，未取回完整正文。\n\n" + original, note: "输出不完整" }
+        }
+        return { text: merged, note: notes.join("；") }
+      }
+      const runStage = async (s, groupLabel, groupIndex) => {
         const t0 = Date.now()
         const parts = ["用户问题：" + question]
         if (context) parts.push("【对话上下文（记忆）】" + context + "\n请结合上述上下文继续分析，保持口径一致。")
@@ -7839,6 +7890,7 @@ function apply(ctx, config) {
           parts.push("【" + h.stage + " 产出（请基于其继续，勿重复取数已覆盖内容）】\n" + h.text)
         }
         parts.push("请按你的角色职责完成分析并输出完整结果。")
+        parts.push(OUTPUT_CONTRACT)
         // v0.75.7：工具红线前置（见 CHANGELOG；防止阶段子代理误用桌面自动化开窗口）
         const basePrompt = TOOL_REDLINE + "\n\n" + parts.join("\n\n")
         let lastErr = ""
@@ -7869,16 +7921,32 @@ function apply(ctx, config) {
                 try { Promise.resolve(run.dispose ? run.dispose() : null).catch(() => {}) } catch (e) { /* ignore */ }
                 reject(new Error("阶段执行超时（" + Math.round(STAGE_TIMEOUT_MS / 60000) + " 分钟），已主动终止子代理"))
               }, STAGE_TIMEOUT_MS)
-              Promise.resolve(run.result).then((v) => { clearTimeout(timer); resolve(v) }, (e) => { clearTimeout(timer); reject(e) })
+              // 心跳（2026-12-04）：阶段内每 45 秒刷一次进度，否则长阶段（如波段周检 30 分钟）
+              // 前端只有计时在走、看不到任何内容，用户以为卡死。
+              const beat = setInterval(() => {
+                try {
+                  setProgress({
+                    stage: (groupLabel ? groupLabel + " · " : "") + s.name + "（已运行 " + Math.round((Date.now() - t0) / 1000) + " 秒）",
+                    index: groupIndex || 0,
+                    total: groups.length,
+                    status: "running",
+                    elapsedMs: Date.now() - t0,
+                    done: outputs.filter((o) => o.ok).map((o) => ({ stage: o.stage, ms: o.elapsedMs, route: o.route })),
+                  })
+                } catch (e) { /* 进度写不进去不影响阶段本身 */ }
+              }, 45000)
+              Promise.resolve(run.result).then((v) => { clearTimeout(timer); clearInterval(beat); resolve(v) }, (e) => { clearTimeout(timer); clearInterval(beat); reject(e) })
             })
             // stopReason=error 一律视为失败（即使已有部分输出），防止把被 429/异常打断的半截报告当成功
             if (result && result.stopReason === "error") {
               throw new Error("子代理执行失败（stopReason=error）" + (result.diagnostic ? "：" + String(result.diagnostic).slice(0, 200) : ""))
             }
             const both = extractBoth(result)
-            const full = String(both.text)
+            const rescued = await rescueStageText(both.text, result)
+            const full = rescued.text
             collectCharts(full).forEach((c) => allCharts.add(c))
-            return { stage: s.name, code: s.code, ok: true, elapsedMs: Date.now() - t0, route: routeLabel, text: full.slice(0, 9000), reasoning: String(both.reasoning).slice(0, 4000) }
+            const note = [rescued.note, full.length > STAGE_TEXT_MAX ? "正文过长，注入下游时截断至 " + STAGE_TEXT_MAX + " 字" : ""].filter(Boolean).join("；")
+            return { stage: s.name, code: s.code, ok: true, elapsedMs: Date.now() - t0, route: routeLabel, text: full.slice(0, STAGE_TEXT_MAX), note, reasoning: String(both.reasoning).slice(0, 4000) }
           } catch (e) {
             lastErr = String(e).slice(0, 600)
             // 路由类错误：换回继承宿主后再试一次（不重试同一条坏路由）
@@ -7899,7 +7967,7 @@ function apply(ctx, config) {
         const g = groups[gi]
         const groupLabel = g.map((x) => x.name).join(" + ")
         setProgress({ stage: groupLabel, index: gi + 1, total: groups.length, status: "running", done: outputs.filter((o) => o.ok).map((o) => ({ stage: o.stage, ms: o.elapsedMs, route: o.route })) })
-        const results = await Promise.all(g.map((s) => runStage(s)))
+        const results = await Promise.all(g.map((s) => runStage(s, groupLabel, gi + 1)))
         for (const r of results) {
           outputs.push(r)
           if (r.ok) history.push({ stage: r.stage, text: r.text })
@@ -7923,7 +7991,8 @@ function apply(ctx, config) {
       if (summaryEnabled && okOutputs.length) {
         try {
           setProgress({ stage: "报告二次总结", index: groups.length, total: groups.length, status: "summarizing", done: outputs.filter((o) => o.ok).map((o) => ({ stage: o.stage, ms: o.elapsedMs, route: o.route })) })
-          const rawForSummary = okOutputs.map((o) => "【" + o.stage + " 完整输出】\n" + o.text).join("\n\n")
+          const rawForSummary = okOutputs.map((o) => "【" + o.stage + " 完整输出（" + String(o.text).length + " 字）】\n" + o.text).join("\n\n")
+          const gapStages = okOutputs.filter((o) => String(o.text).indexOf("⚠ 阶段输出不完整") === 0).map((o) => o.stage)
           const summaryPrompt = [
             "用户问题：" + question,
             context ? "对话上下文：" + String(context).slice(0, 500) : "",
@@ -7931,7 +8000,9 @@ function apply(ctx, config) {
             buildDaoBlock(daoSummaryEntries, "总判断"),
             "【各阶段输出（唯一依据）】",
             rawForSummary,
+            gapStages.length ? "【输入缺口】以下阶段只交回了交接语、没有完整正文：" + gapStages.join("、") + "。请在正文里如实写明该阶段缺口，不要编造它的内容。" : "",
             "请按你的角色设定做二次总结，直接输出最终报告 Markdown 正文。",
+            "【总结输出契约】① 直接输出最终报告 Markdown 正文；② 禁止「已把二次总结发给 lead」「已回报 lead」这类交接语与元叙述；③ 输入里没有的内容不补写。",
           ].filter(Boolean).join("\n\n")
           // 总结模型复用本次「总判断」路由（若有），否则继承宿主；不改变用户既有配置
           const summaryRoute = chosenRoutes["总判断"] || null
@@ -7943,12 +8014,25 @@ function apply(ctx, config) {
             persona: P_SUMMARY,
             toolFilter: { deny: ["invest_run", "subagent_fork", "send_message", "interrupt_agent", "list_agents"] },
           }, summaryRoute ? { agentOptions: summaryRoute } : {}))
+          const summaryT0 = Date.now()
           const result = await new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
               try { Promise.resolve(run.dispose ? run.dispose() : null).catch(() => {}) } catch (e) { /* ignore */ }
               reject(new Error("二次总结超时（" + Math.round(summaryTimeoutMs / 60000) + " 分钟）"))
             }, summaryTimeoutMs)
-            Promise.resolve(run.result).then((v) => { clearTimeout(timer); resolve(v) }, (e) => { clearTimeout(timer); reject(e) })
+            const beat = setInterval(() => {
+              try {
+                setProgress({
+                  stage: "报告二次总结（已运行 " + Math.round((Date.now() - summaryT0) / 1000) + " 秒）",
+                  index: groups.length,
+                  total: groups.length,
+                  status: "summarizing",
+                  elapsedMs: Date.now() - summaryT0,
+                  done: outputs.filter((o) => o.ok).map((o) => ({ stage: o.stage, ms: o.elapsedMs, route: o.route })),
+                })
+              } catch (e) { /* 进度写不进去不影响总结本身 */ }
+            }, 45000)
+            Promise.resolve(run.result).then((v) => { clearTimeout(timer); clearInterval(beat); resolve(v) }, (e) => { clearTimeout(timer); clearInterval(beat); reject(e) })
           })
           if (result && result.stopReason === "error") throw new Error("二次总结子代理失败（stopReason=error）")
           const text = String(extractBoth(result).text || "").trim()
