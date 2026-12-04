@@ -2,6 +2,19 @@
 
 本文件记录 dsh-invest-plugin 的版本演进（与 DSH 会话内动态插件 invt-11 的包版本对应）。
 
+## v0.88.4（2026-12-04）
+
+**修好悟道对话：任务号读不到，每次轮询都报「任务不存在或已过期」**
+
+<!-- whats-new -->
+- **悟道对话恢复正常**：异步对话的进度接口此前读 `req.query.id`，而宿主把 node:http 的 `IncomingMessage` 原样交给路由处理器、根本没有 `query`，任务号恒为空，于是每次轮询都返回 404「任务不存在或已过期」，前端据此判失败并丢掉刚问的那句。现改为和其他接口一样从 `req.url` 解析查询串。
+- **测试不再假造宿主请求**：两个悟道接口测试此前给假请求塞了 `query` 对象，把这个 bug 一直掩盖着；现已改成与宿主一致（只有 `url`），修复前先跑红。
+<!-- /whats-new -->
+
+### 为什么做
+
+用户反馈悟道页无法对话，报「任务不存在或已过期」。排查发现 `packages/dsh-invest/lib/index.js` 里 `/dsh-invest/api/dao/job` 是全插件唯一一处读 `req.query` 的路由，其余 22 处都是自己 `new URL(req.url)` 解析；宿主包 `dsh-host-webserver` 的 `WebRoute.handler` 签名是 `(req: IncomingMessage, res: ServerResponse)`，包内没有任何地方给请求挂 `query`。先改测试让它复现 404，再改实现。
+
 ## v0.88.3（2026-12-04）
 
 **工作台三处体验修正：概览去掉今日行动卡、深度对比收进知识库、任务运行中也能改模型**

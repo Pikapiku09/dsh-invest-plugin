@@ -6252,7 +6252,11 @@ function apply(ctx, config) {
       path: "/dsh-invest/api/dao/job",
       handler: async (req, res) => {
         if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
-        const id = String((req.query && req.query.id) || "")
+        // 宿主把 node:http 的 IncomingMessage 原样交给 handler，没有 req.query，
+        // 查询串只能自己从 req.url 解析（v0.88.4：此前读 req.query.id 恒为空，
+        // 悟道异步对话每次轮询都 404「任务不存在或已过期」）。
+        const url = new URL(req.url ?? "/", "http://localhost")
+        const id = String(queryParam(url, "id") || "")
         const job = id ? DAO_JOBS.get(id) : undefined
         if (!job) { writeJson(res, 404, { error: "任务不存在或已过期" }); return }
         writeJson(res, 200, daoJobView(job))

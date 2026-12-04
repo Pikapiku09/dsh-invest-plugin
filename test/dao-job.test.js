@@ -108,7 +108,7 @@ test('异步对话：立刻回 jobId，答案留在后端等前端来取', async
     const route = registered.find((item) => item.path === '/dsh-invest/api/dao/job')
     const hold = fakeRes()
     await route.handler({
-      method: 'GET', url: '/dsh-invest/api/dao/job', query: { id: started.json.jobId },
+      method: 'GET', url: '/dsh-invest/api/dao/job?id=' + encodeURIComponent(started.json.jobId),
       socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:3080' },
     }, hold.res)
     job = hold.read()
@@ -131,7 +131,7 @@ test('查不存在的任务 → 404（前端据此重新发起，而不是死等
   const route = registered.find((item) => item.path === '/dsh-invest/api/dao/job')
   const hold = fakeRes()
   await route.handler({
-    method: 'GET', url: '/dsh-invest/api/dao/job', query: { id: 'job_not_exist' },
+    method: 'GET', url: '/dsh-invest/api/dao/job?id=job_not_exist',
     socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:3080' },
   }, hold.res)
   const r = hold.read()

@@ -69,12 +69,12 @@ async function call(routePath, opts = {}) {
   const route = registered.find((item) => item.path === routePath.split('?')[0])
   assert.ok(route, '路由未注册：' + routePath)
   const method = opts.method || (routePath.endsWith('/dao') ? 'GET' : 'POST')
-  // 宿主请求带 query 对象；这里如实模拟，否则 /dao/job?id=… 永远读不到 id
-  const queryPart = routePath.split('?')[1] || ''
+  // 宿主把 node:http 的 IncomingMessage 原样交给 handler（dsh-host-webserver 的
+  // WebRoute.handler 签名就是 (req: IncomingMessage, res)），它只有 req.url，没有
+  // req.query——此前这里假造了 query，/dao/job 读不到 id 的 bug 因此从未被测出来。
   const req = {
     method,
     url: routePath,
-    query: Object.fromEntries(new URLSearchParams(queryPart)),
     socket: { remoteAddress: opts.remote || '127.0.0.1' },
     headers: { host: opts.host || 'localhost:3080', 'content-type': 'application/json' },
     on() {},
