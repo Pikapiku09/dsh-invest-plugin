@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
@@ -8141,18 +8141,24 @@ function apply(ctx, config) {
           }
           const appendix = summaryText ? buildTechAppendix(outputs, summaryText) : ""
           if (appendix) { lines.push(""); lines.push("---"); lines.push(""); lines.push(appendix) }
+          // 正文里已经出现过的图：有总结时 = 总结 + 附录；兜底分支正文就是各阶段原文
           const inlined = new Set()
-          for (const t of [summaryText, appendix]) for (const m of String(t || "").match(/E:[\\/][^\s"'<>)]+?\.svg/gi) || []) inlined.add(m.replace(/\\/g, "/"))
+          const bodyTexts = summaryText ? [summaryText, appendix] : outputs.map((o) => (o && typeof o.text === "string" ? o.text : ""))
+          for (const t of bodyTexts) for (const p of collectSvgPaths(t)) inlined.add(p)
+          // 12 张是「正文内联 + 清单」的共同预算；dropped 只数既不在正文也不在清单里的图
+          const norm = (c) => String(c).replace(/\\/g, "/")
           const ordered = sortChartPaths(Array.from(allCharts))
-          const kept = ordered.slice(0, MAX_CHARTS)
-          const dropped = ordered.length - kept.length
-          const rest = kept.filter((c) => !inlined.has(String(c).replace(/\\/g, "/")))
+          const kept = ordered.slice(0, Math.max(0, MAX_CHARTS - inlined.size))
+          const shown = new Set([...inlined, ...kept.map(norm)])
+          const dropped = ordered.filter((c) => !shown.has(norm(c))).length
+          const rest = kept.filter((c) => !inlined.has(norm(c)))
           if (rest.length) {
             lines.push("")
             lines.push("## 图表（正文未内联）")
             for (const c of rest) lines.push("- " + c)
           }
           if (dropped > 0) lines.push("（另有 " + dropped + " 张图表未纳入本报告，见 .dsh-invest/charts/）")
+          if (inlined.size > MAX_CHARTS) lines.push("（正文已内联 " + inlined.size + " 张图，超过 " + MAX_CHARTS + " 张上限）")
           lines.push("")
           lines.push("---")
           lines.push("仅供参考，不构成投资建议。")

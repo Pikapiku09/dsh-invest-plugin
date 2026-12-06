@@ -720,9 +720,198 @@ function staleWatchReason(item, opts) {
   return reasons.length ? reasons : null
 }
 
+/** 图表展示顺序：技术面 → 基本面 → 组合；未知文件名排最后 */
+const CHART_ORDER = ['candle', 'osc', 'flow', 'macd', 'price', 'pct', 'radar', 'bar', 'pie', 'compare', 'portfolio']
+function chartRank(p) {
+  const s = String(p)
+  const base = s.split(/[\\/]/).pop()
+  // 先看后缀（600519_SH_candle.svg → candle），再看整名开头（portfolio_weight.svg → portfolio）
+  const tail = s.match(/_([a-z]+)(?:_\d+)?\.svg$/i)
+  const head = base.match(/^([a-z]+)(?:_[a-z0-9]+)*\.svg$/i)
+  for (const name of [tail && tail[1], head && head[1]]) {
+    const i = name ? CHART_ORDER.indexOf(name.toLowerCase()) : -1
+    if (i >= 0) return i
+  }
+  return CHART_ORDER.length
+}
+function sortChartPaths(paths) {
+  return (Array.isArray(paths) ? paths.slice() : []).sort((a, b) => chartRank(a) - chartRank(b) || String(a).localeCompare(String(b)))
+}
+
+const TECH_SECTION_RE = /^#{2,3}\s*([1-8])(?![0-9])/
+/** 把深度阶段文本切成 { title, body }：标题行匹配 ##/### 1–8，遇到下一个 1-3 级标题结束 */
+function splitTechSections(text) {
+  const lines = String(text || '').split('\n')
+  const out = []
+  let cur = null
+  for (const line of lines) {
+    if (TECH_SECTION_RE.test(line)) { cur = { title: line, body: [] }; out.push(cur); continue }
+    if (/^#{1,3}\s/.test(line)) { cur = null; continue }
+    if (cur) cur.body.push(line)
+  }
+  return out.map((s) => ({ title: s.title, body: s.body.join('\n').trim() }))
+}
+
+const SVG_PATH_RE = /E:[\\/][^\s"'<>)]+?\.svg/gi
+/** 收集文本里的完整绝对路径 SVG（E:/ 开头），统一成正斜杠 */
+function collectSvgPaths(text) {
+  const m = String(text || '').match(SVG_PATH_RE)
+  return m ? m.map((p) => p.replace(/\\/g, '/')) : []
+}
+/** 去掉已在主报告内联过的图引用（含整行只有图的情况） */
+function stripInlinedCharts(body, inlined) {
+  const kept = []
+  for (const line of String(body).split('\n')) {
+    const hit = collectSvgPaths(line).some((p) => inlined.has(p))
+    if (!hit) { kept.push(line); continue }
+    const rest = line.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(SVG_PATH_RE, '').trim()
+    if (rest) kept.push(rest)
+  }
+  return kept.join('\n').trim()
+}
+
+/**
+ * 技术面详版附录：只取深度阶段（code === '深度'）输出的 ### 1–### 8，原样拼接、不经二次总结。
+ * 单只 ≤5000 字、合计 ≤20000 字，超限按小节顺序截断并标注。
+ */
+function buildTechAppendix(outputs, summaryText) {
+  const deep = (Array.isArray(outputs) ? outputs : []).filter((o) => o && o.code === '深度' && o.ok !== false && typeof o.text === 'string' && o.text)
+  if (!deep.length) return ''
+  const inlined = new Set()
+  for (const p of collectSvgPaths(summaryText)) inlined.add(p)
+  const blocks = []
+  let total = 0
+  let truncated = false
+  for (const o of deep) {
+    let used = 0
+    const picked = []
+    for (const s of splitTechSections(o.text)) {
+      const body = stripInlinedCharts(s.body, inlined)
+      const chunk = s.title + '\n' + body
+      if (used + chunk.length > 5000) { truncated = true; break }
+      used += chunk.length
+      picked.push(chunk)
+    }
+    if (!picked.length) continue
+    const block = picked.join('\n\n')
+    if (total + block.length > 20000) { truncated = true; break }
+    total += block.length
+    blocks.push(block)
+  }
+  // 有深度阶段但一条技术小节都切不出来：如实说，不要静默返回空串（读者会以为本来就没有技术面）
+  if (!blocks.length && !truncated) return '## 技术面详版\n\n（深度阶段输出未按 ### 1–### 8 分节，技术详版未生成）\n'
+  return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', blocks.join('\n\n---\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
+}
+
 // DSH 动态插件 Client 半部（invest_run 专属工具卡片：分阶段标签页 + 推理过程折叠 + 图表渲染/放大 + Markdown 表格）
 // 由 tools/build.js 复制为 dist/invest-run.client.js
 // 依赖：ctx（Cordis）、React、host、styles、timer（Client 内建/服务）
+
+const isSepRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c))
+// 把 Markdown 文本拆成 heading/list/quote/code/table/text 块（| 开头的连续行视为表格）
+function splitBlocks(text) {
+  if (!text) return []
+  const lines = String(text).split('\n')
+  const blocks = []
+  let curText = []
+  let curTable = []
+  let curList = null
+  let curQuote = []
+  let inCode = false
+  let codeLines = []
+  // 最后一个围栏行号：进入 code 态前据此预扫是否存在配对的闭合围栏
+  let lastFence = -1
+  lines.forEach((l, i) => { if (l.trim().startsWith('```')) lastFence = i })
+  const flushText = () => { if (curText.length) { blocks.push({ kind: 'text', text: curText.join('\n') }); curText = [] } }
+  const flushTable = () => { if (curTable.length) { blocks.push({ kind: 'table', rows: curTable }); curTable = [] } }
+  const flushList = () => { if (curList) { blocks.push(curList); curList = null } }
+  const flushQuote = () => { if (curQuote.length) { blocks.push({ kind: 'quote', text: curQuote.join('\n') }); curQuote = [] } }
+  const flushAll = () => { flushText(); flushTable(); flushList(); flushQuote() }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const t = line.trim()
+    if (t.startsWith('```')) {
+      // 孤立围栏（后面没有配对闭合）按普通文本处理，否则整段后续正文会被吞进同一个 <pre>
+      if (!inCode && i >= lastFence) { flushTable(); flushList(); flushQuote(); curText.push(line); continue }
+      flushAll()
+      if (inCode) { blocks.push({ kind: 'code', text: codeLines.join('\n') }); codeLines = []; inCode = false }
+      else inCode = true
+      continue
+    }
+    if (inCode) { codeLines.push(line); continue }
+    if (t.length > 2 && t.charAt(0) === '|' && t.charAt(t.length - 1) === '|') {
+      const cells = t.slice(1, -1).split('|').map((c) => c.trim())
+      if (isSepRow(cells)) continue
+      flushText(); flushList(); flushQuote()
+      curTable.push(cells)
+      continue
+    }
+    const heading = t.match(/^(#{1,4})\s+(.+)$/)
+    if (heading) { flushAll(); blocks.push({ kind: 'heading', level: heading[1].length, text: heading[2] }); continue }
+    const ul = t.match(/^[-*+]\s+(.+)$/)
+    const ol = t.match(/^\d+[.)]\s+(.+)$/)
+    if (ul || ol) {
+      flushText(); flushTable(); flushQuote()
+      const ordered = Boolean(ol)
+      if (!curList || curList.ordered !== ordered) {
+        flushList()
+        curList = { kind: 'list', ordered, items: [] }
+        // 记下首个序号，渲染成 <ol start>，避免从 3. 开始的列表序号被重置成 1
+        if (ordered) curList.start = Number(t.match(/^(\d+)/)[1])
+      }
+      curList.items.push((ul || ol)[1])
+      continue
+    }
+    if (t.startsWith('>')) { flushText(); flushTable(); flushList(); curQuote.push(t.replace(/^>\s?/, '')); continue }
+    flushTable(); flushList(); flushQuote()
+    curText.push(line)
+  }
+  if (inCode && codeLines.length) blocks.push({ kind: 'code', text: codeLines.join('\n') })
+  flushAll()
+  return blocks
+}
+// 行内标记：**加粗**、`代码`；内联图 ![](path) 在卡片里不渲染（图表统一在顶部）
+function inlineMd(text) {
+  const out = []
+  const re = /\*\*([^*]+)\*\*|`([^`]+)`|!\[[^\]]*\]\([^)]*\)/g
+  let last = 0
+  let m
+  const pushText = (s) => { if (s) out.push(s) }
+  while ((m = re.exec(String(text))) !== null) {
+    pushText(String(text).slice(last, m.index))
+    if (m[1] !== undefined) out.push(React.createElement('strong', { key: out.length, className: 'invr-strong' }, m[1]))
+    else if (m[2] !== undefined) out.push(React.createElement('code', { key: out.length, className: 'invr-inline-code' }, m[2]))
+    last = m.index + m[0].length
+  }
+  pushText(String(text).slice(last))
+  return out
+}
+function TableView(props) {
+  const rows = props.rows
+  const header = rows[0]
+  const body = rows.slice(1)
+  const ths = header.map((c, i) => React.createElement('th', { key: i }, c))
+  const trs = body.map((r, i) => React.createElement('tr', { key: i }, r.map((c, j) => React.createElement('td', { key: j }, c))))
+  return React.createElement('table', { className: 'invr-table' },
+    React.createElement('thead', null, React.createElement('tr', null, ths)),
+    React.createElement('tbody', null, trs))
+}
+function BlockView(props) {
+  const b = props.block
+  if (b.kind === 'table') return React.createElement(TableView, { rows: b.rows })
+  if (b.kind === 'heading') {
+    const level = Math.min(6, b.level + 2)
+    return React.createElement('div', { className: 'invr-h' + level }, inlineMd(b.text))
+  }
+  if (b.kind === 'list') {
+    const listProps = b.ordered ? { className: 'invr-list', start: b.start } : { className: 'invr-list' }
+    return React.createElement(b.ordered ? 'ol' : 'ul', listProps,
+      b.items.map((it, i) => React.createElement('li', { key: i }, inlineMd(it))))
+  }
+  if (b.kind === 'quote') return React.createElement('div', { className: 'invr-quote' }, inlineMd(b.text))
+  if (b.kind === 'code') return React.createElement('pre', { className: 'invr-code' }, b.text)
+  return React.createElement('div', { className: 'invr-text' }, inlineMd(b.text))
+}
 
 return {
   name: 'invest-run-card',
@@ -753,49 +942,21 @@ return {
       '.invr-reason{margin-top:8px;border:1px dashed var(--dsw-alias-border-l1, rgba(128,128,128,.35));border-radius:8px;padding:6px 10px;background:var(--dsw-alias-bg-base, transparent)}',
       '.invr-reason summary{cursor:pointer;color:var(--dsw-alias-label-secondary, rgba(128,128,128,.9));font-size:12px;user-select:none}',
       '.invr-stagehead{font-weight:600;margin:8px 0 2px;color:var(--dsw-alias-label-primary, inherit)}',
+      '.invr-h3{font-size:15px;font-weight:700;margin:10px 0 4px;color:var(--dsw-alias-label-primary, inherit)}',
+      '.invr-h4{font-size:14px;font-weight:600;margin:8px 0 3px;color:var(--dsw-alias-label-primary, inherit)}',
+      '.invr-h5,.invr-h6{font-size:13px;font-weight:600;margin:6px 0 2px;color:var(--dsw-alias-label-secondary, rgba(128,128,128,.9))}',
+      '.invr-list{margin:4px 0 4px 18px;padding:0}',
+      '.invr-list li{margin:1px 0}',
+      '.invr-quote{margin:6px 0;padding:4px 10px;border-left:3px solid var(--dsw-alias-border-l1, rgba(128,128,128,.4));color:var(--dsw-alias-label-secondary, rgba(128,128,128,.9));white-space:pre-wrap}',
+      '.invr-code{margin:6px 0;padding:6px 10px;background:var(--dsw-alias-bg-hover, rgba(128,128,128,.12));border-radius:6px;font-family:ui-monospace,Consolas,monospace;font-size:12px;white-space:pre-wrap;overflow-x:auto}',
+      '.invr-inline-code{background:var(--dsw-alias-bg-hover, rgba(128,128,128,.14));border-radius:4px;padding:0 4px;font-family:ui-monospace,Consolas,monospace;font-size:12px}',
+      '.invr-strong{font-weight:700}',
     ].join('\n')))
     const fmt = (ms) => (ms === undefined || ms === null || ms === '') ? '' : (ms / 1000).toFixed(1) + 's'
-    const isSepRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c))
-    // 把 Markdown 文本拆成 text/table 块（| 开头的连续行视为表格）
-    function splitBlocks(text) {
-      const lines = String(text).split('\n')
-      const blocks = []
-      let curText = []
-      let curTable = []
-      const flushText = () => { if (curText.length) { blocks.push({ kind: 'text', text: curText.join('\n') }); curText = [] } }
-      const flushTable = () => { if (curTable.length) { blocks.push({ kind: 'table', rows: curTable }); curTable = [] } }
-      for (const line of lines) {
-        const t = line.trim()
-        if (t.length > 2 && t.charAt(0) === '|' && t.charAt(t.length - 1) === '|') {
-          const cells = t.slice(1, -1).split('|').map((c) => c.trim())
-          if (isSepRow(cells)) continue
-          flushText()
-          curTable.push(cells)
-        } else {
-          flushTable()
-          curText.push(line)
-        }
-      }
-      flushText()
-      flushTable()
-      return blocks
-    }
-    function TableView(props) {
-      const rows = props.rows
-      const header = rows[0]
-      const body = rows.slice(1)
-      const ths = header.map((c, i) => React.createElement('th', { key: i }, c))
-      const trs = body.map((r, i) => React.createElement('tr', { key: i }, r.map((c, j) => React.createElement('td', { key: j }, c))))
-      return React.createElement('table', { className: 'invr-table' },
-        React.createElement('thead', null, React.createElement('tr', null, ths)),
-        React.createElement('tbody', null, trs))
-    }
     function StageBody(props) {
       const text = props.text
       const reasoning = props.reasoning
-      const blocks = text ? splitBlocks(text).map((b, i) => b.kind === 'table'
-        ? React.createElement(TableView, { key: i, rows: b.rows })
-        : React.createElement('div', { key: i, className: 'invr-text' }, b.text)) : []
+      const blocks = text ? splitBlocks(text).map((b, i) => React.createElement(BlockView, { key: i, block: b })) : []
       const reasonNode = (reasoning && reasoning.trim())
         ? React.createElement('details', { className: 'invr-reason' },
             React.createElement('summary', null, '💭 推理过程（思考内容，' + String(reasoning.length) + ' 字符）'),

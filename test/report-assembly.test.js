@@ -55,9 +55,28 @@ test('多只合计超 20000 字截断并标注', () => {
     { code: '深度', ok: true, text: one('A') },
     { code: '深度', ok: true, text: one('B') },
     { code: '深度', ok: true, text: one('C') },
+    { code: '深度', ok: true, text: one('D') },
+    { code: '深度', ok: true, text: one('E') },
   ], '')
   assert.ok(out.length <= 20100)
   assert.match(out, /技术详版已截断/)
+  // 5 只 × 约 4.5k > 20000：必须真的撞在「合计」上限上（前 4 只在、第 5 只被裁掉）
+  assert.ok(out.includes('Axxxx') && out.includes('Dxxxx'), '前 4 只应保留')
+  assert.ok(!out.includes('Exxxx'), '第 5 只应被合计上限裁掉')
+})
+
+test('深度阶段未按 ### 1–### 8 分节 → 如实提示，不静默返回空串', () => {
+  const out = buildTechAppendix([{ code: '深度', ok: true, text: '## 深度分析：测试(600519.SH)\n没有分节的正文。' }], '')
+  assert.match(out, /## 技术面详版/)
+  assert.match(out, /未按 ### 1–### 8 分节/)
+  assert.ok(!out.includes('没有分节的正文'), '未分节正文不应被当成技术小节塞进附录')
+})
+
+test('## 1–## 8 两级标题也能切出技术小节', () => {
+  const out = buildTechAppendix([{ code: '深度', ok: true, text: '## 1 蜡烛图形态\n看跌吞没。\n## 9 财务估值\nPE 12.3。' }], '')
+  assert.match(out, /## 1 蜡烛图形态/)
+  assert.match(out, /看跌吞没/)
+  assert.ok(!out.includes('## 9 财务估值'), '9 之后不属技术详版')
 })
 
 test('sortChartPaths：技术面 → 基本面 → 组合，未知类型排最后', () => {
@@ -65,9 +84,10 @@ test('sortChartPaths：技术面 → 基本面 → 组合，未知类型排最�
     'E:/c/600519_SH_pie.svg', 'E:/c/600519_SH_radar.svg', 'E:/c/600519_SH_candle.svg',
     'E:/c/600519_SH_pct.svg', 'E:/c/600519_SH_osc.svg', 'E:/c/600519_SH_flow.svg',
     'E:/c/600519_SH_macd.svg', 'E:/c/600519_SH_price.svg', 'E:/c/compare_20261203.svg', 'E:/c/other.svg',
+    'E:/c/portfolio_weight.svg',
   ])
   assert.deepEqual(sorted.map((p) => p.split('/').pop()), [
     '600519_SH_candle.svg', '600519_SH_osc.svg', '600519_SH_flow.svg', '600519_SH_macd.svg', '600519_SH_price.svg',
-    '600519_SH_pct.svg', '600519_SH_radar.svg', '600519_SH_pie.svg', 'compare_20261203.svg', 'other.svg',
+    '600519_SH_pct.svg', '600519_SH_radar.svg', '600519_SH_pie.svg', 'compare_20261203.svg', 'portfolio_weight.svg', 'other.svg',
   ])
 })

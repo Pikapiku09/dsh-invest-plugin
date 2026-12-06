@@ -716,18 +716,25 @@ function staleWatchReason(item, opts) {
 }
 
 /** 图表展示顺序：技术面 → 基本面 → 组合；未知文件名排最后 */
-const CHART_ORDER = ['candle', 'osc', 'flow', 'macd', 'price', 'pct', 'radar', 'bar', 'pie']
+const CHART_ORDER = ['candle', 'osc', 'flow', 'macd', 'price', 'pct', 'radar', 'bar', 'pie', 'compare', 'portfolio']
 function chartRank(p) {
-  const m = String(p).match(/_([a-z]+)(?:_\d+)?\.svg$/i)
-  const i = m ? CHART_ORDER.indexOf(m[1].toLowerCase()) : -1
-  return i < 0 ? CHART_ORDER.length : i
+  const s = String(p)
+  const base = s.split(/[\\/]/).pop()
+  // 先看后缀（600519_SH_candle.svg → candle），再看整名开头（portfolio_weight.svg → portfolio）
+  const tail = s.match(/_([a-z]+)(?:_\d+)?\.svg$/i)
+  const head = base.match(/^([a-z]+)(?:_[a-z0-9]+)*\.svg$/i)
+  for (const name of [tail && tail[1], head && head[1]]) {
+    const i = name ? CHART_ORDER.indexOf(name.toLowerCase()) : -1
+    if (i >= 0) return i
+  }
+  return CHART_ORDER.length
 }
 function sortChartPaths(paths) {
   return (Array.isArray(paths) ? paths.slice() : []).sort((a, b) => chartRank(a) - chartRank(b) || String(a).localeCompare(String(b)))
 }
 
-const TECH_SECTION_RE = /^###\s*([1-8])(?![0-9])/
-/** 把深度阶段文本切成 { title, body }：标题行匹配 ### 1–### 8，遇到下一个 1-3 级标题结束 */
+const TECH_SECTION_RE = /^#{2,3}\s*([1-8])(?![0-9])/
+/** 把深度阶段文本切成 { title, body }：标题行匹配 ##/### 1–8，遇到下一个 1-3 级标题结束 */
 function splitTechSections(text) {
   const lines = String(text || '').split('\n')
   const out = []
@@ -741,11 +748,16 @@ function splitTechSections(text) {
 }
 
 const SVG_PATH_RE = /E:[\\/][^\s"'<>)]+?\.svg/gi
+/** 收集文本里的完整绝对路径 SVG（E:/ 开头），统一成正斜杠 */
+function collectSvgPaths(text) {
+  const m = String(text || '').match(SVG_PATH_RE)
+  return m ? m.map((p) => p.replace(/\\/g, '/')) : []
+}
 /** 去掉已在主报告内联过的图引用（含整行只有图的情况） */
 function stripInlinedCharts(body, inlined) {
   const kept = []
   for (const line of String(body).split('\n')) {
-    const hit = (line.match(SVG_PATH_RE) || []).some((p) => inlined.has(p.replace(/\\/g, '/')))
+    const hit = collectSvgPaths(line).some((p) => inlined.has(p))
     if (!hit) { kept.push(line); continue }
     const rest = line.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(SVG_PATH_RE, '').trim()
     if (rest) kept.push(rest)
@@ -761,7 +773,7 @@ function buildTechAppendix(outputs, summaryText) {
   const deep = (Array.isArray(outputs) ? outputs : []).filter((o) => o && o.code === '深度' && o.ok !== false && typeof o.text === 'string' && o.text)
   if (!deep.length) return ''
   const inlined = new Set()
-  for (const m of String(summaryText || '').match(SVG_PATH_RE) || []) inlined.add(m.replace(/\\/g, '/'))
+  for (const p of collectSvgPaths(summaryText)) inlined.add(p)
   const blocks = []
   let total = 0
   let truncated = false
@@ -781,8 +793,9 @@ function buildTechAppendix(outputs, summaryText) {
     total += block.length
     blocks.push(block)
   }
-  if (!blocks.length && !truncated) return ''
+  // 有深度阶段但一条技术小节都切不出来：如实说，不要静默返回空串（读者会以为本来就没有技术面）
+  if (!blocks.length && !truncated) return '## 技术面详版\n\n（深度阶段输出未按 ### 1–### 8 分节，技术详版未生成）\n'
   return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', blocks.join('\n\n---\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths }
+if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths }

@@ -716,4 +716,87 @@ function staleWatchReason(item, opts) {
   return reasons.length ? reasons : null
 }
 
-export { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason }
+/** 图表展示顺序：技术面 → 基本面 → 组合；未知文件名排最后 */
+const CHART_ORDER = ['candle', 'osc', 'flow', 'macd', 'price', 'pct', 'radar', 'bar', 'pie', 'compare', 'portfolio']
+function chartRank(p) {
+  const s = String(p)
+  const base = s.split(/[\\/]/).pop()
+  // 先看后缀（600519_SH_candle.svg → candle），再看整名开头（portfolio_weight.svg → portfolio）
+  const tail = s.match(/_([a-z]+)(?:_\d+)?\.svg$/i)
+  const head = base.match(/^([a-z]+)(?:_[a-z0-9]+)*\.svg$/i)
+  for (const name of [tail && tail[1], head && head[1]]) {
+    const i = name ? CHART_ORDER.indexOf(name.toLowerCase()) : -1
+    if (i >= 0) return i
+  }
+  return CHART_ORDER.length
+}
+function sortChartPaths(paths) {
+  return (Array.isArray(paths) ? paths.slice() : []).sort((a, b) => chartRank(a) - chartRank(b) || String(a).localeCompare(String(b)))
+}
+
+const TECH_SECTION_RE = /^#{2,3}\s*([1-8])(?![0-9])/
+/** 把深度阶段文本切成 { title, body }：标题行匹配 ##/### 1–8，遇到下一个 1-3 级标题结束 */
+function splitTechSections(text) {
+  const lines = String(text || '').split('\n')
+  const out = []
+  let cur = null
+  for (const line of lines) {
+    if (TECH_SECTION_RE.test(line)) { cur = { title: line, body: [] }; out.push(cur); continue }
+    if (/^#{1,3}\s/.test(line)) { cur = null; continue }
+    if (cur) cur.body.push(line)
+  }
+  return out.map((s) => ({ title: s.title, body: s.body.join('\n').trim() }))
+}
+
+const SVG_PATH_RE = /E:[\\/][^\s"'<>)]+?\.svg/gi
+/** 收集文本里的完整绝对路径 SVG（E:/ 开头），统一成正斜杠 */
+function collectSvgPaths(text) {
+  const m = String(text || '').match(SVG_PATH_RE)
+  return m ? m.map((p) => p.replace(/\\/g, '/')) : []
+}
+/** 去掉已在主报告内联过的图引用（含整行只有图的情况） */
+function stripInlinedCharts(body, inlined) {
+  const kept = []
+  for (const line of String(body).split('\n')) {
+    const hit = collectSvgPaths(line).some((p) => inlined.has(p))
+    if (!hit) { kept.push(line); continue }
+    const rest = line.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(SVG_PATH_RE, '').trim()
+    if (rest) kept.push(rest)
+  }
+  return kept.join('\n').trim()
+}
+
+/**
+ * 技术面详版附录：只取深度阶段（code === '深度'）输出的 ### 1–### 8，原样拼接、不经二次总结。
+ * 单只 ≤5000 字、合计 ≤20000 字，超限按小节顺序截断并标注。
+ */
+function buildTechAppendix(outputs, summaryText) {
+  const deep = (Array.isArray(outputs) ? outputs : []).filter((o) => o && o.code === '深度' && o.ok !== false && typeof o.text === 'string' && o.text)
+  if (!deep.length) return ''
+  const inlined = new Set()
+  for (const p of collectSvgPaths(summaryText)) inlined.add(p)
+  const blocks = []
+  let total = 0
+  let truncated = false
+  for (const o of deep) {
+    let used = 0
+    const picked = []
+    for (const s of splitTechSections(o.text)) {
+      const body = stripInlinedCharts(s.body, inlined)
+      const chunk = s.title + '\n' + body
+      if (used + chunk.length > 5000) { truncated = true; break }
+      used += chunk.length
+      picked.push(chunk)
+    }
+    if (!picked.length) continue
+    const block = picked.join('\n\n')
+    if (total + block.length > 20000) { truncated = true; break }
+    total += block.length
+    blocks.push(block)
+  }
+  // 有深度阶段但一条技术小节都切不出来：如实说，不要静默返回空串（读者会以为本来就没有技术面）
+  if (!blocks.length && !truncated) return '## 技术面详版\n\n（深度阶段输出未按 ### 1–### 8 分节，技术详版未生成）\n'
+  return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', blocks.join('\n\n---\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
+}
+
+export { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths }
