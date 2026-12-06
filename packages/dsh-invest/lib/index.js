@@ -8157,7 +8157,7 @@ function apply(ctx, config) {
           if (daoSummaryEntries.length) daoInjected.push("二次总结=" + daoSummaryEntries.length + " 条")
           if (daoInjected.length) lines.push("- 悟道注入：" + daoInjected.join(" ｜ "))
           lines.push("- 趋势快照：" + trendRunLine)
-          if (fundPreheatNote) lines.push("- 基本面快照：" + fundPreheatNote + "，分位/雷达/资金结构图可能缺失")
+          if (fundPreheatNote) lines.push("- 基本面快照：" + fundPreheatNote + "，分位/雷达/资金结构图是否可用取决于本地快照是否齐全")
           const degrade = degradationSummary(routeNotes)
           if (degrade) lines.push("- ⚠️ 路由降级：" + degrade)
           // 二次总结成功时正文就是总结，再声明一次是冗余；只有失败回退时才值得占一行
@@ -8235,7 +8235,7 @@ function apply(ctx, config) {
           if (context) { outLines.push("- 上下文：" + context.slice(0, 200).replace(/\n/g, " ")) }
           outLines.push("- 模型：" + summarizeModelLine(roleCodes.map((c) => ({ code: c, route: formatRoute(chosenRoutes[c]) }))))
           outLines.push("- 趋势快照：" + trendRunLine)
-          if (fundPreheatNote) outLines.push("- 基本面快照：" + fundPreheatNote + "，分位/雷达/资金结构图可能缺失")
+          if (fundPreheatNote) outLines.push("- 基本面快照：" + fundPreheatNote + "，分位/雷达/资金结构图是否可用取决于本地快照是否齐全")
           const outDegrade = degradationSummary(routeNotes)
           if (outDegrade) outLines.push("- ⚠️ 路由降级：" + outDegrade)
           if (summaryNote && /未生效/.test(summaryNote)) outLines.push("- ⚠️ " + summaryNote)
