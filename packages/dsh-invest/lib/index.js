@@ -453,7 +453,7 @@ function apply(ctx, config) {
   const PKG_ROOT = (() => { try { return normDir(fileURLToPath(new URL("..", import.meta.url))) } catch (e) { return "" } })()
   // 运行时脚本：包内一份（构建时由仓库 scripts/ 复制），启动时补写到 BASE_DIR/scripts。
   // 别人装插件时只装 packages/dsh-invest，没有这一步的话子代理按提示词调用 python scripts/xxx 会直接找不到文件。
-  const RUNTIME_SCRIPTS = ["tushare_query.py", "realtime_quote.py", "holdings.py", "chart.py", "stockchart.js", "fetch_pack.js"]
+  const RUNTIME_SCRIPTS = ["tushare_query.py", "realtime_quote.py", "holdings.py", "chart.py", "stockchart.js", "fetch_pack.js", "viz.js"]
   const ensureRuntimeScripts = async () => {
     const srcDir = PKG_ROOT ? PKG_ROOT + "/scripts" : ""
     if (!srcDir) return { copied: [], error: "no-pkg-root" }

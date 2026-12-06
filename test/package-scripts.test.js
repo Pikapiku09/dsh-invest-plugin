@@ -35,3 +35,8 @@ test('构建脚本的部署清单覆盖全部七个运行时脚本', () => {
   const body = fs.readFileSync(path.join(root, 'tools', 'build.js'), 'utf8')
   for (const name of NAMES) assert.ok(body.includes("'" + name + "'"), 'build.js DEPLOY_SCRIPTS 缺 ' + name)
 })
+
+test('index.js RUNTIME_SCRIPTS 覆盖全部七个运行时脚本', () => {
+  const idx = fs.readFileSync(path.join(pkgDir, 'lib', 'index.js'), 'utf8')
+  for (const name of NAMES) assert.ok(idx.includes('"' + name + '"'), 'index.js RUNTIME_SCRIPTS 缺 ' + name)
+})
