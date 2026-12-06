@@ -406,7 +406,7 @@ http://127.0.0.1:<DSH端口>/dsh-invest/app
 | `scripts/chart.py` | `python chart.py <data.json> <out.svg>` | **通用 SVG 图表生成器**（price / macd / candle / osc / flow / pct / radar / bar / pie 九种图型） |
 | `scripts/fetch_pack.js` | `node fetch_pack.js 600519.SH [天数]` | **一次调用取全套个股数据**，输出单位统一的排版摘要（价格/均线/估值/资金/财务/业绩/龙虎榜/融资/相对强度） |
 | `scripts/stockchart.js` | `node stockchart.js 600519.SH [candle\|osc\|flow\|price\|macd\|both\|all] [根数]` | **一条命令出图**：取数 + MA/MACD/九转/关键价位/背离 + RSI/KDJ/BOLL/ATR/ADX/OBV/量度 → SVG，并返回可直接引用的技术面摘要（技术指标表 / 量度 / 支撑阻力表） |
-| `scripts/viz.js` | `node viz.js fundamentals 600519.SH` / `portfolio` / `compare 600519.SH 000823.SZ [--max=8]` | **基本面与组合图**：行业内百分位横条 + 五维雷达 + 资金结构环 / 持仓权重环 / 多股同口径对比柱；同业样本 <20 时标「未校验」不出图。依赖：`fundamentals` 只读 `.dsh-invest/cache/fundamentals/{basic,fina,db}_*.json`（由工作台「基本面」页写入，流水线不预热；`tools/cleanup.js --apply` 会把 >30 天的 cache 移入 trash），快照缺失时返回 `ok:false` + 可操作提示，不出图、不额外取数 |
+| `scripts/viz.js` | `node viz.js fundamentals 600519.SH` / `portfolio` / `compare 600519.SH 000823.SZ [--max=8]` | **基本面与组合图**：行业内百分位横条 + 五维雷达 + 资金结构环 / 持仓权重环 / 多股同口径对比柱；样本 <5 标「未校验」不出图，5–19 只照常出图并标「样本偏小」+ 给出同业排名 k/n，评级打分仍按 ≥20 只门槛跳过（图给数字、评级不给分）。依赖：`fundamentals` 只读 `.dsh-invest/cache/fundamentals/{basic,fina,db}_*.json`（由工作台「基本面」页写入，流水线不预热；`tools/cleanup.js --apply` 会把 >30 天的 cache 移入 trash），快照缺失时返回 `ok:false` + 可操作提示，不出图、不额外取数 |
 | `tools/cleanup.js` | `node tools/cleanup.js`（预演）/ `--apply`（执行） | **磁盘卫生**：cache / scratch / 根目录临时文件 / 旧备份；默认预演，执行时移入 `.dsh-invest/trash/` 可回滚 |
 
 > 这两个 Node 脚本由仓库 `scripts/` 托管，`node tools/build.js` 时自动同步到 `<BASE_DIR>/scripts/`。

@@ -63,12 +63,51 @@ test('fundamentals：正常快照 → pct + radar 出图，digest 含分位与�
   fs.rmSync(base, { recursive: true, force: true })
 })
 
-test('fundamentals：同业 <20 → 不出图并标未校验', { skip }, () => {
+test('fundamentals：同业 5–19 只 → 照常出 pct+radar，标样本偏小并给同业排名', { skip }, () => {
   const base = makeBase({ peers: 10 })
+  const out = run(base, ['fundamentals', '600519.SH'])
+  assert.deepEqual(out.charts.map((c) => c.type).sort(), ['pct', 'radar'])
+  assert.match(out.digest, /样本偏小/)
+  assert.match(out.digest, /同业排名/)
+  assert.match(out.digest, /仅供参考/)
+  assert.match(out.digest, /⚠ 同业样本偏小（有效样本最少 11 只 <20）：分位与排名仅供参考；评级打分仍按 ≥20 只门槛跳过/)
+  // PE_TTM 反向：10/11 低于自己 → 分位 9.09；排名 = 1 + 10 = 11
+  assert.match(out.digest, /\| PE_TTM \| 30\.00 \| 9\.09 \| 11\/11 \| 11 \|/)
+  const pct = JSON.parse(fs.readFileSync(path.join(base, '.dsh-invest', 'charts', '600519_SH_pct.json'), 'utf8'))
+  const radar = JSON.parse(fs.readFileSync(path.join(base, '.dsh-invest', 'charts', '600519_SH_radar.json'), 'utf8'))
+  assert.match(pct.headNote, /样本偏小/)
+  assert.match(radar.headNote, /样本偏小/)
+  const pe = pct.items.find((i) => i.label === 'PE_TTM')
+  assert.equal(pe.rank, 11)
+  assert.equal(pe.small, true)
+  assert.match(pe.note, /样本偏小/)
+  fs.rmSync(base, { recursive: true, force: true })
+})
+
+test('fundamentals：同业 <5 → 不出图、标未校验、排名列为 —', { skip }, () => {
+  const base = makeBase({ peers: 3 })
   const out = run(base, ['fundamentals', '600519.SH'])
   assert.deepEqual(out.charts, [])
   assert.match(out.warnings.join('|'), /未校验/)
   assert.match(out.digest, /未校验/)
+  assert.match(out.digest, /同业样本仅 4 只（<5），不给出分位与排名/)
+  assert.match(out.digest, /⚠ 同业样本不足（有效样本最少 4 只 <5）：相关指标不给出分位与排名；评级打分仍按 ≥20 只门槛跳过/)
+  assert.ok(!out.digest.includes('仅供参考'), '<5 档不得出现「仅供参考」')
+  assert.match(out.digest, /\| PE_TTM \|[^|]*\|[^|]*\| — \| 4 \|/)
+  fs.rmSync(base, { recursive: true, force: true })
+})
+
+test('fundamentals：混合档（部分指标 <5、其余 5–19）→ 两行 ⚠ 都在', { skip }, () => {
+  const base = makeBase({ peers: 10 })
+  const fdir = path.join(base, '.dsh-invest', 'cache', 'fundamentals')
+  const db = JSON.parse(fs.readFileSync(path.join(fdir, 'db_20261203.json'), 'utf8'))
+  fs.writeFileSync(path.join(fdir, 'db_20261203.json'), JSON.stringify({ rows: db.rows.slice(0, 3) }))   // PE/PB 只剩 3 个有效样本
+  const out = run(base, ['fundamentals', '600519.SH'])
+  assert.match(out.digest, /⚠ 同业样本不足（有效样本最少 3 只 <5）：相关指标不给出分位与排名；评级打分仍按 ≥20 只门槛跳过/)
+  assert.match(out.digest, /⚠ 同业样本偏小（有效样本最少 11 只 <20）：分位与排名仅供参考；评级打分仍按 ≥20 只门槛跳过/)
+  assert.deepEqual(out.charts.map((c) => c.type).sort(), ['pct', 'radar'])
+  assert.match(out.digest, /\| PE_TTM \|[^|]*\| 未校验（同业样本仅 3 只（<5），不给出分位与排名） \| — \| 3 \|/)
+  assert.match(out.digest, /\| ROE \|[^|]*\| 0\.00 \| 11\/11 \| 11 \|/)
   fs.rmSync(base, { recursive: true, force: true })
 })
 
@@ -124,13 +163,14 @@ test('分位口径与 lib/fundamentals.js percentileRank 逐值等价（反向 /
   assert.equal(Number(cell(out.digest, 'PE_TTM')), percentileRank(dbRows.map((r) => r.pe_ttm), 30, false))
   // 正向（越高越好）：ROE 分位 = percentileRank(..., true)
   assert.equal(Number(cell(out.digest, 'ROE')), percentileRank(finaRows.map((r) => r.roe_yearly), 12, true))
-  // 样本不足：fundamentals 侧给 null，viz 侧必须标未校验并照实写样本数
+  // 样本 10（<20）：评级侧仍为 null（图给数字、评级不给分）；展示侧按 <5 门槛照常给分位
+  // 9/10 低于自己 → 90 → 反向 10
   const thin = dbRows.slice(0, 10)
   assert.equal(percentileRank(thin.map((r) => r.pe_ttm), 30, false), null)
   fs.writeFileSync(path.join(fdir, 'db_20261203.json'), JSON.stringify({ rows: thin }))
   const out2 = run(base, ['fundamentals', '600519.SH'])
-  assert.equal(cell(out2.digest, 'PE_TTM'), '未校验')
-  assert.match(out2.digest, /\| PE_TTM \|[^|]*\| 未校验 \| 10 \|/)
+  assert.equal(Number(cell(out2.digest, 'PE_TTM')), 10)
+  assert.match(out2.digest, /⚠ 同业样本偏小（有效样本最少 10 只 <20）/)
   fs.rmSync(base, { recursive: true, force: true })
 })
 
@@ -167,11 +207,12 @@ test('亏损股（PE≤0）：反向分位不得算成 100，置未校验并写�
   db.rows[0].pe_ttm = -15.2   // 本股 600519.SH 亏损；同业 PE 仍为正
   fs.writeFileSync(dbPath, JSON.stringify(db))
   const out = run(base, ['fundamentals', '600519.SH'])
-  assert.match(out.digest, /\| PE_TTM \| -15\.20 \| 未校验（亏损\/净资产为负，分位不适用） \| 26 \|/)
+  assert.match(out.digest, /\| PE_TTM \| -15\.20 \| 未校验（亏损\/净资产为负，分位不适用） \| — \| 26 \|/)
   assert.ok(!/\| PE_TTM \| -15\.20 \| 100/.test(out.digest), '亏损股 PE 分位不得为 100')
   const pct = JSON.parse(fs.readFileSync(path.join(base, '.dsh-invest', 'charts', '600519_SH_pct.json'), 'utf8'))
   const pe = pct.items.find((i) => i.label === 'PE_TTM')
   assert.equal(pe.pct, null)
+  assert.equal(pe.rank, null)   // 亏损时排名列也应为 —
   assert.equal(pe.note, '亏损/净资产为负，分位不适用')
   const radar = JSON.parse(fs.readFileSync(path.join(base, '.dsh-invest', 'charts', '600519_SH_radar.json'), 'utf8'))
   assert.ok(!radar.axes.some((a) => a.label === '估值'), '亏损股的估值轴按 null 轴丢弃')

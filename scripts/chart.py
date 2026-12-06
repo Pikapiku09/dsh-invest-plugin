@@ -78,6 +78,22 @@ def text_w(s):
     """标签像素宽度：ASCII 8px、CJK 13px（现有 len()*8 会让长中文标签互相挤压）"""
     return sum(13 if ord(ch) > 0x2E7F else 8 for ch in str(s))
 
+def head_line(d, base, W, x=24, margin=24):
+    """副标题：headNote 非空时追加为「base ｜ note」；整行超宽按可用宽度截断并加 …（无 headNote 时原样返回）"""
+    note = d.get("headNote")
+    if not isinstance(note, str) or not note:
+        return base
+    line = f"{base} ｜ {note}"
+    avail = W - x - margin
+    if text_w(line) <= avail:
+        return line
+    out = ""
+    for ch in line:
+        if text_w(out + ch + "…") > avail:
+            break
+        out += ch
+    return out + "…"
+
 def need(v, field):
     if not v:
         raise ValueError(f"data.{field} 不能为空")
@@ -405,7 +421,8 @@ def build_pct(d, W, H):
     parts = []
     parts.append(f'<rect x="0" y="0" width="{W}" height="{H}" fill="{C["bg"]}"/>')
     parts.append(f'<text x="24" y="28" fill="{C["text"]}" font-size="18" font-weight="700">{esc(d.get("title","行业分位"))}</text>')
-    parts.append(f'<text x="24" y="50" fill="{C["sub"]}" font-size="12">行业 {esc(d.get("industry",""))} ｜ 样本 {esc(d.get("sample",""))} 只</text>')
+    sub = f'行业 {d.get("industry","")} ｜ 样本 {d.get("sample","")} 只'
+    parts.append(f'<text x="24" y="50" fill="{C["sub"]}" font-size="12">{esc(head_line(d, sub, W))}</text>')
     for i, it in enumerate(items):
         cy = T + rh * (i + 0.5)
         parts.append(f'<text x="{px0-12}" y="{cy+4:.1f}" fill="{C["text"]}" font-size="12" text-anchor="end">{esc(it.get("label",""))}</text>')
@@ -436,7 +453,8 @@ def build_radar(d, W, H):
     parts = []
     parts.append(f'<rect x="0" y="0" width="{W}" height="{H}" fill="{C["bg"]}"/>')
     parts.append(f'<text x="24" y="28" fill="{C["text"]}" font-size="18" font-weight="700">{esc(d.get("title","五维分位"))}</text>')
-    parts.append(f'<text x="24" y="50" fill="{C["sub"]}" font-size="12">行业 {esc(d.get("industry",""))} ｜ 样本 {esc(d.get("sample",""))} 只</text>')
+    sub = f'行业 {d.get("industry","")} ｜ 样本 {d.get("sample","")} 只'
+    parts.append(f'<text x="24" y="50" fill="{C["sub"]}" font-size="12">{esc(head_line(d, sub, W))}</text>')
     for ring in (25, 50, 75, 100):
         pts = " ".join("%.1f,%.1f" % pt(i, R * ring / 100) for i in range(n))
         parts.append(f'<polygon points="{pts}" fill="none" stroke="{C["grid"]}" stroke-width="1"/>')

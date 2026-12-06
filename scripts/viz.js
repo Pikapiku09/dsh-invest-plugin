@@ -25,7 +25,10 @@ const FUND_DIR = path.join(BASE, '.dsh-invest', 'cache', 'fundamentals')
 const PACK_DIR = path.join(BASE, '.dsh-invest', 'cache', 'pack')
 const HOLDINGS = path.join(BASE, '.dsh-invest', '持仓.json')
 const CHART_PY = path.join(__dirname, 'chart.py')
-const MIN_PEERS = 20   // 与 packages/dsh-invest/lib/fundamentals.js:13 同口径
+const MIN_PEERS = 20   // 与 packages/dsh-invest/lib/fundamentals.js:13 同口径：评级打分门槛 +「样本偏小」标注 + 口径钉子
+// 展示门槛：<5 只排名几乎无意义，仍标未校验不出图；5–19 只照常出图并标「样本偏小」。
+// 图给数字、评级不给分：lib/fundamentals.js 与工作台仍按 MIN_PEERS=20 跳过打分。
+const MIN_PEERS_DISPLAY = 5
 
 const warnings = []
 const die = (msg) => { warnings.push(String(msg)); console.log(JSON.stringify({ ok: false, error: String(msg).slice(0, 400), charts: [], digest: '', warnings })); process.exit(0) }
@@ -46,11 +49,12 @@ function pickSnapshot(prefix, requireRows) {
 }
 
 // 分位：与 lib/fundamentals.js:96 percentileRank 同口径（低于自己的样本占比；higherIsBetter=false 时取 100-pct）
-function percentileRank(values, value, higherIsBetter = true) {
+// minPeers：样本下限。默认 MIN_PEERS（评级口径）；展示调用传 MIN_PEERS_DISPLAY。
+function percentileRank(values, value, higherIsBetter = true, minPeers = MIN_PEERS) {
   const mine = num(value)
   if (mine === null) return null
   const vals = (Array.isArray(values) ? values : []).map(num).filter((v) => v !== null)
-  if (vals.length < MIN_PEERS) return null
+  if (vals.length < minPeers) return null
   let below = 0
   for (const v of vals) if (v < mine) below += 1
   const pct = (below / vals.length) * 100
@@ -90,7 +94,11 @@ const drawnSample = (metrics) => { const drawn = metrics.filter((m) => m.pct !==
 // 反向指标（PE/PB/资产负债率）本股 ≤0 时分位不适用：亏损（PE≤0）/ 净资产为负（PB≤0）若照常算，
 // below=0 → 100−0=100，会把亏损股写成「估值行业最优」。与 lib/fundamentals.js:200-210「亏损股不参与估值评分」同向。
 const NA_NOTE = '亏损/净资产为负，分位不适用'
-const pctCell = (m) => (m.pct !== null ? f2(m.pct) : (m.note === NA_NOTE ? '未校验（' + NA_NOTE + '）' : '未校验'))
+const pctCell = (m) => (m.pct !== null ? f2(m.pct) : (m.na ? '未校验（' + m.na + '）' : '未校验'))
+const rankCell = (m) => (m.rank === null || m.rank === undefined ? '—' : m.rank + '/' + m.sample)
+const SMALL_NOTE = (n) => '同业样本仅 ' + n + ' 只（<' + MIN_PEERS_DISPLAY + '），不给出分位与排名'
+// 图头「样本偏小」提示：N = 已出分位项的最小样本（与 sample 字段同源）
+const smallNote = (metrics) => { const n = drawnSample(metrics); return (n > 0 && n < MIN_PEERS) ? '同业仅 ' + n + ' 只，样本偏小，仅供参考' : '' }
 
 // ---------- 资金结构（东财四档，缺字段退到净流入占比） ----------
 function moneyflow(me, key, name) {
@@ -150,10 +158,22 @@ function fundamentals(code) {
   const metric = (label, get, higherIsBetter, unit, note) => {
     const vals = peerCodes.map((c) => num(get(finaMap.get(c) || {}, dbMap.get(c) || {}))).filter((v) => v !== null)
     const mine = num(get(myFina, myDb))
-    let pct = percentileRank(vals, mine, higherIsBetter)
+    const sample = vals.length
+    // 展示口径：样本下限用 MIN_PEERS_DISPLAY（评级侧仍是 MIN_PEERS）
+    let pct = percentileRank(vals, mine, higherIsBetter, MIN_PEERS_DISPLAY)
+    // 同业排名（1 起）：正向 = 1 + 大于自己的个数；反向 = 1 + 小于自己的个数
+    let rank = null
+    if (mine !== null && sample > 0) {
+      let better = 0
+      for (const v of vals) if (higherIsBetter ? v > mine : v < mine) better += 1
+      rank = 1 + better
+    }
     let nt = note || ''
-    if (!higherIsBetter && mine !== null && mine <= 0) { pct = null; nt = NA_NOTE }
-    return { label, unit: unit || '', note: nt, value: mine, pct, sample: vals.length }
+    let na = ''   // 分位为空的原因（写进 digest 单元格与 item note）
+    if (!higherIsBetter && mine !== null && mine <= 0) { pct = null; rank = null; nt = NA_NOTE; na = NA_NOTE }
+    else if (sample < MIN_PEERS_DISPLAY) { pct = null; rank = null; nt = SMALL_NOTE(sample); na = nt }
+    else if (sample < MIN_PEERS) { nt = (nt ? nt + '；' : '') + '样本偏小' }
+    return { label, unit: unit || '', note: nt, na, value: mine, pct, rank, sample, small: sample < MIN_PEERS }
   }
   const mPe = metric('PE_TTM', (f, d) => d.pe_ttm, false, '', '越低越好')
   const mPb = metric('PB', (f, d) => d.pb, false, '', '越低越好')
@@ -170,44 +190,73 @@ function fundamentals(code) {
   lines.push(me + ' ' + (name || '') + ' ｜ 行业 ' + (industry || '—') + ' ｜ 同业样本 ' + peerCount + ' 只'
     + ' ｜ 财务期 ' + String(myFina.end_date || fina.date) + ' ｜ 估值日 ' + (db ? db.date : '缺失（PE/PB 未校验）'))
 
-  if (peerCount < MIN_PEERS) {
-    // 本股不在快照时同业数必然是 0：单独给原因，不再用「同业不足」混淆
-    if (self) warnings.push('同业样本 ' + peerCount + ' 只（<' + MIN_PEERS + '），分位未校验')
-    lines.push(self
-      ? '同业样本不足 ' + MIN_PEERS + ' 只，分位未校验，不出 pct/radar 图'
-      : '本股不在 basic 快照（' + basic.file + '），行业未知，分位未校验，不出 pct/radar 图')
-  } else {
-    const six = [mPe, mPb, mRoe, mNpy, mOry, mGpm]
-    const c1 = render({
-      type: 'pct', title: (name || me) + ' ' + me + ' 行业分位', code: me, name, industry, sample: drawnSample(six),
-      items: six.map((m) => ({ label: m.label, value: disp(m), pct: m.pct, note: m.note })),
-      width: 1000, height: 460,
-    }, key + '_pct')
-    if (c1) charts.push(c1)
+  const six = [mPe, mPb, mRoe, mNpy, mOry, mGpm]
+  const axes = [
+    { label: '成长', m: mNpy }, { label: '估值', m: mPe }, { label: '盈利质量', m: mRoe },
+    { label: '现金流', m: mOcf }, { label: '偿债', m: mDebt },
+  ].filter((a) => a.m.pct !== null)
+  const canPct = peerCount >= MIN_PEERS_DISPLAY && six.some((m) => m.pct !== null)
+  const canRadar = peerCount >= MIN_PEERS_DISPLAY && axes.length >= 3
 
-    const axes = [
-      { label: '成长', m: mNpy }, { label: '估值', m: mPe }, { label: '盈利质量', m: mRoe },
-      { label: '现金流', m: mOcf }, { label: '偿债', m: mDebt },
-    ].filter((a) => a.m.pct !== null)
-    if (axes.length < 3) {
-      warnings.push('五维有效轴不足 3 个（' + axes.length + '），radar 跳过')
+  if (!canPct && !canRadar) {
+    // 降级（保持现有口径）：不出 pct/radar，warnings 与 digest 标未校验
+    if (self) warnings.push('同业样本 ' + peerCount + ' 只（<' + MIN_PEERS_DISPLAY + '），分位未校验')
+    lines.push(!self
+      ? '本股不在 basic 快照（' + basic.file + '），行业未知，分位未校验，不出 pct/radar 图'
+      : (peerCount < MIN_PEERS_DISPLAY
+        ? '同业样本不足 ' + MIN_PEERS_DISPLAY + ' 只，分位未校验，不出 pct/radar 图'
+        : '各项有效样本均不足 ' + MIN_PEERS_DISPLAY + ' 只，分位未校验，不出 pct/radar 图'))
+  } else {
+    if (canPct) {
+      const head = smallNote(six)
+      const c1 = render({
+        type: 'pct', title: (name || me) + ' ' + me + ' 行业分位', code: me, name, industry, sample: drawnSample(six),
+        ...(head ? { headNote: head } : {}),
+        items: six.map((m) => ({ label: m.label, value: disp(m), pct: m.pct, rank: m.rank, small: m.small, note: m.note })),
+        width: 1000, height: 460,
+      }, key + '_pct')
+      if (c1) charts.push(c1)
     } else {
+      warnings.push('六项指标均无可用分位（有效样本 <' + MIN_PEERS_DISPLAY + '），pct 跳过')
+    }
+    if (canRadar) {
+      const head = smallNote(axes.map((a) => a.m))
       const c2 = render({
         type: 'radar', title: (name || me) + ' ' + me + ' 基本面五维', code: me, name, industry,
         sample: drawnSample(axes.map((a) => a.m)),
+        ...(head ? { headNote: head } : {}),
         axes: axes.map((a) => ({ label: a.label, pct: a.m.pct })), width: 640, height: 560,
       }, key + '_radar')
       if (c2) charts.push(c2)
+    } else if (axes.length < 3) {
+      warnings.push('五维有效轴不足 3 个（' + axes.length + '），radar 跳过')
     }
+  }
 
-    lines.push('| 指标 | 本股 | 行业分位 | 样本 |')
-    lines.push('|---|---|---|---|')
-    for (const m of six) lines.push('| ' + m.label + ' | ' + disp(m) + ' | ' + pctCell(m) + ' | ' + m.sample + ' |')
-    if (axes.length >= 3) {
-      lines.push('')
-      lines.push('【基本面五维（雷达轴，分位口径，不做加权打分）】')
-      lines.push(axes.map((a) => a.label + ' ' + f2(a.m.pct)).join(' ｜ '))
-    }
+  // 六指标表：<5 档也出表（分位未校验、排名 —），本股值与样本仍可引用
+  // ⚠ 按档位分开写：<5 档不给分位与排名，5–19 档才是「仅供参考」；N = 该档内的最小有效样本
+  // （样本全为 0，即本股不在 basic 快照时两档都不命中，不打印）
+  const warnTiers = [
+    {
+      hit: (m) => m.sample > 0 && m.sample < MIN_PEERS_DISPLAY,
+      line: (n) => '⚠ 同业样本不足（有效样本最少 ' + n + ' 只 <' + MIN_PEERS_DISPLAY + '）：相关指标不给出分位与排名；评级打分仍按 ≥' + MIN_PEERS + ' 只门槛跳过',
+    },
+    {
+      hit: (m) => m.sample >= MIN_PEERS_DISPLAY && m.sample < MIN_PEERS,
+      line: (n) => '⚠ 同业样本偏小（有效样本最少 ' + n + ' 只 <' + MIN_PEERS + '）：分位与排名仅供参考；评级打分仍按 ≥' + MIN_PEERS + ' 只门槛跳过',
+    },
+  ]
+  for (const t of warnTiers) {
+    const inTier = six.filter(t.hit)
+    if (inTier.length) lines.push(t.line(Math.min(...inTier.map((m) => m.sample))))
+  }
+  lines.push('| 指标 | 本股 | 行业分位 | 同业排名 | 样本 |')
+  lines.push('|---|---|---|---|---|')
+  for (const m of six) lines.push('| ' + m.label + ' | ' + disp(m) + ' | ' + pctCell(m) + ' | ' + rankCell(m) + ' | ' + m.sample + ' |')
+  if (axes.length >= 3) {
+    lines.push('')
+    lines.push('【基本面五维（雷达轴，分位口径，不做加权打分）】')
+    lines.push(axes.map((a) => a.label + ' ' + f2(a.m.pct)).join(' ｜ '))
   }
 
   // 资金结构与同业样本无关，同业不足时照常尝试

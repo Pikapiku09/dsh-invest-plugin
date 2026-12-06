@@ -7965,6 +7965,44 @@ function apply(ctx, config) {
         }
         return { stage: s.name, code: s.code, ok: false, error: "未知失败", elapsedMs: Date.now() - t0, route: route ? formatRoute(route) : "继承宿主" }
       }
+      // ===== 基本面快照预热（阶段启动前）=====
+      // viz.js fundamentals 只读 .dsh-invest/cache/fundamentals/{basic,fina,db}_*.json，这些快照此前
+      // 只有工作台「基本面」页会写；新装机器、或缓存被 tools/cleanup.js 移走之后，深度报告的分位/雷达/
+      // 资金结构图必然 ok:false。这里按默认参数预热一次（不传 force：命中缓存就是纯磁盘读，不发 API），
+      // 失败绝不阻断流水线：只留一条 routeNotes + 报告头一行。预热的是全市场基本面快照，与持仓账本无关，
+      // 不影响 mode=选股 的「不注入、不读取任何持仓账本与标的档案」。
+      // 开关：DSH_INVEST_SKIP_REINDEX=1（仓库既有的「调试/测试开关：跳过索引重建」）命中就整段跳过预热——
+      // 否则测试环境里 fundToken() 会回退 TUSHARE_TOKEN，让 node --test 里每个 tool.execute 都真打 Tushare。
+      // 超时：预热挡在阶段启动前，不能把整条流水线拖住；默认 20 秒，DSH_INVEST_PREHEAT_TIMEOUT_MS 可覆盖
+      // （非法值回落 20000）。超时按失败处理，且不再 await 那个未决 promise（挂 .catch 防止 unhandled rejection）。
+      let fundPreheatNote = ""
+      if (process.env.DSH_INVEST_SKIP_REINDEX !== "1") {
+        const rawTimeout = Number(process.env.DSH_INVEST_PREHEAT_TIMEOUT_MS)
+        const preheatTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 20000
+        let timedOut = false
+        let preheatTimer = null
+        try {
+          const pending = loadFundSnapshot()
+          pending.catch(() => {})
+          await Promise.race([
+            pending,
+            new Promise((_, reject) => {
+              preheatTimer = setTimeout(() => { timedOut = true; reject(new Error("预热超时")) }, preheatTimeoutMs)
+            }),
+          ])
+        } catch (e) {
+          if (timedOut) {
+            routeNotes.push("基本面快照预热超时（" + preheatTimeoutMs + " ms），已跳过，不影响主流程")
+            fundPreheatNote = "预热超时（" + preheatTimeoutMs + " ms），已跳过"
+          } else {
+            const msg = String(e && e.message || e).slice(0, 120)
+            routeNotes.push("基本面快照预热失败（不影响主流程）：" + msg)
+            fundPreheatNote = "预热失败（" + msg + "）"
+          }
+        } finally {
+          if (preheatTimer) clearTimeout(preheatTimer)
+        }
+      }
       for (let gi = 0; gi < groups.length; gi++) {
         const g = groups[gi]
         const groupLabel = g.map((x) => x.name).join(" + ")
@@ -8119,6 +8157,7 @@ function apply(ctx, config) {
           if (daoSummaryEntries.length) daoInjected.push("二次总结=" + daoSummaryEntries.length + " 条")
           if (daoInjected.length) lines.push("- 悟道注入：" + daoInjected.join(" ｜ "))
           lines.push("- 趋势快照：" + trendRunLine)
+          if (fundPreheatNote) lines.push("- 基本面快照：" + fundPreheatNote + "，分位/雷达/资金结构图可能缺失")
           const degrade = degradationSummary(routeNotes)
           if (degrade) lines.push("- ⚠️ 路由降级：" + degrade)
           // 二次总结成功时正文就是总结，再声明一次是冗余；只有失败回退时才值得占一行
@@ -8196,6 +8235,7 @@ function apply(ctx, config) {
           if (context) { outLines.push("- 上下文：" + context.slice(0, 200).replace(/\n/g, " ")) }
           outLines.push("- 模型：" + summarizeModelLine(roleCodes.map((c) => ({ code: c, route: formatRoute(chosenRoutes[c]) }))))
           outLines.push("- 趋势快照：" + trendRunLine)
+          if (fundPreheatNote) outLines.push("- 基本面快照：" + fundPreheatNote + "，分位/雷达/资金结构图可能缺失")
           const outDegrade = degradationSummary(routeNotes)
           if (outDegrade) outLines.push("- ⚠️ 路由降级：" + outDegrade)
           if (summaryNote && /未生效/.test(summaryNote)) outLines.push("- ⚠️ " + summaryNote)

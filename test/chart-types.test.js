@@ -125,3 +125,45 @@ test('空数据报错而不是画空图', { skip }, () => {
   assert.match(r.stdout, /"ok":\s*false/)
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+// —— 图头可选提示 headNote（pct / radar 副标题）——
+const headPct = {
+  type: 'pct', title: '测试 行业分位', code: '600519.SH', name: '测试', industry: '白酒', sample: 42,
+  items: [
+    { label: 'PE_TTM', value: '12.3', pct: 35.2, note: '越低越好' },
+    { label: 'ROE', value: '18.1%', pct: 72.5 },
+    { label: '净利同比', value: '—', pct: null },
+  ],
+  width: 1000, height: 420,
+}
+const headRadar = {
+  type: 'radar', title: '测试 五维', code: '600519.SH', name: '测试', industry: '白酒', sample: 42,
+  axes: [{ label: '成长', pct: 72.5 }, { label: '估值', pct: 40.1 }, { label: '盈利质量', pct: 55 }, { label: '现金流', pct: 60.2 }, { label: '偿债', pct: 80.4 }],
+  width: 640, height: 560,
+}
+// 与 chart.py 的 text_w 同口径：ASCII 8px、CJK 13px（按 font-size/12 缩放）
+const textW = (s, size = 12) => [...String(s)].reduce((n, ch) => n + (ch.codePointAt(0) > 0x2E7F ? 13 : 8), 0) * size / 12
+const subtitleOf = (svg) => (svg.match(/<text x="24" y="50"[^>]*>([^<]*)<\/text>/) || [])[1] || ''
+
+test('pct/radar：headNote 追加到副标题，缺省时副标题完全不变', { skip }, () => {
+  const note = '同业仅 12 只，样本偏小，仅供参考'
+  for (const [type, payload] of [['pct', headPct], ['radar', headRadar]]) {
+    const withNote = subtitleOf(render({ ...payload, headNote: note }))
+    assert.ok(withNote.includes('样本偏小'), type + '：缺 headNote 原文')
+    assert.ok(withNote.includes('行业 白酒 ｜ 样本 42 只'), type + '：副标题前缀被破坏')
+    assert.ok(withNote.endsWith('｜ ' + note), type + '：headNote 未追加在末尾')
+    assert.equal(subtitleOf(render(payload)), '行业 白酒 ｜ 样本 42 只', type + '：缺省副标题应与原来完全一致')
+    assert.equal(subtitleOf(render({ ...payload, headNote: '' })), '行业 白酒 ｜ 样本 42 只', type + '：空串 headNote 应等同缺省')
+  }
+})
+
+test('pct/radar：headNote 超长时截断加省略号且不出画布', { skip }, () => {
+  const note = '同业仅 5 只，样本偏小，仅供参考，估值与盈利分位不可与全行业横向比较。'.repeat(6)
+  for (const [type, payload] of [['pct', headPct], ['radar', headRadar]]) {
+    const sub = subtitleOf(render({ ...payload, headNote: note }))
+    assert.ok(sub.endsWith('…'), type + '：超长未截断')
+    assert.ok(sub.startsWith('行业 白酒 ｜ 样本 42 只'), type + '：截断丢了行业/样本前缀')
+    const left = 24, right = left + textW(sub, 12)
+    assert.ok(left >= 0 && right <= payload.width, type + '：副标题出画布，右缘 ' + right + ' > ' + payload.width)
+  }
+})
