@@ -25,7 +25,8 @@ test('只取深度阶段 ### 1–### 8，原样保留表格与价位', () => {
   assert.match(out, /\| 看跌吞没 \| 20261201 \|/)
   assert.match(out, /### 8 measure move 量度/)
   assert.ok(!out.includes('### 9 财务估值'), '9 之后不属技术详版')
-  assert.ok(!out.includes('## 深度分析：测试'), '不重复阶段标题')
+  // 每只票的标题在小节前重发一次（读者靠它分段），但不能随每个小节重复
+  assert.equal(out.split('## 深度分析：测试').length - 1, 1, '股票标题每只只重发一次')
 })
 
 test('无深度阶段 / 深度阶段失败 → 空串', () => {
@@ -49,18 +50,22 @@ test('单只超 5000 字截断并标注', () => {
   assert.ok(!out.includes('### 2 均线体系'), '超限后不再追加后续小节')
 })
 
-test('多只合计超 20000 字截断并标注', () => {
-  const one = (tag) => ['### 1 蜡烛图形态', tag + 'x'.repeat(4500), '### 2 均线体系', 'y'.repeat(4500)].join('\n')
-  const out = buildTechAppendix([
-    { code: '深度', ok: true, text: one('A') },
-    { code: '深度', ok: true, text: one('B') },
-    { code: '深度', ok: true, text: one('C') },
-    { code: '深度', ok: true, text: one('D') },
-    { code: '深度', ok: true, text: one('E') },
-  ], '')
+test('同一个深度输出里的两只（各约 4.5k）都完整出现，不被单只上限误伤', () => {
+  const one = (tag, code) => ['## 深度分析：' + tag + '(' + code + ')', '### 1 蜡烛图形态', tag + 'x'.repeat(4500)].join('\n')
+  const out = buildTechAppendix([{ code: '深度', ok: true, text: [one('甲', '600519.SH'), one('乙', '000001.SZ')].join('\n') }], '')
+  assert.ok(out.includes('## 深度分析：甲(600519.SH)'), '第一只的股票标题应重发')
+  assert.ok(out.includes('## 深度分析：乙(000001.SZ)'), '第二只的股票标题应重发')
+  assert.ok(out.includes('甲xxxx') && out.includes('乙xxxx'), '两只的正文都应完整出现')
+  assert.ok(!out.includes('技术详版已截断'), '两只都在预算内，不应截断')
+})
+
+test('单个深度输出含 5 只：单只超 5000 只跳该票后续小节，合计超 20000 整篇截断', () => {
+  const one = (tag) => ['## 深度分析：' + tag + '(600519.SH)', '### 1 蜡烛图形态', tag + 'x'.repeat(4500), '### 2 均线体系', 'y'.repeat(4500)].join('\n')
+  const out = buildTechAppendix([{ code: '深度', ok: true, text: [one('A'), one('B'), one('C'), one('D'), one('E')].join('\n') }], '')
   assert.ok(out.length <= 20100)
   assert.match(out, /技术详版已截断/)
-  // 5 只 × 约 4.5k > 20000：必须真的撞在「合计」上限上（前 4 只在、第 5 只被裁掉）
+  // 单只超 5000 只丢该票的 ### 2，下一只照常进来；5 × 约 4.5k > 20000 才由合计上限收口
+  assert.ok(!out.includes('### 2 均线体系'), '单只超限后不追加该票后续小节')
   assert.ok(out.includes('Axxxx') && out.includes('Dxxxx'), '前 4 只应保留')
   assert.ok(!out.includes('Exxxx'), '第 5 只应被合计上限裁掉')
 })

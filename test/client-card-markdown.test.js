@@ -26,8 +26,8 @@ function loadBundle() {
   return registered
 }
 
-// 极简 hook 桩：useState 按调用顺序保存状态（支持 setState 后重渲染），useEffect 不执行（不触发 fetch）
-function makeReact(created) {
+// 极简 hook 桩：useState 按调用顺序保存状态（支持 setState 后重渲染），useEffect 只记录不执行（不触发 fetch）
+function makeReact(created, effects) {
   const hookStates = []
   let hookIdx = 0
   return {
@@ -41,7 +41,7 @@ function makeReact(created) {
         const set = (v) => { hookStates[i] = typeof v === 'function' ? v(hookStates[i]) : v }
         return [hookStates[i], set]
       },
-      useEffect: () => {},
+      useEffect: (fn, deps) => { effects.push({ fn, deps }) },
       useRef: () => ({ current: null }),
     },
   }
@@ -50,7 +50,8 @@ function makeReact(created) {
 function setup() {
   const def = loadBundle()
   const created = []
-  const { React, resetHooks } = makeReact(created)
+  const effects = []
+  const { React, resetHooks } = makeReact(created, effects)
   const registrations = []
   const slots = {
     inject: (name, fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} },
@@ -84,7 +85,7 @@ function setup() {
       if (el && typeof el.t === 'function') el.t(el.p)
     }
   }
-  return { created, renderCard, expandComponents }
+  return { created, effects, renderCard, expandComponents }
 }
 
 const STAGE_TEXT = [
@@ -167,4 +168,42 @@ test('挂载形态 bundle：编译通过且含卡片段关键标记', () => {
   assert.match(code, /invr-h3/)
   assert.match(code, /white-space:pre-wrap/)
   assert.match(code, /start: b\.start/)
+  assert.ok(!code.includes('encodeURIComponent(c.svg)'), '渲染时不得再编码 SVG')
+  assert.ok(!code.includes('encodeURIComponent(charts[zoomIdx].svg)'), '放大镜不得再编码 SVG')
+  assert.match(code, /\[block, isDone, open\]/, '取图 effect 依赖必须含 open')
+})
+
+test('挂载形态卡片：折叠时不拉图（effect 依赖含 open，折叠态执行不触发 fetch）', () => {
+  const { effects, renderCard } = setup()
+  renderCard({ block: doneBlock(STAGE_TEXT) })
+  const chartEffect = effects[0]
+  assert.ok(chartEffect, '应记录到取图 effect')
+  assert.equal(chartEffect.deps.length, 3, '依赖应为 [block, isDone, open]')
+  assert.equal(chartEffect.deps[2], false, '首次渲染 open=false')
+  // 沙箱里没有 fetch：折叠态执行 effect 若仍去拉图会直接 ReferenceError
+  assert.doesNotThrow(() => chartEffect.fn(), '折叠态不应发起取图请求')
+})
+
+test('挂载形态卡片：年份开头的正文行不被当成有序列表', () => {
+  const { created, renderCard, expandComponents } = setup()
+  const text = '2024. 年报显示营收增长 12%'
+  renderCard({ block: doneBlock(text) })
+  const head = created.find((el) => el.p && el.p.className === 'invr-head')
+  head.p.onClick()
+  renderCard({ block: doneBlock(text) })
+  expandComponents()
+  assert.ok(!created.some((el) => el.t === 'ol'), '4 位数字开头不是列表序号')
+})
+
+test('挂载形态卡片：只剩内联图的文本块不留空 div，表格单元格走行内 Markdown', () => {
+  const { created, renderCard, expandComponents } = setup()
+  const text = '![](E:/x/a.svg)\n| 指标 | 结论 |\n|---|---|\n| RSI14 | **超买** |'
+  renderCard({ block: doneBlock(text) })
+  const head = created.find((el) => el.p && el.p.className === 'invr-head')
+  head.p.onClick()
+  renderCard({ block: doneBlock(text) })
+  expandComponents()
+  const emptyText = created.find((el) => el.p && el.p.className === 'invr-text' && Array.isArray(el.c) && el.c.length === 0)
+  assert.ok(!emptyText, '内联图被丢弃后不应留下空 div')
+  assert.ok(created.some((el) => el.t === 'strong'), '单元格里的 **加粗** 必须渲染成 <strong>')
 })

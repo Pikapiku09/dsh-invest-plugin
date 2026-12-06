@@ -205,4 +205,31 @@ test('buildDigest：含技术指标表/量度/支撑阻力表三块；平盘时�
     levels: buildLevels(flat, 1, maVals), divs: [], days: 20, mm: measureMove(flat, 5),
   })
   assert.ok(d2.includes('无有效量度结构'), '平盘应输出无有效量度结构')
+  // 上涨段（dir='down'，A 低 → B 高）：斐波那契锚点必须是 B，38.2% 回撤 = B − AB×0.382
+  const down = []
+  for (let i = 0; i < 70; i++) {
+    const v = i <= 25 ? 20 - (i / 25) * 8.2 : i <= 64 ? 11.8 + ((i - 25) / 39) * 6.4 : 18.0 - (i - 64) * 0.2
+    down.push({ trade_date: '2026' + String(1000 + i), high: v + 0.2, low: v - 0.2, close: v, vol: 1000 + i })
+  }
+  const dc = down.map((r) => r.close)
+  const mmDown = measureMove(down, 5)
+  assert.equal(mmDown.ok, true)
+  assert.equal(mmDown.dir, 'down')
+  assert.equal(mmDown.a.kind, 'low')
+  assert.equal(mmDown.b.kind, 'high')
+  const dDown = buildDigest({
+    ...ctx, rows: down, close: dc, macd: macdOf(dc), nine: nineTurn(dc),
+    levels: buildLevels(down, dc[dc.length - 1], maVals), divs: [], days: 70, mm: mmDown,
+  })
+  const fib382 = dDown.split('\n').find((l) => l.includes('斐波那契 38.2%'))
+  assert.ok(fib382, '缺斐波那契 38.2% 行')
+  const r2 = (v) => Math.round(v * 100) / 100
+  const v382 = Number(fib382.split('|')[1].trim())
+  assert.equal(v382, r2(mmDown.b.value - mmDown.measure * 0.382), '38.2% 应为 B − AB×0.382')
+  assert.notEqual(v382, r2(mmDown.a.value + mmDown.measure * 0.382), '不得是 A + AB×0.382（标签与价位反向）')
+  // last 为 NaN 时 BOLL 状态应为「—」，不得落到「轨道内」
+  const nanClose = close.slice()
+  nanClose[nanClose.length - 1] = NaN
+  const d3 = buildDigest({ ...ctx, close: nanClose })
+  assert.match(d3, /\| BOLL\(20,2\) \|[^|]*\| 上下轨之间 \| — \|/, 'last 为 NaN 时 BOLL 状态应为 —')
 })

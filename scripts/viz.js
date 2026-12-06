@@ -16,6 +16,7 @@
 'use strict'
 const fs = require('fs')
 const path = require('path')
+const crypto = require('crypto')
 const { spawnSync } = require('child_process')
 
 const BASE = process.env.DSH_INVEST_BASE_DIR || path.resolve(__dirname, '..')
@@ -86,6 +87,10 @@ const f2 = (v) => (v === null || v === undefined || !isFinite(v)) ? '—' : Numb
 // 图头「样本 N 只」与表内每行「样本」同源：取已出分位项的最小有效样本，不拿同业总数冒充
 // （严格 min(全部项) 在 db 缺失时会把图头写成「样本 0 只」，反而误导；未校验项各自在图上与表内标注）
 const drawnSample = (metrics) => { const drawn = metrics.filter((m) => m.pct !== null); return drawn.length ? Math.min(...drawn.map((m) => m.sample)) : 0 }
+// 反向指标（PE/PB/资产负债率）本股 ≤0 时分位不适用：亏损（PE≤0）/ 净资产为负（PB≤0）若照常算，
+// below=0 → 100−0=100，会把亏损股写成「估值行业最优」。与 lib/fundamentals.js:200-210「亏损股不参与估值评分」同向。
+const NA_NOTE = '亏损/净资产为负，分位不适用'
+const pctCell = (m) => (m.pct !== null ? f2(m.pct) : (m.note === NA_NOTE ? '未校验（' + NA_NOTE + '）' : '未校验'))
 
 // ---------- 资金结构（东财四档，缺字段退到净流入占比） ----------
 function moneyflow(me, key, name) {
@@ -124,7 +129,7 @@ function fundamentals(code) {
   const basic = pickSnapshot('basic')
   const fina = pickSnapshot('fina')
   const db = pickSnapshot('db', true)
-  if (!basic || !fina) die('缺少 cache/fundamentals 快照（basic/fina）')
+  if (!basic || !fina) die('缺少 cache/fundamentals 快照（basic/fina）：先在工作台打开一次「基本面」页生成快照，或用 scripts/tushare_query.py 取数后存成 .dsh-invest/cache/fundamentals/{basic,fina}_<YYYYMMDD>.json（{"rows":[…]}）；本轮不额外取数')
   const me = up(code)
   const key = me.replace(/\./g, '_')
   const self = new Map(basic.rows.map((r) => [up(r.ts_code), r])).get(me) || null
@@ -145,7 +150,10 @@ function fundamentals(code) {
   const metric = (label, get, higherIsBetter, unit, note) => {
     const vals = peerCodes.map((c) => num(get(finaMap.get(c) || {}, dbMap.get(c) || {}))).filter((v) => v !== null)
     const mine = num(get(myFina, myDb))
-    return { label, unit: unit || '', note: note || '', value: mine, pct: percentileRank(vals, mine, higherIsBetter), sample: vals.length }
+    let pct = percentileRank(vals, mine, higherIsBetter)
+    let nt = note || ''
+    if (!higherIsBetter && mine !== null && mine <= 0) { pct = null; nt = NA_NOTE }
+    return { label, unit: unit || '', note: nt, value: mine, pct, sample: vals.length }
   }
   const mPe = metric('PE_TTM', (f, d) => d.pe_ttm, false, '', '越低越好')
   const mPb = metric('PB', (f, d) => d.pb, false, '', '越低越好')
@@ -194,7 +202,7 @@ function fundamentals(code) {
 
     lines.push('| 指标 | 本股 | 行业分位 | 样本 |')
     lines.push('|---|---|---|---|')
-    for (const m of six) lines.push('| ' + m.label + ' | ' + disp(m) + ' | ' + (m.pct === null ? '未校验' : f2(m.pct)) + ' | ' + m.sample + ' |')
+    for (const m of six) lines.push('| ' + m.label + ' | ' + disp(m) + ' | ' + pctCell(m) + ' | ' + m.sample + ' |')
     if (axes.length >= 3) {
       lines.push('')
       lines.push('【基本面五维（雷达轴，分位口径，不做加权打分）】')
@@ -273,10 +281,12 @@ function compare(codes, max) {
     label, unit, values: stocks.map((s) => ({ name: String(s.name || s.code || ''), value: get(s) })),
   }))
   const rows = groups.reduce((a, g) => a + 1 + g.values.length, 0)
+  // 文件名带标的集合的 6 位短哈希：同日两组不同对比不得互相覆盖（否则旧报告内联的图会静默变成另一组标的）
+  const hash = crypto.createHash('sha1').update(codes.slice().sort().join(',')).digest('hex').slice(0, 6)
   const c = render({
     type: 'bar', title: '多标的对比', asof, groups,
     width: 1000, height: Math.min(1200, 114 + rows * 22),
-  }, 'compare_' + (asof || 'na'))
+  }, 'compare_' + (asof || 'na') + '_' + hash)
 
   const lines = ['【多标的对比（脚本计算，直接引用，勿重算）】']
   lines.push('数据截至 ' + (asof || '—') + '（同一交易日口径）' + (stale.length ? ' ｜ 停牌/数据滞后：' + stale.join(', ') : ''))

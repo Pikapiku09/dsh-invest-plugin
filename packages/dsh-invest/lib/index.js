@@ -453,7 +453,7 @@ function apply(ctx, config) {
   const PKG_ROOT = (() => { try { return normDir(fileURLToPath(new URL("..", import.meta.url))) } catch (e) { return "" } })()
   // 运行时脚本：包内一份（构建时由仓库 scripts/ 复制），启动时补写到 BASE_DIR/scripts。
   // 别人装插件时只装 packages/dsh-invest，没有这一步的话子代理按提示词调用 python scripts/xxx 会直接找不到文件。
-  const RUNTIME_SCRIPTS = ["tushare_query.py", "realtime_quote.py", "holdings.py", "chart.py", "stockchart.js", "fetch_pack.js", "viz.js"]
+  const RUNTIME_SCRIPTS = ["tushare_query.py", "realtime_quote.py", "holdings.py", "chart.py", "stockchart.js", "fetch_pack.js", "viz.js", "compare_pack.js"]
   const ensureRuntimeScripts = async () => {
     const srcDir = PKG_ROOT ? PKG_ROOT + "/scripts" : ""
     if (!srcDir) return { copied: [], error: "no-pkg-root" }
@@ -8148,7 +8148,7 @@ function apply(ctx, config) {
           // 12 张是「正文内联 + 清单」的共同预算；dropped 只数既不在正文也不在清单里的图
           const norm = (c) => String(c).replace(/\\/g, "/")
           const ordered = sortChartPaths(Array.from(allCharts))
-          const kept = ordered.slice(0, Math.max(0, MAX_CHARTS - inlined.size))
+          const kept = ordered.filter((c) => !inlined.has(norm(c))).slice(0, Math.max(0, MAX_CHARTS - inlined.size))
           const shown = new Set([...inlined, ...kept.map(norm)])
           const dropped = ordered.filter((c) => !shown.has(norm(c))).length
           const rest = kept.filter((c) => !inlined.has(norm(c)))

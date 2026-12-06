@@ -2,6 +2,7 @@
 // 注册方式与 @linxin666/dsh-ssh 一致：window.__ModuleLoader__.load({ id, factory })
 // factory 内用 require() 取依赖（react），CJS 导出 { name, inject, apply }
 // 与 Host 的通信走 /api/dsh-invest/* 路由（浏览器 fetch）
+// 与另一份卡片实现保持一致，改动需两边同步（src/client.js 供 dist 形态，lib/client.js 供挂载形态）
 
 window.__ModuleLoader__.load({
   // 必须与 package.json 的 name 完全一致，也必须与 cordis.patch.yml 的 Loader 行名一致：
@@ -162,7 +163,7 @@ window.__ModuleLoader__.load({
           const heading = t.match(/^(#{1,4})\s+(.+)$/);
           if (heading) { flushAll(); blocks.push({ kind: "heading", level: heading[1].length, text: heading[2] }); continue }
           const ul = t.match(/^[-*+]\s+(.+)$/);
-          const ol = t.match(/^\d+[.)]\s+(.+)$/);
+          const ol = t.match(/^\d{1,2}[.)]\s+(.+)$/);
           if (ul || ol) {
             flushText(); flushTable(); flushQuote();
             const ordered = Boolean(ol);
@@ -203,8 +204,8 @@ window.__ModuleLoader__.load({
         const rows = props.rows;
         const header = rows[0];
         const body = rows.slice(1);
-        const ths = header.map((c, i) => React.createElement("th", { key: i }, c));
-        const trs = body.map((r, i) => React.createElement("tr", { key: i }, r.map((c, j) => React.createElement("td", { key: j }, c))));
+        const ths = header.map((c, i) => React.createElement("th", { key: i }, cardInlineMd(c)));
+        const trs = body.map((r, i) => React.createElement("tr", { key: i }, r.map((c, j) => React.createElement("td", { key: j }, cardInlineMd(c)))));
         return React.createElement("table", { className: "invr-table" },
           React.createElement("thead", null, React.createElement("tr", null, ths)),
           React.createElement("tbody", null, trs));
@@ -223,7 +224,9 @@ window.__ModuleLoader__.load({
         }
         if (b.kind === "quote") return React.createElement("div", { className: "invr-quote" }, cardInlineMd(b.text));
         if (b.kind === "code") return React.createElement("pre", { className: "invr-code" }, b.text);
-        return React.createElement("div", { className: "invr-text" }, cardInlineMd(b.text));
+        // 内联图被丢弃后可能什么都不剩：此时不渲染空 div，避免正文里出现只有外边距的空白块
+        const nodes = cardInlineMd(b.text);
+        return nodes.length ? React.createElement("div", { className: "invr-text" }, nodes) : null;
       }
       function StageBody(props) {
         const text = props.text;
@@ -245,25 +248,28 @@ window.__ModuleLoader__.load({
         const [stageIdx, setStageIdx] = React.useState(0);
         const isDone = block !== void 0 && block !== null && block.kind === "tool-result";
         React.useEffect(() => {
-          if (!isDone) return;
+          // 折叠时不拉图：MAX_CHARTS 12 × SVG 40 万字符最坏约 4.8 MB，展开时才值得取
+          if (!isDone || !open) return;
           const meta = block.meta;
           const paths = (meta && Array.isArray(meta.charts)) ? meta.charts.map((c) => (c && typeof c.path === "string") ? c.path : null).filter(Boolean) : [];
           if (paths.length === 0) return;
-          setCharts(paths.map((p) => ({ path: p, svg: null, err: null })));
+          setCharts(paths.map((p) => ({ path: p, src: null, err: null })));
           let dead = false;
           paths.forEach((p, i) => {
             const ac = new AbortController();
             const timer = setTimeout(() => ac.abort(), 10000);
             fetch("/api/dsh-invest/chart?path=" + encodeURIComponent(p), { signal: ac.signal }).then((r) => r.json()).then((res) => {
               if (dead) return;
-              setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, svg: (res && typeof res.svg === "string") ? res.svg : null, err: (res && res.error) ? String(res.error) : null } : c)));
+              // data URI 在这里拼好存进 state，渲染与放大镜直接用 c.src，不再每次重编码
+              const svg = (res && typeof res.svg === "string") ? res.svg : null;
+              setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, src: svg !== null ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg) : null, err: (res && res.error) ? String(res.error) : null } : c)));
             }).catch((e) => {
               if (dead) return;
-              setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, svg: null, err: (e && e.name === "AbortError") ? "图表加载超时" : String(e).slice(0, 140) } : c)));
+              setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, src: null, err: (e && e.name === "AbortError") ? "图表加载超时" : String(e).slice(0, 140) } : c)));
             }).finally(() => clearTimeout(timer));
           });
           return () => { dead = true };
-        }, [block, isDone]);
+        }, [block, isDone, open]);
         React.useEffect(() => {
           if (isDone) return;
           const tick = () => {
@@ -304,7 +310,7 @@ window.__ModuleLoader__.load({
           if (lastKey !== null) sections.push({ key: lastKey, text: raw.slice(lastIdx) });
         }
         const chartNodes = charts.map((c, i) => React.createElement("div", { key: i },
-          c.svg !== null ? React.createElement("img", { className: "invr-chart", alt: c.path, src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(c.svg), onClick: () => setZoomIdx(i) })
+          c.src !== null ? React.createElement("img", { className: "invr-chart", alt: c.path, src: c.src, onClick: () => setZoomIdx(i) })
             : c.err !== null ? React.createElement("div", { className: "invr-charterr" }, "图表加载失败：" + c.err)
               : React.createElement("div", { className: "invr-hint" }, "图表加载中…")));
         const safeIdx = sections.length > 0 ? Math.min(Math.max(stageIdx, 0), sections.length - 1) : 0;
@@ -346,8 +352,8 @@ window.__ModuleLoader__.load({
             curSection ? React.createElement("div", null,
               React.createElement("div", { className: "invr-stagehead" }, "【" + curSection.key + "】完整报告" + (stages[safeIdx] && stages[safeIdx].route ? " · " + String(stages[safeIdx].route).split("/").pop() : "")),
               React.createElement(StageBody, { text: curText, reasoning: curReasoning })) : null) : null,
-          zoomIdx >= 0 && charts[zoomIdx] && charts[zoomIdx].svg !== null ? React.createElement("div", { className: "invr-zoom", onClick: () => setZoomIdx(-1) },
-            React.createElement("img", { className: "invr-zoomimg", src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(charts[zoomIdx].svg), alt: charts[zoomIdx].path })) : null);
+          zoomIdx >= 0 && charts[zoomIdx] && charts[zoomIdx].src !== null ? React.createElement("div", { className: "invr-zoom", onClick: () => setZoomIdx(-1) },
+            React.createElement("img", { className: "invr-zoomimg", src: charts[zoomIdx].src, alt: charts[zoomIdx].path })) : null);
       }
       // 三个注册彼此隔离：任一失败（如动态插件已认领同一 key）不连累其余。
       try {

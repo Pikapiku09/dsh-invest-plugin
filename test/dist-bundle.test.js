@@ -33,6 +33,22 @@ test('dist/invest-run.host.js 能作为函数体编译', () => {
   assert.equal(err, null, 'host 产物必须可编译：' + (err && err.message))
 })
 
+test('dist 产物新鲜度：client 产物必须包含 src/client.js 原文', () => {
+  const src = fs.readFileSync(path.join(here, '..', 'src', 'client.js'), 'utf8')
+  const code = fs.readFileSync(path.join(DIST, 'invest-run.client.js'), 'utf8')
+  assert.ok(code.includes(src), '改了 src/client.js 必须重新 node tools/build.js，否则动态插件形态会静默发旧卡片')
+})
+
+test('dist 产物新鲜度：host 产物必须包含 src/lib/pure.js 片段与 src/prompts.js 的 P_DEEP', () => {
+  const pure = fs.readFileSync(path.join(here, '..', 'src', 'lib', 'pure.js'), 'utf8')
+  const host = fs.readFileSync(path.join(DIST, 'invest-run.host.js'), 'utf8')
+  // pureCore 是去掉 CJS 导出行后内联的，取第一条顶层 function 声明做片段断言
+  const probe = pure.split('\n').find((l) => /^function \w+\(/.test(l))
+  assert.ok(probe, 'src/lib/pure.js 应有顶层 function 声明')
+  assert.ok(host.includes(probe), 'host 产物缺少 pure.js 片段：改了 src/lib/pure.js 必须重新 node tools/build.js')
+  assert.match(host, /P_DEEP/, 'host 产物缺少 src/prompts.js 的 P_DEEP 标记：改了提示词必须重新 node tools/build.js')
+})
+
 test('dist/invest-run.client.js 顶层符号已加 card 前缀（防回退成与 pureCore 撞名）', () => {
   const code = fs.readFileSync(path.join(DIST, 'invest-run.client.js'), 'utf8')
   assert.match(code, /cardSplitBlocks/, '必须含 cardSplitBlocks')

@@ -399,7 +399,7 @@ function buildDigest(ctx) {
   const rsiState = r === null ? '—' : r >= 70 ? '超买' : r <= 30 ? '超卖' : r >= 50 ? '中性偏强' : '中性偏弱'
   const kdjState = J === null ? '—' : J >= 100 ? '超买' : J <= 0 ? '超卖' : K > D ? '多头区' : '空头区'
   const bollPos = (bu !== null && bl !== null && bu !== bl) ? (last - bl) / (bu - bl) : null
-  const bollState = bollPos === null ? '—' : bollPos >= 1 ? '突破上轨' : bollPos >= 0.8 ? '贴近上轨' : bollPos <= 0 ? '跌破下轨' : bollPos <= 0.2 ? '贴近下轨' : '轨道内'
+  const bollState = !Number.isFinite(bollPos) ? '—' : bollPos >= 1 ? '突破上轨' : bollPos >= 0.8 ? '贴近上轨' : bollPos <= 0 ? '跌破下轨' : bollPos <= 0.2 ? '贴近下轨' : '轨道内'
   const atrPct = (at !== null && last) ? at / last * 100 : null
   const atrState = atrPct === null ? '—' : atrPct >= 5 ? '波动大' : atrPct >= 2.5 ? '波动中等' : '波动小'
   const adxState = ax === null ? '—' : ax >= 25 ? (pdi > mdi ? '上升趋势' : '下降趋势') : ax >= 20 ? '趋势转弱' : '震荡'
@@ -429,8 +429,10 @@ function buildDigest(ctx) {
   const strength = (label) => /日高|日低/.test(label) ? '强' : /MA|斐波那契/.test(label) ? '中' : '弱'
   const rowsLv = levels.map((l) => ({ value: l.value, source: l.label }))
   if (mm && mm.ok) {
-    const base = Math.min(mm.a.value, mm.b.value)
-    for (const ratio of [0.382, 0.5, 0.618]) rowsLv.push({ value: round(base + mm.measure * ratio, 2), source: '斐波那契 ' + (ratio * 100).toFixed(1) + '%' })
+    // 回撤/反弹的锚点恒为 B：dir='up' 自 B 向上量，dir='down' 自 B 向下量（否则上涨段标签与价位反向）
+    const base = mm.b.value
+    const sign = mm.dir === 'up' ? 1 : -1
+    for (const ratio of [0.382, 0.5, 0.618]) rowsLv.push({ value: round(base + sign * mm.measure * ratio, 2), source: '斐波那契 ' + (ratio * 100).toFixed(1) + '%' })
   }
   rowsLv.sort((a, b) => b.value - a.value)
   lines.push('')

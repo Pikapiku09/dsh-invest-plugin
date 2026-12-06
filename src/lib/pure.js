@@ -734,17 +734,26 @@ function sortChartPaths(paths) {
 }
 
 const TECH_SECTION_RE = /^#{2,3}\s*([1-8])(?![0-9])/
-/** 把深度阶段文本切成 { title, body }：标题行匹配 ##/### 1–8，遇到下一个 1-3 级标题结束 */
+/**
+ * 把深度阶段文本切成 { title, body, stock }：标题行匹配 ##/### 1–8，遇到下一个 1-3 级标题结束。
+ * stock 记最近一个 ## 标题（如「## 深度分析：贵州茅台(600519.SH)」）——一次运行只有一个深度阶段，
+ * 所有标的都写在同一个输出里，附录必须靠它告诉读者这段小节属于哪只票。
+ */
 function splitTechSections(text) {
   const lines = String(text || '').split('\n')
   const out = []
   let cur = null
+  let stock = ''
   for (const line of lines) {
-    if (TECH_SECTION_RE.test(line)) { cur = { title: line, body: [] }; out.push(cur); continue }
-    if (/^#{1,3}\s/.test(line)) { cur = null; continue }
+    if (TECH_SECTION_RE.test(line)) { cur = { title: line, body: [], stock }; out.push(cur); continue }
+    if (/^#{1,3}\s/.test(line)) {
+      cur = null
+      if (/^##\s/.test(line)) stock = line
+      continue
+    }
     if (cur) cur.body.push(line)
   }
-  return out.map((s) => ({ title: s.title, body: s.body.join('\n').trim() }))
+  return out.map((s) => ({ title: s.title, body: s.body.join('\n').trim(), stock: s.stock }))
 }
 
 const SVG_PATH_RE = /E:[\\/][^\s"'<>)]+?\.svg/gi
@@ -767,35 +776,39 @@ function stripInlinedCharts(body, inlined) {
 
 /**
  * 技术面详版附录：只取深度阶段（code === '深度'）输出的 ### 1–### 8，原样拼接、不经二次总结。
- * 单只 ≤5000 字、合计 ≤20000 字，超限按小节顺序截断并标注。
+ * 单只 ≤5000 字（换票即归零，超限只跳这只票的后续小节）、合计 ≤20000 字（超限整篇到此为止），截断均标注。
  */
 function buildTechAppendix(outputs, summaryText) {
   const deep = (Array.isArray(outputs) ? outputs : []).filter((o) => o && o.code === '深度' && o.ok !== false && typeof o.text === 'string' && o.text)
   if (!deep.length) return ''
   const inlined = new Set()
   for (const p of collectSvgPaths(summaryText)) inlined.add(p)
-  const blocks = []
+  const picked = []
   let total = 0
   let truncated = false
+  let stop = false
   for (const o of deep) {
+    let prevStock = null
     let used = 0
-    const picked = []
+    let over = false
     for (const s of splitTechSections(o.text)) {
+      const first = s.stock !== prevStock
+      if (first) { prevStock = s.stock; used = 0; over = false }
+      if (over) continue
+      const head = (first && s.stock) ? s.stock + '\n' : ''
       const body = stripInlinedCharts(s.body, inlined)
-      const chunk = s.title + '\n' + body
-      if (used + chunk.length > 5000) { truncated = true; break }
+      const chunk = head + s.title + '\n' + body
+      if (used + chunk.length > 5000) { truncated = true; over = true; continue }
+      if (total + chunk.length > 20000) { truncated = true; stop = true; break }
       used += chunk.length
+      total += chunk.length
       picked.push(chunk)
     }
-    if (!picked.length) continue
-    const block = picked.join('\n\n')
-    if (total + block.length > 20000) { truncated = true; break }
-    total += block.length
-    blocks.push(block)
+    if (stop) break
   }
   // 有深度阶段但一条技术小节都切不出来：如实说，不要静默返回空串（读者会以为本来就没有技术面）
-  if (!blocks.length && !truncated) return '## 技术面详版\n\n（深度阶段输出未按 ### 1–### 8 分节，技术详版未生成）\n'
-  return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', blocks.join('\n\n---\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
+  if (!picked.length && !truncated) return '## 技术面详版\n\n（深度阶段输出未按 ### 1–### 8 分节，技术详版未生成）\n'
+  return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', picked.join('\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
 }
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths }

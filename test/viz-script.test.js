@@ -5,6 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 // 口径钉子：viz.js 的分位必须与 lib/fundamentals.js 的 percentileRank 逐值相等，
 // 否则改 fundamentals.js 后 viz 的 digest 会静默漂移而测试全绿。
@@ -146,10 +147,33 @@ test('compare：DSH_INVEST_COMPARE_SCRIPT 夹具 → bar 落盘 + digest 表头�
   const out = run(base, ['compare', '600519.SH', '000823.SZ'], { DSH_INVEST_COMPARE_SCRIPT: stub })
   assert.equal(out.ok, true)
   assert.deepEqual(out.charts.map((c) => c.type), ['bar'])
-  assert.ok(out.charts[0].svg.endsWith('compare_20261203.svg'), out.charts[0].svg)
+  const hash = createHash('sha1').update(['600519.SH', '000823.SZ'].slice().sort().join(',')).digest('hex').slice(0, 6)
+  assert.ok(out.charts[0].svg.endsWith('compare_20261203_' + hash + '.svg'), out.charts[0].svg)
   assert.ok(fs.existsSync(out.charts[0].svg), '缺 ' + out.charts[0].svg)
+  // 同日另一组标的必须落到另一个文件，否则会覆盖先前报告里内联的图
+  const out2 = run(base, ['compare', '600519.SH', '000002.SZ'], { DSH_INVEST_COMPARE_SCRIPT: stub })
+  assert.notEqual(out2.charts[0].svg, out.charts[0].svg, '同日不同标的组不得互相覆盖')
+  assert.ok(fs.existsSync(out2.charts[0].svg), '缺 ' + out2.charts[0].svg)
   assert.match(out.digest, /\| 指标 \| 贵州茅台 \| 超声电子 \|/)
   assert.equal(out.digest.split('\n').filter((l) => /^\| .+（.+） \|/.test(l)).length, 6)
   assert.match(out.digest, /20日主力净流入（亿元） \| 6\.42 \| -9\.48 \|/)   // mf20_wan ÷ 10000
+  fs.rmSync(base, { recursive: true, force: true })
+})
+
+test('亏损股（PE≤0）：反向分位不得算成 100，置未校验并写明不适用', { skip }, () => {
+  const base = makeBase()
+  const dbPath = path.join(base, '.dsh-invest', 'cache', 'fundamentals', 'db_20261203.json')
+  const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'))
+  db.rows[0].pe_ttm = -15.2   // 本股 600519.SH 亏损；同业 PE 仍为正
+  fs.writeFileSync(dbPath, JSON.stringify(db))
+  const out = run(base, ['fundamentals', '600519.SH'])
+  assert.match(out.digest, /\| PE_TTM \| -15\.20 \| 未校验（亏损\/净资产为负，分位不适用） \| 26 \|/)
+  assert.ok(!/\| PE_TTM \| -15\.20 \| 100/.test(out.digest), '亏损股 PE 分位不得为 100')
+  const pct = JSON.parse(fs.readFileSync(path.join(base, '.dsh-invest', 'charts', '600519_SH_pct.json'), 'utf8'))
+  const pe = pct.items.find((i) => i.label === 'PE_TTM')
+  assert.equal(pe.pct, null)
+  assert.equal(pe.note, '亏损/净资产为负，分位不适用')
+  const radar = JSON.parse(fs.readFileSync(path.join(base, '.dsh-invest', 'charts', '600519_SH_radar.json'), 'utf8'))
+  assert.ok(!radar.axes.some((a) => a.label === '估值'), '亏损股的估值轴按 null 轴丢弃')
   fs.rmSync(base, { recursive: true, force: true })
 })

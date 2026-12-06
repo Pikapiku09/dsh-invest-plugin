@@ -739,17 +739,26 @@ function sortChartPaths(paths) {
 }
 
 const TECH_SECTION_RE = /^#{2,3}\s*([1-8])(?![0-9])/
-/** 把深度阶段文本切成 { title, body }：标题行匹配 ##/### 1–8，遇到下一个 1-3 级标题结束 */
+/**
+ * 把深度阶段文本切成 { title, body, stock }：标题行匹配 ##/### 1–8，遇到下一个 1-3 级标题结束。
+ * stock 记最近一个 ## 标题（如「## 深度分析：贵州茅台(600519.SH)」）——一次运行只有一个深度阶段，
+ * 所有标的都写在同一个输出里，附录必须靠它告诉读者这段小节属于哪只票。
+ */
 function splitTechSections(text) {
   const lines = String(text || '').split('\n')
   const out = []
   let cur = null
+  let stock = ''
   for (const line of lines) {
-    if (TECH_SECTION_RE.test(line)) { cur = { title: line, body: [] }; out.push(cur); continue }
-    if (/^#{1,3}\s/.test(line)) { cur = null; continue }
+    if (TECH_SECTION_RE.test(line)) { cur = { title: line, body: [], stock }; out.push(cur); continue }
+    if (/^#{1,3}\s/.test(line)) {
+      cur = null
+      if (/^##\s/.test(line)) stock = line
+      continue
+    }
     if (cur) cur.body.push(line)
   }
-  return out.map((s) => ({ title: s.title, body: s.body.join('\n').trim() }))
+  return out.map((s) => ({ title: s.title, body: s.body.join('\n').trim(), stock: s.stock }))
 }
 
 const SVG_PATH_RE = /E:[\\/][^\s"'<>)]+?\.svg/gi
@@ -772,40 +781,45 @@ function stripInlinedCharts(body, inlined) {
 
 /**
  * 技术面详版附录：只取深度阶段（code === '深度'）输出的 ### 1–### 8，原样拼接、不经二次总结。
- * 单只 ≤5000 字、合计 ≤20000 字，超限按小节顺序截断并标注。
+ * 单只 ≤5000 字（换票即归零，超限只跳这只票的后续小节）、合计 ≤20000 字（超限整篇到此为止），截断均标注。
  */
 function buildTechAppendix(outputs, summaryText) {
   const deep = (Array.isArray(outputs) ? outputs : []).filter((o) => o && o.code === '深度' && o.ok !== false && typeof o.text === 'string' && o.text)
   if (!deep.length) return ''
   const inlined = new Set()
   for (const p of collectSvgPaths(summaryText)) inlined.add(p)
-  const blocks = []
+  const picked = []
   let total = 0
   let truncated = false
+  let stop = false
   for (const o of deep) {
+    let prevStock = null
     let used = 0
-    const picked = []
+    let over = false
     for (const s of splitTechSections(o.text)) {
+      const first = s.stock !== prevStock
+      if (first) { prevStock = s.stock; used = 0; over = false }
+      if (over) continue
+      const head = (first && s.stock) ? s.stock + '\n' : ''
       const body = stripInlinedCharts(s.body, inlined)
-      const chunk = s.title + '\n' + body
-      if (used + chunk.length > 5000) { truncated = true; break }
+      const chunk = head + s.title + '\n' + body
+      if (used + chunk.length > 5000) { truncated = true; over = true; continue }
+      if (total + chunk.length > 20000) { truncated = true; stop = true; break }
       used += chunk.length
+      total += chunk.length
       picked.push(chunk)
     }
-    if (!picked.length) continue
-    const block = picked.join('\n\n')
-    if (total + block.length > 20000) { truncated = true; break }
-    total += block.length
-    blocks.push(block)
+    if (stop) break
   }
   // 有深度阶段但一条技术小节都切不出来：如实说，不要静默返回空串（读者会以为本来就没有技术面）
-  if (!blocks.length && !truncated) return '## 技术面详版\n\n（深度阶段输出未按 ### 1–### 8 分节，技术详版未生成）\n'
-  return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', blocks.join('\n\n---\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
+  if (!picked.length && !truncated) return '## 技术面详版\n\n（深度阶段输出未按 ### 1–### 8 分节，技术详版未生成）\n'
+  return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', picked.join('\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
 }
 
 // DSH 动态插件 Client 半部（invest_run 专属工具卡片：分阶段标签页 + 推理过程折叠 + 图表渲染/放大 + Markdown 表格）
 // 由 tools/build.js 复制为 dist/invest-run.client.js
 // 依赖：ctx（Cordis）、React、host、styles、timer（Client 内建/服务）
+// 与另一份卡片实现保持一致，改动需两边同步（src/client.js 供 dist 形态，lib/client.js 供挂载形态）
 
 // 顶层符号一律加 card 前缀：tools/build.js 会把 src/lib/pure.js 的 pureCore（含 isSepRow / splitBlocks）
 // 与本文件平铺拼进同一个 code.client 函数体，同名声明会直接 SyntaxError
@@ -851,7 +865,7 @@ function cardSplitBlocks(text) {
     const heading = t.match(/^(#{1,4})\s+(.+)$/)
     if (heading) { flushAll(); blocks.push({ kind: 'heading', level: heading[1].length, text: heading[2] }); continue }
     const ul = t.match(/^[-*+]\s+(.+)$/)
-    const ol = t.match(/^\d+[.)]\s+(.+)$/)
+    const ol = t.match(/^\d{1,2}[.)]\s+(.+)$/)
     if (ul || ol) {
       flushText(); flushTable(); flushQuote()
       const ordered = Boolean(ol)
@@ -892,8 +906,8 @@ function TableView(props) {
   const rows = props.rows
   const header = rows[0]
   const body = rows.slice(1)
-  const ths = header.map((c, i) => React.createElement('th', { key: i }, c))
-  const trs = body.map((r, i) => React.createElement('tr', { key: i }, r.map((c, j) => React.createElement('td', { key: j }, c))))
+  const ths = header.map((c, i) => React.createElement('th', { key: i }, inlineMd(c)))
+  const trs = body.map((r, i) => React.createElement('tr', { key: i }, r.map((c, j) => React.createElement('td', { key: j }, inlineMd(c)))))
   return React.createElement('table', { className: 'invr-table' },
     React.createElement('thead', null, React.createElement('tr', null, ths)),
     React.createElement('tbody', null, trs))
@@ -912,7 +926,9 @@ function BlockView(props) {
   }
   if (b.kind === 'quote') return React.createElement('div', { className: 'invr-quote' }, inlineMd(b.text))
   if (b.kind === 'code') return React.createElement('pre', { className: 'invr-code' }, b.text)
-  return React.createElement('div', { className: 'invr-text' }, inlineMd(b.text))
+  // 内联图被丢弃后可能什么都不剩：此时不渲染空 div，避免正文里出现只有外边距的空白块
+  const nodes = inlineMd(b.text)
+  return nodes.length ? React.createElement('div', { className: 'invr-text' }, nodes) : null
 }
 
 return {
@@ -975,23 +991,26 @@ return {
       const [stageIdx, setStageIdx] = React.useState(0)
       const isDone = block !== undefined && block !== null && block.kind === 'tool-result'
       React.useEffect(() => {
-        if (!isDone) return
+        // 折叠时不拉图：MAX_CHARTS 12 × SVG 40 万字符最坏约 4.8 MB，展开时才值得取
+        if (!isDone || !open) return
         const meta = block.meta
         const paths = (meta && Array.isArray(meta.charts)) ? meta.charts.map((c) => (c && typeof c.path === 'string') ? c.path : null).filter(Boolean) : []
         if (paths.length === 0) return
-        setCharts(paths.map((p) => ({ path: p, svg: null, err: null })))
+        setCharts(paths.map((p) => ({ path: p, src: null, err: null })))
         let dead = false
         paths.forEach((p, i) => {
           host.call('chart-content', { path: p }).then((res) => {
             if (dead) return
-            setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, svg: (res && typeof res.svg === 'string') ? res.svg : null, err: (res && res.error) ? String(res.error) : null } : c)))
+            // data URI 在这里拼好存进 state，渲染与放大镜直接用 c.src，不再每次重编码
+            const svg = (res && typeof res.svg === 'string') ? res.svg : null
+            setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, src: svg !== null ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) : null, err: (res && res.error) ? String(res.error) : null } : c)))
           }).catch((e) => {
             if (dead) return
-            setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, svg: null, err: String(e).slice(0, 140) } : c)))
+            setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, src: null, err: String(e).slice(0, 140) } : c)))
           })
         })
         return () => { dead = true }
-      }, [block, isDone])
+      }, [block, isDone, open])
       React.useEffect(() => {
         if (isDone) return
         const tick = () => {
@@ -1030,7 +1049,7 @@ return {
         if (lastKey !== null) sections.push({ key: lastKey, text: raw.slice(lastIdx) })
       }
       const chartNodes = charts.map((c, i) => React.createElement('div', { key: i },
-        c.svg !== null ? React.createElement('img', { className: 'invr-chart', alt: c.path, src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(c.svg), onClick: () => setZoomIdx(i) })
+        c.src !== null ? React.createElement('img', { className: 'invr-chart', alt: c.path, src: c.src, onClick: () => setZoomIdx(i) })
           : c.err !== null ? React.createElement('div', { className: 'invr-charterr' }, '图表加载失败：' + c.err)
             : React.createElement('div', { className: 'invr-hint' }, '图表加载中…')))
       const safeIdx = sections.length > 0 ? Math.min(Math.max(stageIdx, 0), sections.length - 1) : 0
@@ -1073,8 +1092,8 @@ return {
           curSection ? React.createElement('div', null,
             React.createElement('div', { className: 'invr-stagehead' }, '【' + curSection.key + '】完整报告' + (stages[safeIdx] && stages[safeIdx].route ? ' · ' + String(stages[safeIdx].route).split('/').pop() : '')),
             React.createElement(StageBody, { text: curText, reasoning: curReasoning })) : null) : null,
-        zoomIdx >= 0 && charts[zoomIdx] && charts[zoomIdx].svg !== null ? React.createElement('div', { className: 'invr-zoom', onClick: () => setZoomIdx(-1) },
-          React.createElement('img', { className: 'invr-zoomimg', src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(charts[zoomIdx].svg), alt: charts[zoomIdx].path })) : null)
+        zoomIdx >= 0 && charts[zoomIdx] && charts[zoomIdx].src !== null ? React.createElement('div', { className: 'invr-zoom', onClick: () => setZoomIdx(-1) },
+          React.createElement('img', { className: 'invr-zoomimg', src: charts[zoomIdx].src, alt: charts[zoomIdx].path })) : null)
     }
     slots.inject('tool.call.toolview', () => slots.register(
       { name: 'tool.call.toolview', key: 'invest_run' },

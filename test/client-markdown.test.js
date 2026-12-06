@@ -100,3 +100,33 @@ test('BlockView：有序列表保留起始序号 start', () => {
   assert.equal(ol.t, 'ol')
   assert.equal(ol.p.start, 3)
 })
+
+test('cardSplitBlocks：年份开头的正文行不被当成有序列表', () => {
+  const { cardSplitBlocks } = loadSplitBlocks()
+  const blocks = cardSplitBlocks('2024. 年报显示营收增长 12%')
+  assert.ok(!blocks.some((b) => b.kind === 'list'), '4 位数字开头不是列表序号')
+  assert.deepEqual(blocks.map((b) => b.kind), ['text'])
+})
+
+test('BlockView：只剩内联图的文本块不渲染空 div', () => {
+  const { cardSplitBlocks, BlockView } = loadSplitBlocks()
+  const blocks = cardSplitBlocks('### 1 蜡烛图形态\n![](E:/x/a.svg)\n### 2 均线体系')
+  assert.deepEqual(blocks.map((b) => b.kind), ['heading', 'text', 'heading'])
+  assert.equal(BlockView({ block: blocks[1] }), null, '内联图被丢弃后不应留下空 div')
+})
+
+test('TableView：单元格走行内 Markdown', () => {
+  const { TableView } = loadSplitBlocks()
+  const table = TableView({ rows: [['指标', '结论'], ['RSI14', '**超买**']] })
+  const flat = JSON.stringify(table)
+  assert.match(flat, /strong/, '单元格里的 **加粗** 必须渲染成 <strong>')
+  assert.match(flat, /超买/)
+})
+
+test('取图：折叠时不拉图，data URI 在 .then 里拼好（渲染零编码）', () => {
+  const src = fs.readFileSync(SRC, 'utf8')
+  assert.ok(!src.includes('encodeURIComponent(c.svg)'), '渲染时不得再编码 SVG')
+  assert.ok(!src.includes('encodeURIComponent(charts[zoomIdx].svg)'), '放大镜不得再编码 SVG')
+  assert.match(src, /src: c\.src/, 'img 直接用 state 里的 src')
+  assert.match(src, /\[block, isDone, open\]/, '取图 effect 依赖必须含 open')
+})

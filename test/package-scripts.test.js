@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.join(here, '..')
 const pkgDir = path.join(root, 'packages', 'dsh-invest')
-const NAMES = ['tushare_query.py', 'realtime_quote.py', 'holdings.py', 'chart.py', 'stockchart.js', 'fetch_pack.js', 'viz.js']
+const NAMES = ['tushare_query.py', 'realtime_quote.py', 'holdings.py', 'chart.py', 'stockchart.js', 'fetch_pack.js', 'viz.js', 'compare_pack.js']
 
 test('packages/dsh-invest 的 files 字段包含 scripts', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'))
@@ -31,12 +31,12 @@ test('包内与仓库 scripts/ 都包含全部运行时脚本，且没有本机�
   }
 })
 
-test('构建脚本的部署清单覆盖全部七个运行时脚本', () => {
+test('构建脚本的部署清单覆盖全部八个运行时脚本', () => {
   const body = fs.readFileSync(path.join(root, 'tools', 'build.js'), 'utf8')
   for (const name of NAMES) assert.ok(body.includes("'" + name + "'"), 'build.js DEPLOY_SCRIPTS 缺 ' + name)
 })
 
-test('index.js RUNTIME_SCRIPTS 覆盖全部七个运行时脚本', () => {
+test('index.js RUNTIME_SCRIPTS 覆盖全部八个运行时脚本', () => {
   const idx = fs.readFileSync(path.join(pkgDir, 'lib', 'index.js'), 'utf8')
   for (const name of NAMES) assert.ok(idx.includes('"' + name + '"'), 'index.js RUNTIME_SCRIPTS 缺 ' + name)
 })

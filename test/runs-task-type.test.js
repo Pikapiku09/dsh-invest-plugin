@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 const { taskTypeOf, TASK_TYPES } = await import('../web/src/run-history.ts')
 
@@ -27,6 +28,11 @@ test('templateId 优先于前缀与 mode；未知 templateId 回落', () => {
   assert.equal(taskTypeOf(row({ templateId: 'nope', mode: '消息', question: '随便' })), '消息扫描')
   // 原型链键（constructor/toString/valueOf/__proto__）不是模板 id，不能被当成命中
   assert.equal(taskTypeOf(row({ templateId: 'constructor', mode: '消息', question: '随便' })), '消息扫描')
+})
+
+test('templateName 命中 TASK_TYPES；未知名称回落 mode', () => {
+  assert.equal(taskTypeOf(row({ templateName: '个股体检', mode: '消息', question: '随便' })), '个股体检')
+  assert.equal(taskTypeOf(row({ templateName: '随便', mode: '消息', question: '随便' })), '消息扫描')
 })
 
 test('回填行一律「报告归档」', () => {
@@ -57,4 +63,15 @@ test('TASK_TYPES 是固定顺序的完整枚举', () => {
   assert.equal(TASK_TYPES[0], '个股体检')
   assert.equal(TASK_TYPES[TASK_TYPES.length - 1], '报告归档')
   assert.equal(new Set(TASK_TYPES).size, TASK_TYPES.length)
+})
+
+// 契约护栏：runs.ts 无法被 node 直接 import（无扩展名相对导入），下拉筛选靠 data-field 字符串
+// 与 main.ts 的 change 监听耦合；任一侧改名都会让筛选静默失效，这里用源码文本钉住两侧。
+test('契约护栏：runs.ts 发出的 data-field 与 main.ts 接收的一致', () => {
+  const runsSrc = readFileSync(new URL('../web/src/runs.ts', import.meta.url), 'utf8')
+  const mainSrc = readFileSync(new URL('../web/src/main.ts', import.meta.url), 'utf8')
+  assert.ok(runsSrc.includes('data-field="run-task-type"'), 'runs.ts 缺少 data-field="run-task-type"')
+  assert.ok(mainSrc.includes("dataset.field === 'run-task-type'"), "main.ts 缺少 dataset.field === 'run-task-type'")
+  assert.ok(!runsSrc.includes('run-mode') && !mainSrc.includes('run-mode'), '仍有 run-mode 残留')
+  assert.ok(!runsSrc.includes('runMode') && !mainSrc.includes('runMode'), '仍有 runMode 残留')
 })
