@@ -403,9 +403,10 @@ http://127.0.0.1:<DSH端口>/dsh-invest/app
 | `scripts/tushare_query.py` | `python tushare_query.py <api> k=v …` | Tushare 取数，输出 `{ok,code,msg,fields,rows}` |
 | `scripts/realtime_quote.py` | `python realtime_quote.py 600519 000768.SZ` | 腾讯财经实时行情兜底 |
 | `scripts/holdings.py` | `sync / list / add / update / remove / set-account` | 持仓账本维护 |
-| `scripts/chart.py` | `python chart.py <data.json> <out.svg>` | **通用 SVG 图表生成器**（price 走势图 / macd 背离图） |
+| `scripts/chart.py` | `python chart.py <data.json> <out.svg>` | **通用 SVG 图表生成器**（price / macd / candle / osc / flow / pct / radar / bar / pie 九种图型） |
 | `scripts/fetch_pack.js` | `node fetch_pack.js 600519.SH [天数]` | **一次调用取全套个股数据**，输出单位统一的排版摘要（价格/均线/估值/资金/财务/业绩/龙虎榜/融资/相对强度） |
-| `scripts/stockchart.js` | `node stockchart.js 600519.SH [price\|macd\|both] [根数]` | **一条命令出图**：取数 + MA/MACD/九转/关键价位/背离 → SVG，并返回可直接引用的技术面摘要 |
+| `scripts/stockchart.js` | `node stockchart.js 600519.SH [candle\|osc\|flow\|price\|macd\|both\|all] [根数]` | **一条命令出图**：取数 + MA/MACD/九转/关键价位/背离 + RSI/KDJ/BOLL/ATR/ADX/OBV/量度 → SVG，并返回可直接引用的技术面摘要（技术指标表 / 量度 / 支撑阻力表） |
+| `scripts/viz.js` | `node viz.js fundamentals 600519.SH` / `portfolio` / `compare 600519.SH 000823.SZ [--max=8]` | **基本面与组合图**：行业内百分位横条 + 五维雷达 + 资金结构环 / 持仓权重环 / 多股同口径对比柱；同业样本 <20 时标「未校验」不出图 |
 | `tools/cleanup.js` | `node tools/cleanup.js`（预演）/ `--apply`（执行） | **磁盘卫生**：cache / scratch / 根目录临时文件 / 旧备份；默认预演，执行时移入 `.dsh-invest/trash/` 可回滚 |
 
 > 这两个 Node 脚本由仓库 `scripts/` 托管，`node tools/build.js` 时自动同步到 `<BASE_DIR>/scripts/`。
