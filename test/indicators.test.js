@@ -82,7 +82,7 @@ test('guessSuffix：六位代码按板块补后缀', () => {
   assert.equal(guessSuffix('000001.sz'), '000001.SZ')
 })
 
-const { rsi, kdj, boll, atr, adx, obv, measureMove } = require('../scripts/stockchart.js')
+const { rsi, kdj, boll, atr, adx, obv, measureMove, buildDigest } = require('../scripts/stockchart.js')
 
 test('rsi：Wilder 平滑；常量 50、单边上涨 100、前 n 根为 null', () => {
   assert.equal(rsi(new Array(30).fill(10), 14)[29], 50)
@@ -154,4 +154,55 @@ test('measureMove：最近一组异向摆动点给出 AB=CD 等幅目标', () =>
   assert.ok(Math.abs(mm.target - (mm.b.value + mm.measure)) < 0.01)
   assert.match(mm.formula, /B \+ AB/)
   assert.equal(measureMove(new Array(10).fill(0).map(() => ({ trade_date: '20260101', high: 1, low: 1, close: 1 })), 5).ok, false)
+})
+
+test('measureMove：平盘窗口（high=low=close=1）不产生伪量度结构', () => {
+  const rows = new Array(20).fill(0).map(() => ({ trade_date: '20260101', high: 1, low: 1, close: 1 }))
+  assert.equal(measureMove(rows, 5).ok, false)
+})
+
+test('measureMove：恒定振幅（high=11 / low=9）不产生伪量度结构', () => {
+  const rows = new Array(12).fill(0).map(() => ({ trade_date: '20260101', high: 11, low: 9, close: 10 }))
+  assert.equal(measureMove(rows, 5).ok, false)
+})
+
+test('buildDigest：含技术指标表/量度/支撑阻力表三块；平盘时量度块为「无有效量度结构」', () => {
+  const rows = []
+  for (let i = 0; i < 60; i++) {
+    const v = i <= 20 ? 10 + i * 0.5 : i <= 40 ? 20 - (i - 20) * 0.5 : 10 + (i - 40) * 0.2
+    rows.push({ trade_date: '2026' + String(1000 + i), high: v + 0.2, low: v - 0.2, close: v, vol: 1000 + i })
+  }
+  const close = rows.map((r) => r.close)
+  const maVals = { ma5: 12, ma10: 11.5, ma20: 11, ma60: 10.5 }
+  const seq = (f) => Array.from({ length: 30 }, (_, i) => f(i))
+  const ctx = {
+    code: '600519.SH', name: '贵州茅台', rows, close, maVals,
+    macd: macdOf(close), nine: nineTurn(close),
+    levels: buildLevels(rows, close[close.length - 1], maVals),
+    divs: [], days: 60,
+    ind: {
+      rsi: seq((i) => 50 + i * 0.5),
+      kdj: { k: seq((i) => 50 + i), d: seq((i) => 45 + i), j: seq((i) => 60 + i) },
+      boll: { upper: seq((i) => 13 + i * 0.1), mid: seq((i) => 12 + i * 0.1), lower: seq((i) => 11 + i * 0.1) },
+      atr: seq((i) => 0.5 + i * 0.01),
+      adx: { adx: seq((i) => 20 + i), plusDi: seq((i) => 25 + i), minusDi: seq((i) => 15 + i) },
+      obv: seq((i) => 1000 * i),
+    },
+    mm: measureMove(rows, 5),
+  }
+  const d = buildDigest(ctx)
+  assert.ok(d.includes('【技术指标表'), '缺技术指标表')
+  assert.ok(d.includes('【量度'), '缺量度块')
+  assert.ok(d.includes('【支撑/阻力表'), '缺支撑/阻力表')
+  assert.ok(d.includes('| RSI14 |'), '缺 RSI14 行')
+  assert.ok(d.includes('| J>100 / J<0 |'), 'KDJ 阈值列应与 J≥100/J≤0 判定一致')
+  assert.match(d, /\| OBV \| 20日变化 -?\d+ 手 \|/, 'OBV 行应带单位「手」')
+  // 平盘 rows：量度块必须明确「无有效量度结构」，不得输出伪 A/B
+  const flat = new Array(20).fill(0).map((_, i) => ({ trade_date: '2026' + String(1000 + i), high: 1, low: 1, close: 1, vol: 100 }))
+  const fc = flat.map((r) => r.close)
+  const d2 = buildDigest({
+    ...ctx, rows: flat, close: fc, macd: macdOf(fc), nine: nineTurn(fc),
+    levels: buildLevels(flat, 1, maVals), divs: [], days: 20, mm: measureMove(flat, 5),
+  })
+  assert.ok(d2.includes('无有效量度结构'), '平盘应输出无有效量度结构')
 })

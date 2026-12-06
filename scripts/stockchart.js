@@ -312,14 +312,20 @@ function obv(close, vol) {
 // 量度（AB=CD 等幅）：取最近一组异向摆动点，A=前一个、B=后一个
 function measureMove(rows, w = 5) {
   const hi = rows.map((r) => Number(r.high)), lo = rows.map((r) => Number(r.low))
+  // swings() 用严格比较：窗口内全等时每个索引都会同时成为摆动高与摆动低（伪结构），先剔除
+  const flat = (arr, i) => {
+    for (let j = i - w; j <= i + w; j++) if (j !== i && arr[j] !== arr[i]) return false
+    return true
+  }
   const pts = [
-    ...swings(hi, w, 'high').map((i) => ({ i, kind: 'high', v: hi[i] })),
-    ...swings(lo, w, 'low').map((i) => ({ i, kind: 'low', v: lo[i] })),
+    ...swings(hi, w, 'high').filter((i) => !flat(hi, i)).map((i) => ({ i, kind: 'high', v: hi[i] })),
+    ...swings(lo, w, 'low').filter((i) => !flat(lo, i)).map((i) => ({ i, kind: 'low', v: lo[i] })),
   ].sort((a, b) => a.i - b.i)
   for (let k = pts.length - 1; k > 0; k--) {
     const b = pts[k], a = pts[k - 1]
-    if (a.kind === b.kind) continue
+    if (a.kind === b.kind || a.i === b.i) continue
     const measure = Math.abs(a.v - b.v)
+    if (!(measure > 0)) continue
     const dir = b.kind === 'low' ? 'up' : 'down'
     return {
       ok: true, dir,
@@ -404,11 +410,11 @@ function buildDigest(ctx) {
   lines.push('| 指标 | 当前值 | 阈值/区间 | 状态 | 含义 |')
   lines.push('|---|---|---|---|---|')
   lines.push('| RSI14 | ' + f2v(r) + ' | 30/70 | ' + rsiState + ' | >70 超买、<30 超卖 |')
-  lines.push('| KDJ(9,3,3) | K ' + f2v(K) + ' / D ' + f2v(D) + ' / J ' + f2v(J) + ' | 20/80 | ' + kdjState + ' | J>100 超买、J<0 超卖 |')
+  lines.push('| KDJ(9,3,3) | K ' + f2v(K) + ' / D ' + f2v(D) + ' / J ' + f2v(J) + ' | J>100 / J<0 | ' + kdjState + ' | J>100 超买、J<0 超卖 |')
   lines.push('| BOLL(20,2) | 上 ' + f2v(bu) + ' / 中 ' + f2v(bm) + ' / 下 ' + f2v(bl) + ' | 上下轨之间 | ' + bollState + ' | 突破上轨=强势、跌破下轨=弱势 |')
   lines.push('| ATR14 | ' + f2v(at) + '（占现价 ' + (atrPct === null ? '—' : atrPct.toFixed(1) + '%') + '） | — | ' + atrState + ' | 止损参考幅度 |')
   lines.push('| ADX14 | ' + f2v(ax) + '（+DI ' + f2v(pdi) + ' / -DI ' + f2v(mdi) + '） | 25 | ' + adxState + ' | >25 有趋势、<20 震荡 |')
-  lines.push('| OBV | 20日变化 ' + (obvDelta === null ? '—' : Math.round(obvDelta)) + ' | 方向 | ' + obvState + ' | ' + obvNote + ' |')
+  lines.push('| OBV | 20日变化 ' + (obvDelta === null ? '—' : Math.round(obvDelta)) + ' 手 | 方向 | ' + obvState + ' | ' + obvNote + ' |')
   // 量度
   lines.push('')
   lines.push('【量度（measure move，脚本计算）】')
@@ -438,12 +444,19 @@ function buildDigest(ctx) {
 // 主力资金（东财口径，单位万元）：优先读 fetch_pack 落的 pack 缓存，其次单独取并缓存
 async function loadMoneyflow(token, code, startYmd, endYmd) {
   const key = code.replace(/\./g, '_')
+  const prefix = 'pack_' + key + '_'
+  const pick = (f) => {
+    const j = JSON.parse(fs.readFileSync(path.join(CACHE_DIR, f), 'utf8'))
+    if (!Array.isArray(j.moneyflow_dc) || !j.moneyflow_dc.length) return null
+    const date = f.slice(prefix.length, -'.json'.length)
+    if (date !== endYmd) warnings.push('moneyflow 使用 ' + date + ' 的旧 pack 缓存')
+    return j.moneyflow_dc.slice().sort((a, b) => String(a.trade_date).localeCompare(String(b.trade_date)))
+  }
   try {
-    const files = fs.readdirSync(CACHE_DIR).filter((f) => f.startsWith('pack_' + key + '_') && f.endsWith('.json')).sort().reverse()
-    for (const f of files) {
-      const j = JSON.parse(fs.readFileSync(path.join(CACHE_DIR, f), 'utf8'))
-      if (Array.isArray(j.moneyflow_dc) && j.moneyflow_dc.length) return j.moneyflow_dc.slice().sort((a, b) => String(a.trade_date).localeCompare(String(b.trade_date)))
-    }
+    const exact = prefix + endYmd + '.json'
+    if (fs.existsSync(path.join(CACHE_DIR, exact))) { const r = pick(exact); if (r) return r }
+    const files = fs.readdirSync(CACHE_DIR).filter((f) => f.startsWith(prefix) && f.endsWith('.json') && f !== exact).sort().reverse()
+    for (const f of files) { const r = pick(f); if (r) return r }
   } catch (e) { /* 缓存不可用则继续取数 */ }
   const cacheFile = path.join(CACHE_DIR, 'moneyflow_' + key + '_' + endYmd + '.json')
   if (fs.existsSync(cacheFile)) {
@@ -617,8 +630,18 @@ async function main() {
         nine: (payload.nine || []).filter((e) => e.index >= off).map((e) => ({ ...e, index: e.index - off })),
       }
       fs.writeFileSync(jPath, JSON.stringify(payload))
-      spawnSync('python', [CHART_PY, jPath, sPath], { encoding: 'utf8', timeout: 60000 })
-      if (fs.statSync(sPath).size > 380000) warnings.push('candle 图超体积上限，已降采样至 90 根')
+      const py2 = spawnSync('python', [CHART_PY, jPath, sPath], { encoding: 'utf8', timeout: 60000 })
+      let ok2 = false
+      try {
+        const out2 = String((py2 && py2.stdout) || '').trim()
+        ok2 = JSON.parse(out2.split('\n').filter(Boolean).pop() || '{}').ok === true
+      } catch (e) { ok2 = false }
+      if (!ok2) {
+        // 不交付截断/损坏的 SVG
+        warnings.push('candle 图降采样重渲染失败')
+        const at = charts.findIndex((c) => c.type === 'candle')
+        if (at >= 0) charts.splice(at, 1)
+      } else if (fs.statSync(sPath).size > 380000) warnings.push('candle 图超体积上限，已降采样至 90 根')
     }
   }
 
@@ -637,7 +660,7 @@ async function main() {
 }
 
 // 供单元测试引用的纯函数（不触发 CLI 主流程）
-module.exports = { ma, ema, macdOf, nineTurn, swings, divergences, buildLevels, guessSuffix, rsi, kdj, boll, atr, adx, obv, measureMove }
+module.exports = { ma, ema, macdOf, nineTurn, swings, divergences, buildLevels, guessSuffix, rsi, kdj, boll, atr, adx, obv, measureMove, buildDigest }
 
 if (require.main === module) {
   main().catch((e) => die(e && e.stack ? e.stack.slice(0, 400) : e))
