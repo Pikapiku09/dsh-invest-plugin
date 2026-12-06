@@ -715,4 +715,74 @@ function staleWatchReason(item, opts) {
   return reasons.length ? reasons : null
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason }
+/** 图表展示顺序：技术面 → 基本面 → 组合；未知文件名排最后 */
+const CHART_ORDER = ['candle', 'osc', 'flow', 'macd', 'price', 'pct', 'radar', 'bar', 'pie']
+function chartRank(p) {
+  const m = String(p).match(/_([a-z]+)(?:_\d+)?\.svg$/i)
+  const i = m ? CHART_ORDER.indexOf(m[1].toLowerCase()) : -1
+  return i < 0 ? CHART_ORDER.length : i
+}
+function sortChartPaths(paths) {
+  return (Array.isArray(paths) ? paths.slice() : []).sort((a, b) => chartRank(a) - chartRank(b) || String(a).localeCompare(String(b)))
+}
+
+const TECH_SECTION_RE = /^###\s*([1-8])(?![0-9])/
+/** 把深度阶段文本切成 { title, body }：标题行匹配 ### 1–### 8，遇到下一个 1-3 级标题结束 */
+function splitTechSections(text) {
+  const lines = String(text || '').split('\n')
+  const out = []
+  let cur = null
+  for (const line of lines) {
+    if (TECH_SECTION_RE.test(line)) { cur = { title: line, body: [] }; out.push(cur); continue }
+    if (/^#{1,3}\s/.test(line)) { cur = null; continue }
+    if (cur) cur.body.push(line)
+  }
+  return out.map((s) => ({ title: s.title, body: s.body.join('\n').trim() }))
+}
+
+const SVG_PATH_RE = /E:[\\/][^\s"'<>)]+?\.svg/gi
+/** 去掉已在主报告内联过的图引用（含整行只有图的情况） */
+function stripInlinedCharts(body, inlined) {
+  const kept = []
+  for (const line of String(body).split('\n')) {
+    const hit = (line.match(SVG_PATH_RE) || []).some((p) => inlined.has(p.replace(/\\/g, '/')))
+    if (!hit) { kept.push(line); continue }
+    const rest = line.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(SVG_PATH_RE, '').trim()
+    if (rest) kept.push(rest)
+  }
+  return kept.join('\n').trim()
+}
+
+/**
+ * 技术面详版附录：只取深度阶段（code === '深度'）输出的 ### 1–### 8，原样拼接、不经二次总结。
+ * 单只 ≤5000 字、合计 ≤20000 字，超限按小节顺序截断并标注。
+ */
+function buildTechAppendix(outputs, summaryText) {
+  const deep = (Array.isArray(outputs) ? outputs : []).filter((o) => o && o.code === '深度' && o.ok !== false && typeof o.text === 'string' && o.text)
+  if (!deep.length) return ''
+  const inlined = new Set()
+  for (const m of String(summaryText || '').match(SVG_PATH_RE) || []) inlined.add(m.replace(/\\/g, '/'))
+  const blocks = []
+  let total = 0
+  let truncated = false
+  for (const o of deep) {
+    let used = 0
+    const picked = []
+    for (const s of splitTechSections(o.text)) {
+      const body = stripInlinedCharts(s.body, inlined)
+      const chunk = s.title + '\n' + body
+      if (used + chunk.length > 5000) { truncated = true; break }
+      used += chunk.length
+      picked.push(chunk)
+    }
+    if (!picked.length) continue
+    const block = picked.join('\n\n')
+    if (total + block.length > 20000) { truncated = true; break }
+    total += block.length
+    blocks.push(block)
+  }
+  if (!blocks.length && !truncated) return ''
+  return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', blocks.join('\n\n---\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths }

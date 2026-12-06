@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
@@ -355,7 +355,7 @@ function apply(ctx, config) {
   const OUTPUT_ROOT = BASE_DIR + "/invest-outputs"
   const RUNS_LOG = BASE_DIR + "/.dsh-invest/runs.jsonl"
   const CHARTS_DIR = BASE_DIR + "/.dsh-invest/charts/"
-  const MAX_CHARTS = 6
+  const MAX_CHARTS = 12
   // 提示词里的 {{BASE_DIR}} 占位符 → 实际基目录（token/缓存/图表路径）
   const resolveDir = (t) => String(t).split("{{BASE_DIR}}").join(BASE_DIR)
   // 模型路由配置：插件 config（cordis.patch.yml）与工作区覆盖文件
@@ -5746,7 +5746,7 @@ function apply(ctx, config) {
           }
           const target = await fs.resolve(wanted)
           const svg = await fs.readText(target)
-          if (svg.length > 160000) { writeJson(res, 413, { error: "too large" }); return }
+          if (svg.length > 400000) { writeJson(res, 413, { error: "too large" }); return }
           writeJson(res, 200, { path: p, svg })
         } catch (e) {
           writeJson(res, 500, { error: String(e).slice(0, 200) })
@@ -7611,7 +7611,7 @@ function apply(ctx, config) {
         const LIMIT = detail === "full" ? 9000 : 2500
         const lines = []
         const outputs = Array.isArray(value.outputs) ? value.outputs : []
-        const charts = Array.isArray(value.charts) ? value.charts.slice(0, MAX_CHARTS) : []
+        const charts = Array.isArray(value.charts) ? sortChartPaths(value.charts).slice(0, MAX_CHARTS) : []
         const reports = Array.isArray(value.reports) ? value.reports : []
         if (value.error) lines.push("错误：" + String(value.error))
         lines.push("invest_run 模式=" + String(value.mode || "") + " ｜ 阶段数=" + outputs.length + (charts.length ? " ｜ 图表=" + charts.length + " 张" : "") + (reports.length ? " ｜ 报告已归档" : "") + " ｜ detail=" + detail)
@@ -7641,7 +7641,7 @@ function apply(ctx, config) {
       },
       presentationMeta: (args, value) => ({
         mode: String(value.mode || ""),
-        charts: (Array.isArray(value.charts) ? value.charts.slice(0, MAX_CHARTS) : []).map((p) => ({ path: String(p) })),
+        charts: (Array.isArray(value.charts) ? sortChartPaths(value.charts).slice(0, MAX_CHARTS) : []).map((p) => ({ path: String(p) })),
         stages: (Array.isArray(value.outputs) ? value.outputs : []).map((o) => ({ stage: o.stage, code: typeof o.code === "string" ? o.code : "", ok: o.ok === true, elapsedMs: o.elapsedMs, route: typeof o.route === "string" ? o.route : "", text: typeof o.text === "string" ? o.text : "", reasoning: typeof o.reasoning === "string" ? o.reasoning : "" })),
         routes: (value.routes && typeof value.routes === "object") ? value.routes : {},
         routeNotes: Array.isArray(value.routeNotes) ? value.routeNotes.slice(0, 8) : [],
@@ -7831,6 +7831,7 @@ function apply(ctx, config) {
       // 交接语检测：正文很短且命中这些说法，就认为子代理没把报告交出来
       const HANDOVER_ONLY_RE = /已交付给\s*lead|已回报\s*lead|已发给\s*lead|已提交给\s*lead|完整报告见|报告落在|详见上一条|见上一条输出|摘要已回报/i
       const STAGE_TEXT_MAX = 9000
+      const DEEP_TEXT_MAX = 20000
       // 兜底：① 从 result.output 里取最长的 text 块；② 正文引用了报告文件就读回来拼上；
       // 两者都没有就如实标「输出不完整」，不静默用交接语当报告。
       const rescueStageText = async (text, result) => {
@@ -7945,8 +7946,9 @@ function apply(ctx, config) {
             const rescued = await rescueStageText(both.text, result)
             const full = rescued.text
             collectCharts(full).forEach((c) => allCharts.add(c))
-            const note = [rescued.note, full.length > STAGE_TEXT_MAX ? "正文过长，注入下游时截断至 " + STAGE_TEXT_MAX + " 字" : ""].filter(Boolean).join("；")
-            return { stage: s.name, code: s.code, ok: true, elapsedMs: Date.now() - t0, route: routeLabel, text: full.slice(0, STAGE_TEXT_MAX), note, reasoning: String(both.reasoning).slice(0, 4000) }
+            const textMax = s.code === "深度" ? DEEP_TEXT_MAX : STAGE_TEXT_MAX
+            const note = [rescued.note, full.length > textMax ? "正文过长，注入下游时截断至 " + textMax + " 字" : ""].filter(Boolean).join("；")
+            return { stage: s.name, code: s.code, ok: true, elapsedMs: Date.now() - t0, route: routeLabel, text: full.slice(0, textMax), note, reasoning: String(both.reasoning).slice(0, 4000) }
           } catch (e) {
             lastErr = String(e).slice(0, 600)
             // 路由类错误：换回继承宿主后再试一次（不重试同一条坏路由）
@@ -8137,11 +8139,20 @@ function apply(ctx, config) {
               lines.push(o.ok ? o.text : ("错误：" + o.error))
             }
           }
-          if (allCharts.size) {
+          const appendix = summaryText ? buildTechAppendix(outputs, summaryText) : ""
+          if (appendix) { lines.push(""); lines.push("---"); lines.push(""); lines.push(appendix) }
+          const inlined = new Set()
+          for (const t of [summaryText, appendix]) for (const m of String(t || "").match(/E:[\\/][^\s"'<>)]+?\.svg/gi) || []) inlined.add(m.replace(/\\/g, "/"))
+          const ordered = sortChartPaths(Array.from(allCharts))
+          const kept = ordered.slice(0, MAX_CHARTS)
+          const dropped = ordered.length - kept.length
+          const rest = kept.filter((c) => !inlined.has(String(c).replace(/\\/g, "/")))
+          if (rest.length) {
             lines.push("")
-            lines.push("## 图表")
-            for (const c of Array.from(allCharts)) lines.push("- " + c)
+            lines.push("## 图表（正文未内联）")
+            for (const c of rest) lines.push("- " + c)
           }
+          if (dropped > 0) lines.push("（另有 " + dropped + " 张图表未纳入本报告，见 .dsh-invest/charts/）")
           lines.push("")
           lines.push("---")
           lines.push("仅供参考，不构成投资建议。")
@@ -8247,6 +8258,9 @@ function apply(ctx, config) {
             ts: new Date().toISOString(),
             mode,
             question: String(question).slice(0, 200),
+            templateId: (callId && jobStore[callId]) ? jobStore[callId].templateId : null,
+            templateName: (callId && jobStore[callId]) ? jobStore[callId].name : null,
+            roles: (callId && jobStore[callId] && Array.isArray(jobStore[callId].roles)) ? jobStore[callId].roles : null,
             callId,
             ok: outputs.length > 0 && outputs.every((o) => o.ok === true),
             elapsedMs: Date.now() - runStart,
