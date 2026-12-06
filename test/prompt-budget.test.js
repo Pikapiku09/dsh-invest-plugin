@@ -24,3 +24,23 @@ test('结论结构化提示词带执行契约字段（watch_until / trigger）',
   assert.match(line, /trigger/, '缺 trigger：行动层无法判断等什么条件')
   assert.match(line, /pullback_confirm/, 'trigger 的 kind 取值必须写全（zone / pullback_confirm）')
 })
+
+test('深度分析师输出 15 节结构，且图表契约写明内联与图型', () => {
+  const deep = prompts.P_DEEP
+  for (const mark of ['### 1 蜡烛图形态', '8 measure move', '15 九转/MACD 背离', '每只 ≤5000 字', '合计 ≤20000 字']) {
+    assert.ok(deep.includes(mark), 'P_DEEP 缺：' + mark)
+  }
+  assert.ok(!deep.includes('### 1.蜡烛图 ### 2.六维诊断'), '旧的十标题挤一行应已删除')
+  const chartLine = prompts.DATA_BASE.split('\n').find((l) => l.includes('图表（强制')) || ''
+  for (const mark of ['candle', 'osc', 'flow', 'viz.js', '≤12 张', 'E:/']) {
+    assert.ok(chartLine.includes(mark), '图表契约缺：' + mark)
+  }
+  assert.ok(!/stockchart\.js" <ts_code> both/.test(chartLine), '旧的 both 唯一用法应已替换')
+})
+
+test('总结提示词要求图表内联一次，不再要求删除图表清单', () => {
+  const s = prompts.P_SUMMARY
+  assert.ok(s.includes('内联一次'), 'P_SUMMARY 应要求每张图内联一次')
+  assert.ok(!s.includes('图表路径清单'), 'P_SUMMARY 不应再要求删除图表路径清单')
+  assert.ok(s.includes('1200 字'), '总结字数上限不变')
+})
