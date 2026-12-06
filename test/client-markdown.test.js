@@ -1,0 +1,66 @@
+// test/client-markdown.test.js
+import fs from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const SRC = path.join(here, '..', 'src', 'client.js')
+
+// src/client.js 是「return {…}」形式的工厂体：用 vm 包一层函数取到内部纯函数
+function loadSplitBlocks() {
+  const body = fs.readFileSync(SRC, 'utf8')
+  // src/client.js 是「return {…}」形式的工厂体：把顶层 return 改成赋值，才能在末尾把内部纯函数带出来
+  const patched = body.replace(/^return \{/m, 'const __def = {') + '\n; return { def: __def, splitBlocks, inlineMd };'
+  // 在宿主 realm 编译执行（React/console 作形参传入）：vm.createContext 的独立 realm 产出的数组/对象
+  // 原型与宿主不同，assert/strict 的 deepEqual 会报 "same structure but not reference-equal"
+  const factory = new vm.Script('(function(React, console){ ' + patched + '\n})', { filename: 'client.js' })
+  const sandbox = { React: { createElement: (t, p, ...c) => ({ t, p, c }), Fragment: 'Fragment' }, console }
+  return factory.runInThisContext()(sandbox.React, sandbox.console)
+}
+
+test('splitBlocks：标题/列表/引用/代码块/表格各自成块', () => {
+  const { splitBlocks } = loadSplitBlocks()
+  const blocks = splitBlocks([
+    '## 深度分析：测试(600519.SH)',
+    '### 1 蜡烛图形态',
+    '- 射击之星',
+    '- 黄昏之星',
+    '1. 减仓',
+    '2. 观察',
+    '> 仅供参考',
+    '```js',
+    'const a = 1',
+    '```',
+    '| 指标 | 值 |',
+    '|---|---|',
+    '| RSI14 | 62.3 |',
+    '正文 **加粗** 与 `代码`。',
+  ].join('\n'))
+  const kinds = blocks.map((b) => b.kind)
+  assert.deepEqual(kinds, ['heading', 'heading', 'list', 'list', 'quote', 'code', 'table', 'text'])
+  assert.equal(blocks[0].level, 2)
+  assert.deepEqual(blocks[2].items, ['射击之星', '黄昏之星'])
+  assert.equal(blocks[3].ordered, true)
+  assert.equal(blocks[5].text, 'const a = 1')
+  assert.deepEqual(blocks[6].rows[0], ['指标', '值'])
+})
+
+test('splitBlocks：表格与正文交替不串块；空文本返回空数组', () => {
+  const { splitBlocks } = loadSplitBlocks()
+  assert.deepEqual(splitBlocks(''), [])
+  const blocks = splitBlocks('前\n| a | b |\n|---|---|\n| 1 | 2 |\n后')
+  assert.deepEqual(blocks.map((b) => b.kind), ['text', 'table', 'text'])
+})
+
+test('inlineMd：加粗/行内代码成节点，内联图 token 被丢弃', () => {
+  const { inlineMd } = loadSplitBlocks()
+  const nodes = inlineMd('结论 **看多**，`RSI 62`，![图](E:/x/a.svg)')
+  const flat = JSON.stringify(nodes)
+  assert.match(flat, /看多/)
+  assert.match(flat, /strong/)
+  assert.match(flat, /code/)
+  assert.ok(!flat.includes('a.svg'), '卡片正文不渲染内联图')
+})
