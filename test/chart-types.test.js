@@ -167,3 +167,12 @@ test('pct/radar：headNote 超长时截断加省略号且不出画布', { skip }
     assert.ok(left >= 0 && right <= payload.width, type + '：副标题出画布，右缘 ' + right + ' > ' + payload.width)
   }
 })
+
+test('pct/radar：headNote 非字符串（123 / null / true）等同缺省', { skip }, () => {
+  for (const [type, payload] of [['pct', headPct], ['radar', headRadar]]) {
+    for (const bad of [123, null, true]) {
+      assert.equal(subtitleOf(render({ ...payload, headNote: bad })), '行业 白酒 ｜ 样本 42 只',
+        type + '：headNote=' + String(bad) + ' 应等同缺省')
+    }
+  }
+})

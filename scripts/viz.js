@@ -143,8 +143,8 @@ function fundamentals(code) {
   const self = new Map(basic.rows.map((r) => [up(r.ts_code), r])).get(me) || null
   const industry = self ? String(self.industry || '') : ''
   const name = self ? String(self.name || '') : ''
-  if (!self) warnings.push('本股不在 basic 快照（' + basic.file + '）')
   // 同业 = basic 中同 industry 的代码；本股查不到行业就没法定义同业，分位一律未校验
+  // （本股缺失的 warning 在下面的降级分支里统一给，避免重复）
   const peerCodes = (self && industry)
     ? [...new Set(basic.rows.filter((r) => String(r.industry || '') === industry).map((r) => up(r.ts_code)))]
     : []
@@ -199,14 +199,18 @@ function fundamentals(code) {
   const canRadar = peerCount >= MIN_PEERS_DISPLAY && axes.length >= 3
 
   if (!canPct && !canRadar) {
-    // 降级（保持现有口径）：不出 pct/radar，warnings 与 digest 标未校验
-    if (self) warnings.push('同业样本 ' + peerCount + ' 只（<' + MIN_PEERS_DISPLAY + '），分位未校验')
+    // 降级（保持现有口径）：不出 pct/radar，warnings 与 digest 标未校验。
+    // warning 与 digest 用同一个三岔判断，避免「同业样本 10 只（<5）」这种自相矛盾的话回给模型。
+    if (!self) warnings.push('本股不在 basic 快照（' + basic.file + '），行业未知，分位未校验')
+    else if (peerCount < MIN_PEERS_DISPLAY) warnings.push('同业样本 ' + peerCount + ' 只（<' + MIN_PEERS_DISPLAY + '），分位未校验')
+    else warnings.push('各项有效样本均不足 ' + MIN_PEERS_DISPLAY + ' 只（最少 ' + Math.min(...six.map((m) => m.sample)) + ' 只），分位未校验')
     lines.push(!self
       ? '本股不在 basic 快照（' + basic.file + '），行业未知，分位未校验，不出 pct/radar 图'
       : (peerCount < MIN_PEERS_DISPLAY
         ? '同业样本不足 ' + MIN_PEERS_DISPLAY + ' 只，分位未校验，不出 pct/radar 图'
         : '各项有效样本均不足 ' + MIN_PEERS_DISPLAY + ' 只，分位未校验，不出 pct/radar 图'))
   } else {
+    // canPct 在此分支恒真（canRadar 要求 ≥3 个非空轴，而 5 轴里只有 mOcf/mDebt 不在 six）
     if (canPct) {
       const head = smallNote(six)
       const c1 = render({
@@ -216,8 +220,6 @@ function fundamentals(code) {
         width: 1000, height: 460,
       }, key + '_pct')
       if (c1) charts.push(c1)
-    } else {
-      warnings.push('六项指标均无可用分位（有效样本 <' + MIN_PEERS_DISPLAY + '），pct 跳过')
     }
     if (canRadar) {
       const head = smallNote(axes.map((a) => a.m))
