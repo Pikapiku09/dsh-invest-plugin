@@ -87,7 +87,7 @@ console.log('build ok -> dist/invest-run.host.js, dist/invest-run.client.js, pac
 // 由本仓库托管（唯一事实来源），提示词按 {{BASE_DIR}}/scripts/<name> 调用；构建时同步到包内与工作区，
 // 避免仓库副本与工作区副本漂移。插件启动时还会把包内副本补写到 BASE_DIR/scripts（换机安装也能取数）。
 // 工作区目录不存在时静默跳过（例如 CI 环境）。
-const DEPLOY_SCRIPTS = ['stockchart.js', 'fetch_pack.js', 'tushare_query.py', 'realtime_quote.py', 'holdings.py', 'chart.py']
+const DEPLOY_SCRIPTS = ['stockchart.js', 'fetch_pack.js', 'tushare_query.py', 'realtime_quote.py', 'holdings.py', 'chart.py', 'viz.js']
 try {
   const pkgScripts = path.join(root, 'packages', 'dsh-invest', 'scripts')
   fs.mkdirSync(pkgScripts, { recursive: true })
