@@ -5,9 +5,9 @@ import { allRunRows, backfilledRuns, runReportPath, taskTypeOf, TASK_TYPES } fro
 import type { RunRow } from './run-history';
 import type { AppState } from './state';
 
-function filterPanel(state: AppState, types: Array<{ type: string; count: number }>, query: string, backfillCount: number): string {
+function filterPanel(state: AppState, types: Array<{ type: string; count: number }>, query: string, backfillCount: number, typeCounts: Map<string, number>): string {
   return `<section class="panel filter-panel"><div class="filter-search search-field">${icon('search', 16)}<input data-field="run-query" value="${escapeHtml(state.runQuery)}" placeholder="搜索问题、代码或运行 ID" aria-label="搜索运行记录" /></div>
-    <label class="select-field"><span>任务类型</span><select data-field="run-task-type"><option value="all">全部类型</option>${types.map((t) => `<option value="${escapeHtml(t.type)}" ${state.runTaskType === t.type ? 'selected' : ''}>${escapeHtml(t.type)}（${t.count}）</option>`).join('')}</select></label>
+    <label class="select-field"><span>任务类型</span><select data-field="run-task-type"><option value="all" ${state.runTaskType === 'all' || !typeCounts.has(state.runTaskType) ? 'selected' : ''}>全部类型</option>${types.map((t) => `<option value="${escapeHtml(t.type)}" ${state.runTaskType === t.type ? 'selected' : ''}>${escapeHtml(t.type)}（${t.count}）</option>`).join('')}</select></label>
     <label class="select-field"><span>执行状态</span><select data-field="run-status"><option value="all" ${state.runStatus === 'all' ? 'selected' : ''}>全部状态</option><option value="success" ${state.runStatus === 'success' ? 'selected' : ''}>仅成功</option><option value="failed" ${state.runStatus === 'failed' ? 'selected' : ''}>仅失败</option></select></label>
     <label class="watch-check backfill-toggle" title="隐藏按报告回填的「报告归档」条目，只看真实运行日志"><input type="checkbox" data-field="run-hide-backfill" ${state.runHideBackfill ? 'checked' : ''} /> 隐藏报告回填${backfillCount ? `（${backfillCount}）` : ''}</label>
     ${query || state.runTaskType !== 'all' || state.runStatus !== 'all' || state.runHideBackfill ? `<button class="text-button clear-filter" data-action="clear-run-filters">清除过滤</button>` : ''}
@@ -56,14 +56,14 @@ export function runsSection(state: AppState, embedded = false): string {
     if (state.runStatus === 'success' && failed) return false;
     if (state.runStatus === 'failed' && !failed) return false;
     if (state.runHideBackfill && run.backfilled === true) return false;
-    if (state.runTaskType !== 'all' && taskTypeOf(run) !== state.runTaskType) return false;
+    if (state.runTaskType !== 'all' && typeCounts.has(state.runTaskType) && taskTypeOf(run) !== state.runTaskType) return false;
     return !query || `${run.id} ${run.question || ''} ${run.mode || ''} ${taskTypeOf(run)} ${(run.codes || []).join(' ')}`.toLowerCase().includes(query);
   });
   const backfillNote = backfilled.length && !state.runHideBackfill
     ? `<div class="inline-warning">${icon('alert', 15)}另有 ${backfilled.length} 次任务只有报告、没有运行日志（旧版本写入缺陷，已在 v0.31 修复），已按报告回填为「报告归档」条目——报告本身完整可读。可勾选「隐藏报告回填」只看真实运行记录。</div>`
     : '';
   const heading = sectionHeading('运行记录', '每次流水线的阶段、耗时与报告入口；点右侧气泡可针对报告追问', `<span class="record-count">${runs.length} / ${allRuns.length} 条</span>`);
-  const content = `${backfillNote}${filterPanel(state, types, query, backfilled.length)}<section class="panel runs-panel">${runRowsTable(runs)}</section>`;
+  const content = `${backfillNote}${filterPanel(state, types, query, backfilled.length, typeCounts)}<section class="panel runs-panel">${runRowsTable(runs)}</section>`;
   return embedded
     ? `<section class="runs-embed" id="runs-panel">${heading}${content}</section>`
     : `<section class="runs-standalone" id="runs-panel">${heading}${content}</section>`;

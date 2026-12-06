@@ -127,7 +127,8 @@ const FOUR_ROLES = ['选股', '消息', '深度', '总判断'] as const;
  */
 export function taskTypeOf(run: RunRow): TaskType {
   if (run.backfilled === true) return '报告归档';
-  const byId = TEMPLATE_ID_NAME[String(run.templateId || '')];
+  const templateKey = String(run.templateId || '');
+  const byId = Object.hasOwn(TEMPLATE_ID_NAME, templateKey) ? TEMPLATE_ID_NAME[templateKey] : undefined;
   if (byId) return byId;
   const byName = TASK_TYPES.find((t) => t === run.templateName);
   if (byName) return byName;

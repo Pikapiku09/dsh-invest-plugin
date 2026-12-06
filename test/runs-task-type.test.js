@@ -25,6 +25,8 @@ test('八个模板前缀各自命中', () => {
 test('templateId 优先于前缀与 mode；未知 templateId 回落', () => {
   assert.equal(taskTypeOf(row({ templateId: 'watch-daily', mode: '个股', question: '随便' })), '观察仓日检')
   assert.equal(taskTypeOf(row({ templateId: 'nope', mode: '消息', question: '随便' })), '消息扫描')
+  // 原型链键（constructor/toString/valueOf/__proto__）不是模板 id，不能被当成命中
+  assert.equal(taskTypeOf(row({ templateId: 'constructor', mode: '消息', question: '随便' })), '消息扫描')
 })
 
 test('回填行一律「报告归档」', () => {
