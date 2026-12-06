@@ -807,9 +807,11 @@ function buildTechAppendix(outputs, summaryText) {
 // 由 tools/build.js 复制为 dist/invest-run.client.js
 // 依赖：ctx（Cordis）、React、host、styles、timer（Client 内建/服务）
 
-const isSepRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c))
+// 顶层符号一律加 card 前缀：tools/build.js 会把 src/lib/pure.js 的 pureCore（含 isSepRow / splitBlocks）
+// 与本文件平铺拼进同一个 code.client 函数体，同名声明会直接 SyntaxError
+const cardIsSepRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c))
 // 把 Markdown 文本拆成 heading/list/quote/code/table/text 块（| 开头的连续行视为表格）
-function splitBlocks(text) {
+function cardSplitBlocks(text) {
   if (!text) return []
   const lines = String(text).split('\n')
   const blocks = []
@@ -841,7 +843,7 @@ function splitBlocks(text) {
     if (inCode) { codeLines.push(line); continue }
     if (t.length > 2 && t.charAt(0) === '|' && t.charAt(t.length - 1) === '|') {
       const cells = t.slice(1, -1).split('|').map((c) => c.trim())
-      if (isSepRow(cells)) continue
+      if (cardIsSepRow(cells)) continue
       flushText(); flushList(); flushQuote()
       curTable.push(cells)
       continue
@@ -956,7 +958,7 @@ return {
     function StageBody(props) {
       const text = props.text
       const reasoning = props.reasoning
-      const blocks = text ? splitBlocks(text).map((b, i) => React.createElement(BlockView, { key: i, block: b })) : []
+      const blocks = text ? cardSplitBlocks(text).map((b, i) => React.createElement(BlockView, { key: i, block: b })) : []
       const reasonNode = (reasoning && reasoning.trim())
         ? React.createElement('details', { className: 'invr-reason' },
             React.createElement('summary', null, '💭 推理过程（思考内容，' + String(reasoning.length) + ' 字符）'),

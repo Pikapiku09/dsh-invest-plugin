@@ -13,7 +13,7 @@ const SRC = path.join(here, '..', 'src', 'client.js')
 function loadSplitBlocks() {
   const body = fs.readFileSync(SRC, 'utf8')
   // src/client.js 是「return {…}」形式的工厂体：把顶层 return 改成赋值，才能在末尾把内部纯函数带出来
-  const patched = body.replace(/^return \{/m, 'const __def = {') + '\n; return { def: __def, splitBlocks, inlineMd, TableView, BlockView };'
+  const patched = body.replace(/^return \{/m, 'const __def = {') + '\n; return { def: __def, cardSplitBlocks, inlineMd, TableView, BlockView };'
   // 在宿主 realm 编译执行（React/console 作形参传入）：vm.createContext 的独立 realm 产出的数组/对象
   // 原型与宿主不同，assert/strict 的 deepEqual 会报 "same structure but not reference-equal"
   const factory = new vm.Script('(function(React, console){ ' + patched + '\n})', { filename: 'client.js' })
@@ -21,9 +21,9 @@ function loadSplitBlocks() {
   return factory.runInThisContext()(sandbox.React, sandbox.console)
 }
 
-test('splitBlocks：标题/列表/引用/代码块/表格各自成块', () => {
-  const { splitBlocks } = loadSplitBlocks()
-  const blocks = splitBlocks([
+test('cardSplitBlocks：标题/列表/引用/代码块/表格各自成块', () => {
+  const { cardSplitBlocks } = loadSplitBlocks()
+  const blocks = cardSplitBlocks([
     '## 深度分析：测试(600519.SH)',
     '### 1 蜡烛图形态',
     '- 射击之星',
@@ -48,10 +48,10 @@ test('splitBlocks：标题/列表/引用/代码块/表格各自成块', () => {
   assert.deepEqual(blocks[6].rows[0], ['指标', '值'])
 })
 
-test('splitBlocks：表格与正文交替不串块；空文本返回空数组', () => {
-  const { splitBlocks } = loadSplitBlocks()
-  assert.deepEqual(splitBlocks(''), [])
-  const blocks = splitBlocks('前\n| a | b |\n|---|---|\n| 1 | 2 |\n后')
+test('cardSplitBlocks：表格与正文交替不串块；空文本返回空数组', () => {
+  const { cardSplitBlocks } = loadSplitBlocks()
+  assert.deepEqual(cardSplitBlocks(''), [])
+  const blocks = cardSplitBlocks('前\n| a | b |\n|---|---|\n| 1 | 2 |\n后')
   assert.deepEqual(blocks.map((b) => b.kind), ['text', 'table', 'text'])
 })
 
@@ -65,16 +65,16 @@ test('inlineMd：加粗/行内代码成节点，内联图 token 被丢弃', () =
   assert.ok(!flat.includes('a.svg'), '卡片正文不渲染内联图')
 })
 
-test('splitBlocks：孤立代码围栏（无配对闭合）不产生 code 块', () => {
-  const { splitBlocks } = loadSplitBlocks()
-  const blocks = splitBlocks('前\n```js\nconst a = 1\n后')
+test('cardSplitBlocks：孤立代码围栏（无配对闭合）不产生 code 块', () => {
+  const { cardSplitBlocks } = loadSplitBlocks()
+  const blocks = cardSplitBlocks('前\n```js\nconst a = 1\n后')
   assert.ok(!blocks.some((b) => b.kind === 'code'), '只有一个 ``` 时不应产生 code 块')
   assert.deepEqual(blocks.map((b) => b.kind), ['text'])
 })
 
 test('BlockView：各块渲染成对应元素与 className', () => {
-  const { splitBlocks, BlockView, TableView } = loadSplitBlocks()
-  const view = (text) => BlockView({ block: splitBlocks(text)[0] })
+  const { cardSplitBlocks, BlockView, TableView } = loadSplitBlocks()
+  const view = (text) => BlockView({ block: cardSplitBlocks(text)[0] })
   const h1 = view('# 标题')
   assert.equal(h1.t, 'div')
   assert.equal(h1.p.className, 'invr-h3')
@@ -95,8 +95,8 @@ test('BlockView：各块渲染成对应元素与 className', () => {
 })
 
 test('BlockView：有序列表保留起始序号 start', () => {
-  const { splitBlocks, BlockView } = loadSplitBlocks()
-  const ol = BlockView({ block: splitBlocks('3. 减仓\n4. 观察')[0] })
+  const { cardSplitBlocks, BlockView } = loadSplitBlocks()
+  const ol = BlockView({ block: cardSplitBlocks('3. 减仓\n4. 观察')[0] })
   assert.equal(ol.t, 'ol')
   assert.equal(ol.p.start, 3)
 })
