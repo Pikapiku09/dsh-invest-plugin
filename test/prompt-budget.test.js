@@ -31,6 +31,12 @@ test('深度分析师输出 15 节结构，且图表契约写明内联与图型'
     assert.ok(deep.includes(mark), 'P_DEEP 缺：' + mark)
   }
   assert.ok(!deep.includes('### 1.蜡烛图 ### 2.六维诊断'), '旧的十标题挤一行应已删除')
+  // C2 的技术详版附录按 ### 1–### 8 切分，标题约定必须锁死
+  assert.ok(deep.includes('每节单独一行'), 'P_DEEP 应要求每节单独一行标题')
+  assert.ok(deep.includes('### N 标题'), 'P_DEEP 应写明 ### N 标题约定（C2 附录切分依赖）')
+  assert.ok(deep.includes('### 1 蜡烛图形态'), '第 1 节编号缺失')
+  for (let n = 2; n <= 15; n++) assert.ok(deep.includes('｜' + n + ' '), '第 ' + n + ' 节编号缺失')
+  assert.ok(deep.includes('｜15 九转/MACD 背离'), '第 15 节标题缺失')
   const chartLine = prompts.DATA_BASE.split('\n').find((l) => l.includes('图表（强制')) || ''
   for (const mark of ['candle', 'osc', 'flow', 'viz.js', '≤12 张', 'E:/']) {
     assert.ok(chartLine.includes(mark), '图表契约缺：' + mark)
