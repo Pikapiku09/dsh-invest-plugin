@@ -6,14 +6,22 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+// 口径钉子：viz.js 的分位必须与 lib/fundamentals.js 的 percentileRank 逐值相等，
+// 否则改 fundamentals.js 后 viz 的 digest 会静默漂移而测试全绿。
+import { percentileRank } from '../packages/dsh-invest/lib/fundamentals.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const VIZ = path.join(here, '..', 'scripts', 'viz.js')
 const py = spawnSync('python', ['-c', 'pass'])
 const skip = py.error ? '本机无 python，跳过 viz 渲染测试' : false
 
+// 临时目录登记：断言中途失败时也能在 after 里清干净
+const TEMPS = []
+const mkTemp = (prefix) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); TEMPS.push(dir); return dir }
+test.after(() => { for (const dir of TEMPS) fs.rmSync(dir, { recursive: true, force: true }) })
+
 function makeBase({ peers = 25, withDb = true, emptyLatestDb = false } = {}) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'viz-'))
+  const base = mkTemp('viz-')
   const fdir = path.join(base, '.dsh-invest', 'cache', 'fundamentals')
   fs.mkdirSync(fdir, { recursive: true })
   const codes = ['600519.SH']
@@ -37,8 +45,8 @@ function makeBase({ peers = 25, withDb = true, emptyLatestDb = false } = {}) {
   return base
 }
 
-function run(base, args) {
-  const r = spawnSync('node', [VIZ, ...args], { encoding: 'utf8', env: { ...process.env, DSH_INVEST_BASE_DIR: base } })
+function run(base, args, env = {}) {
+  const r = spawnSync('node', [VIZ, ...args], { encoding: 'utf8', env: { ...process.env, DSH_INVEST_BASE_DIR: base, ...env } })
   assert.equal(r.status, 0, r.stdout + r.stderr)
   return JSON.parse(String(r.stdout).trim().split('\n').filter(Boolean).pop())
 }
@@ -71,7 +79,7 @@ test('fundamentals：最新 db 为空 rows → 回退到上一份非空快照', 
 })
 
 test('fundamentals：快照全缺 → 不炸、无图、warnings 说明', { skip }, () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'viz-empty-'))
+  const base = mkTemp('viz-empty-')
   const out = run(base, ['fundamentals', '600519.SH'])
   assert.equal(out.ok, false)
   assert.deepEqual(out.charts, [])
@@ -80,7 +88,7 @@ test('fundamentals：快照全缺 → 不炸、无图、warnings 说明', { skip
 })
 
 test('portfolio：持仓权重环形 + 现金', { skip }, () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'viz-pf-'))
+  const base = mkTemp('viz-pf-')
   fs.mkdirSync(path.join(base, '.dsh-invest'), { recursive: true })
   fs.writeFileSync(path.join(base, '.dsh-invest', '持仓.json'), JSON.stringify({
     version: 1, positions: [
@@ -102,4 +110,46 @@ test('package-scripts：七个脚本在仓库与包内都在，build.js 清单�
   }
   const build = fs.readFileSync(path.join(here, '..', 'tools', 'build.js'), 'utf8')
   for (const n of names) assert.ok(build.includes("'" + n + "'"), 'build.js DEPLOY_SCRIPTS 缺 ' + n)
+})
+
+test('分位口径与 lib/fundamentals.js percentileRank 逐值等价（反向 / 正向 / 样本不足）', { skip }, () => {
+  const base = makeBase()
+  const fdir = path.join(base, '.dsh-invest', 'cache', 'fundamentals')
+  const dbRows = JSON.parse(fs.readFileSync(path.join(fdir, 'db_20261203.json'), 'utf8')).rows
+  const finaRows = JSON.parse(fs.readFileSync(path.join(fdir, 'fina_20260930.json'), 'utf8')).rows
+  const cell = (digest, label) => (digest.match(new RegExp('\\| ' + label + ' \\| [^|]+ \\| ([^|]+) \\|')) || [])[1]
+  const out = run(base, ['fundamentals', '600519.SH'])
+  // 反向（越低越好）：PE_TTM 分位 = percentileRank(同业含自己, 本股, false)
+  assert.equal(Number(cell(out.digest, 'PE_TTM')), percentileRank(dbRows.map((r) => r.pe_ttm), 30, false))
+  // 正向（越高越好）：ROE 分位 = percentileRank(..., true)
+  assert.equal(Number(cell(out.digest, 'ROE')), percentileRank(finaRows.map((r) => r.roe_yearly), 12, true))
+  // 样本不足：fundamentals 侧给 null，viz 侧必须标未校验并照实写样本数
+  const thin = dbRows.slice(0, 10)
+  assert.equal(percentileRank(thin.map((r) => r.pe_ttm), 30, false), null)
+  fs.writeFileSync(path.join(fdir, 'db_20261203.json'), JSON.stringify({ rows: thin }))
+  const out2 = run(base, ['fundamentals', '600519.SH'])
+  assert.equal(cell(out2.digest, 'PE_TTM'), '未校验')
+  assert.match(out2.digest, /\| PE_TTM \|[^|]*\| 未校验 \| 10 \|/)
+  fs.rmSync(base, { recursive: true, force: true })
+})
+
+test('compare：DSH_INVEST_COMPARE_SCRIPT 夹具 → bar 落盘 + digest 表头与 6 行指标', { skip }, () => {
+  const base = mkTemp('viz-cmp-')
+  const stub = path.join(base, 'compare_stub.js')
+  fs.writeFileSync(stub, 'console.log(' + JSON.stringify(JSON.stringify({
+    ok: true, asof: '20261203', stale_codes: [], warnings: [],
+    stocks: [
+      { code: '600519.SH', name: '贵州茅台', pe_ttm: 28.68, pb: 8.1, roe: 12.3, excess20: 3.2, mf20_wan: 64212.9, drawdown_pct: -12.5 },
+      { code: '000823.SZ', name: '超声电子', pe_ttm: 26.94, pb: 1.92, roe: 6.57, excess20: -10.06, mf20_wan: -94818.71, drawdown_pct: -45.24 },
+    ],
+  })) + ')\n')
+  const out = run(base, ['compare', '600519.SH', '000823.SZ'], { DSH_INVEST_COMPARE_SCRIPT: stub })
+  assert.equal(out.ok, true)
+  assert.deepEqual(out.charts.map((c) => c.type), ['bar'])
+  assert.ok(out.charts[0].svg.endsWith('compare_20261203.svg'), out.charts[0].svg)
+  assert.ok(fs.existsSync(out.charts[0].svg), '缺 ' + out.charts[0].svg)
+  assert.match(out.digest, /\| 指标 \| 贵州茅台 \| 超声电子 \|/)
+  assert.equal(out.digest.split('\n').filter((l) => /^\| .+（.+） \|/.test(l)).length, 6)
+  assert.match(out.digest, /20日主力净流入（亿元） \| 6\.42 \| -9\.48 \|/)   // mf20_wan ÷ 10000
+  fs.rmSync(base, { recursive: true, force: true })
 })

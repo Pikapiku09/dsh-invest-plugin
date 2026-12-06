@@ -68,15 +68,24 @@ function render(payload, name) {
   fs.writeFileSync(jPath, JSON.stringify(payload))
   const py = spawnSync('python', [CHART_PY, jPath, sPath], { encoding: 'utf8', timeout: 60000 })
   const out = String(py.stdout || '').trim()
+  // python 缺失/被杀时 stdout 为空且没有 j.error：兜底取 spawn 错误或 stderr，避免 warning 变成「渲染失败: 」空尾巴
+  const fallback = String((py.error && (py.error.message || py.error)) || py.stderr || '').slice(0, 160)
   let ok = false, msg = ''
   try { const j = JSON.parse(out.split('\n').filter(Boolean).pop() || '{}'); ok = j.ok === true; msg = ok ? '' : String(j.error || '') } catch (e) { msg = 'chart.py 输出无法解析' }
-  if (!ok) { warnings.push(name + ' 渲染失败: ' + msg.slice(0, 160)); return null }
+  if (!ok) {
+    warnings.push(name + ' 渲染失败: ' + (msg || fallback || '未知错误').slice(0, 160))
+    try { fs.rmSync(jPath) } catch (e) { /* 孤儿 JSON 删不掉不影响结论 */ }
+    return null
+  }
   return { type: payload.type, svg: sPath.replace(/\\/g, '/'), json: jPath.replace(/\\/g, '/') }
 }
 
 // ---------- 通用小工具 ----------
 const up = (code) => String(code || '').trim().toUpperCase()
 const f2 = (v) => (v === null || v === undefined || !isFinite(v)) ? '—' : Number(v).toFixed(2)
+// 图头「样本 N 只」与表内每行「样本」同源：取已出分位项的最小有效样本，不拿同业总数冒充
+// （严格 min(全部项) 在 db 缺失时会把图头写成「样本 0 只」，反而误导；未校验项各自在图上与表内标注）
+const drawnSample = (metrics) => { const drawn = metrics.filter((m) => m.pct !== null); return drawn.length ? Math.min(...drawn.map((m) => m.sample)) : 0 }
 
 // ---------- 资金结构（东财四档，缺字段退到净流入占比） ----------
 function moneyflow(me, key, name) {
@@ -121,6 +130,7 @@ function fundamentals(code) {
   const self = new Map(basic.rows.map((r) => [up(r.ts_code), r])).get(me) || null
   const industry = self ? String(self.industry || '') : ''
   const name = self ? String(self.name || '') : ''
+  if (!self) warnings.push('本股不在 basic 快照（' + basic.file + '）')
   // 同业 = basic 中同 industry 的代码；本股查不到行业就没法定义同业，分位一律未校验
   const peerCodes = (self && industry)
     ? [...new Set(basic.rows.filter((r) => String(r.industry || '') === industry).map((r) => up(r.ts_code)))]
@@ -153,27 +163,31 @@ function fundamentals(code) {
     + ' ｜ 财务期 ' + String(myFina.end_date || fina.date) + ' ｜ 估值日 ' + (db ? db.date : '缺失（PE/PB 未校验）'))
 
   if (peerCount < MIN_PEERS) {
-    warnings.push('同业样本 ' + peerCount + ' 只（<' + MIN_PEERS + '），分位未校验')
-    lines.push('同业样本不足 ' + MIN_PEERS + ' 只，分位未校验，不出 pct/radar 图')
+    // 本股不在快照时同业数必然是 0：单独给原因，不再用「同业不足」混淆
+    if (self) warnings.push('同业样本 ' + peerCount + ' 只（<' + MIN_PEERS + '），分位未校验')
+    lines.push(self
+      ? '同业样本不足 ' + MIN_PEERS + ' 只，分位未校验，不出 pct/radar 图'
+      : '本股不在 basic 快照（' + basic.file + '），行业未知，分位未校验，不出 pct/radar 图')
   } else {
     const six = [mPe, mPb, mRoe, mNpy, mOry, mGpm]
     const c1 = render({
-      type: 'pct', title: (name || me) + ' ' + me + ' 行业分位', code: me, name, industry, sample: peerCount,
+      type: 'pct', title: (name || me) + ' ' + me + ' 行业分位', code: me, name, industry, sample: drawnSample(six),
       items: six.map((m) => ({ label: m.label, value: disp(m), pct: m.pct, note: m.note })),
       width: 1000, height: 460,
     }, key + '_pct')
     if (c1) charts.push(c1)
 
     const axes = [
-      { label: '成长', pct: mNpy.pct }, { label: '估值', pct: mPe.pct }, { label: '盈利质量', pct: mRoe.pct },
-      { label: '现金流', pct: mOcf.pct }, { label: '偿债', pct: mDebt.pct },
-    ].filter((a) => a.pct !== null)
+      { label: '成长', m: mNpy }, { label: '估值', m: mPe }, { label: '盈利质量', m: mRoe },
+      { label: '现金流', m: mOcf }, { label: '偿债', m: mDebt },
+    ].filter((a) => a.m.pct !== null)
     if (axes.length < 3) {
       warnings.push('五维有效轴不足 3 个（' + axes.length + '），radar 跳过')
     } else {
       const c2 = render({
-        type: 'radar', title: (name || me) + ' ' + me + ' 基本面五维', code: me, name, industry, sample: peerCount,
-        axes, width: 640, height: 560,
+        type: 'radar', title: (name || me) + ' ' + me + ' 基本面五维', code: me, name, industry,
+        sample: drawnSample(axes.map((a) => a.m)),
+        axes: axes.map((a) => ({ label: a.label, pct: a.m.pct })), width: 640, height: 560,
       }, key + '_radar')
       if (c2) charts.push(c2)
     }
@@ -184,7 +198,7 @@ function fundamentals(code) {
     if (axes.length >= 3) {
       lines.push('')
       lines.push('【基本面五维（雷达轴，分位口径，不做加权打分）】')
-      lines.push(axes.map((a) => a.label + ' ' + f2(a.pct)).join(' ｜ '))
+      lines.push(axes.map((a) => a.label + ' ' + f2(a.m.pct)).join(' ｜ '))
     }
   }
 
@@ -234,7 +248,8 @@ function portfolio() {
 
 // ---------- 多标的对比（数字由 compare_pack.js 算，本脚本只负责出图与排版） ----------
 function compare(codes, max) {
-  const args = [path.join(__dirname, 'compare_pack.js'), ...codes]
+  // 沿用 index.js:4914 的约定：测试/集成可用 DSH_INVEST_COMPARE_SCRIPT 指到夹具脚本
+  const args = [process.env.DSH_INVEST_COMPARE_SCRIPT || path.join(__dirname, 'compare_pack.js'), ...codes]
   if (max) args.push('--max=' + max)
   const r = spawnSync('node', args, { encoding: 'utf8', timeout: 180000 })
   let j = null
