@@ -95,3 +95,55 @@ export function latestReportForCode(index: IndexResponse | null, code: string): 
   const pick = pool.slice().sort((a, b) => Number(b.id) - Number(a.id))[0];
   return pick ? String(pick.path) : '';
 }
+
+/** 任务类型（固定顺序；下拉与表格列都按这个顺序展示） */
+export const TASK_TYPES = [
+  '个股体检', '个股快诊', '深度对比', '组合体检', '早盘异动', '波段周检', '观察仓日检', '海选·全流程',
+  '四角色全流程', '海选选股', '消息扫描', '个股深度', '深度分析（选股+深度）', '组合总判断', '波段',
+  '其他（自由提问）', '报告归档',
+] as const;
+export type TaskType = (typeof TASK_TYPES)[number];
+
+const TEMPLATE_ID_NAME: Record<string, TaskType> = {
+  'stock-review': '个股体检', 'stock-quick': '个股快诊', 'compare-deep': '深度对比',
+  'portfolio-review': '组合体检', 'morning-news': '早盘异动', 'swing-weekly': '波段周检',
+  'watch-daily': '观察仓日检', 'market-screen-full': '海选·全流程',
+};
+
+/** 模板 question 里的区分度子串（取自 lib/index.js TASK_TEMPLATES） */
+const TEMPLATE_QUESTION_MARK: Array<[string, TaskType]> = [
+  ['做深度体检', '个股体检'], ['做快速诊断', '个股快诊'], ['做同口径深度对比', '深度对比'],
+  ['复盘当前持仓账本', '组合体检'], ['扫描隔夜消息', '早盘异动'], ['执行本周波段池周检', '波段周检'],
+  ['执行观察仓日检', '观察仓日检'], ['全市场海选全流程', '海选·全流程'],
+];
+
+const STAGE_NAME = { 选股: '选股分析师', 消息: '市场重点消息获取师', 深度: '股票深度分析师', 总判断: '总判断师' } as const;
+const FOUR_ROLES = ['选股', '消息', '深度', '总判断'] as const;
+
+/**
+ * 任务类型判定（自上而下，命中即停）：
+ * 回填行 → templateId → 模板 question 子串 → mode(+stages) → 其他。
+ * stages 为空不强制落「其他」：实测 253 条空 stages 是探针/失败运行，mode 仍是可靠信号。
+ */
+export function taskTypeOf(run: RunRow): TaskType {
+  if (run.backfilled === true) return '报告归档';
+  const byId = TEMPLATE_ID_NAME[String(run.templateId || '')];
+  if (byId) return byId;
+  const byName = TASK_TYPES.find((t) => t === run.templateName);
+  if (byName) return byName;
+  const question = String(run.question || '');
+  for (const [mark, type] of TEMPLATE_QUESTION_MARK) if (question.includes(mark)) return type;
+  const stages = (run.stages || []).map((s) => String(s.stage || ''));
+  const has = (role: keyof typeof STAGE_NAME): boolean => stages.includes(STAGE_NAME[role]);
+  switch (String(run.mode || '')) {
+    case 'all': return '四角色全流程';
+    case '选股': return FOUR_ROLES.every((r) => has(r)) ? '四角色全流程' : '海选选股';
+    case '消息': return '消息扫描';
+    case '个股': return '个股深度';
+    case '深度分析': return '深度分析（选股+深度）';
+    case '总判断':
+    case '组合': return '组合总判断';
+    case '波段池': return '波段';
+    default: return '其他（自由提问）';
+  }
+}

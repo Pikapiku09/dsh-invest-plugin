@@ -22,6 +22,10 @@ export interface RunRecord {
   reports?: string[];
   charts?: string[];
   error?: string;
+  /** 模板 id / 名称 / 角色（runs.jsonl 预埋，索引透传后生效；缺省时前端按启发式判定） */
+  templateId?: string;
+  templateName?: string;
+  roles?: string[];
 }
 
 export interface ReportRecord {

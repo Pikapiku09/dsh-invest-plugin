@@ -3423,7 +3423,7 @@ document.addEventListener('click', (event) => {
   else if (action === 'template-move' && target.dataset.id) moveTemplate(target.dataset.id, Number(target.dataset.dir || 0));
   else if (action === 'refresh-jobs') void loadJobs();
   else if (action === 'cancel-job' && target.dataset.id) void cancelJob(target.dataset.id);
-  else if (action === 'clear-run-filters') { state.runQuery = ''; state.runMode = 'all'; state.runStatus = 'all'; state.runHideBackfill = false; render(); }
+  else if (action === 'clear-run-filters') { state.runQuery = ''; state.runTaskType = 'all'; state.runStatus = 'all'; state.runHideBackfill = false; render(); }
   else if (action === 'save-model-settings') void saveModelSettings();
   else if (action === 'regen-recommendations') void regenerateRecommendations();
   else if (action === 'apply-role-rec' && target.dataset.code) applyRoleRecommendation(target.dataset.code);
@@ -3748,7 +3748,7 @@ document.addEventListener('change', (event) => {
     state.modelTemplatePresets[target.dataset.templatePreset] = target.value;
     render();
   }
-  else if (target.dataset.field === 'run-mode') { state.runMode = target.value; render(); }
+  else if (target.dataset.field === 'run-task-type') { state.runTaskType = target.value; render(); }
   else if (target.dataset.field === 'run-status') { state.runStatus = target.value as typeof state.runStatus; render(); }
 });
 

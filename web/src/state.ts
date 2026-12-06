@@ -227,7 +227,7 @@ export interface AppState {
   archiveNotice: string;
   runQuery: string;
   runStatus: 'all' | 'success' | 'failed';
-  runMode: string;
+  runTaskType: string;
   /** 报告追问：报告列表搜索词、每只股票的对话线程 */
   askQuery: string;
   askThreads: Record<string, AskTurn[]>;
@@ -456,7 +456,7 @@ export const state: AppState = {
   indexLoading: true, holdingsLoading: true, templatesLoading: false, jobsLoading: false,
   indexError: '', holdingsError: '', templatesError: '', jobsError: '',
   selectedCode: null, archiveQuery: '', archiveRecords: [], archiveLoading: false,
-  archiveError: '', archiveNotice: '', runQuery: '', runStatus: 'all', runMode: 'all', runHideBackfill: false,
+  archiveError: '', archiveNotice: '', runQuery: '', runStatus: 'all', runTaskType: 'all', runHideBackfill: false,
   quantTab: 'overview',
   handbookIndex: null,
   strategyTrials: null, strategyTrialsLoading: false, strategyTrialsError: '',
