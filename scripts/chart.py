@@ -298,7 +298,7 @@ def build_candle(d, W, H):
 def build_osc(d, W, H):
     dates = need(d.get("dates"), "dates")
     n = len(dates)
-    L, R, T, B = 72, 24, 74, 34
+    L, R, T, B = 72, 24, 74, 44
     px0, px1 = L, W - R
     avail = H - T - B
     gap = 14
@@ -389,8 +389,15 @@ def build_flow(d, W, H):
 def build_pct(d, W, H):
     items = need(d.get("items"), "items")
     n = len(items)
+    tails = []
+    for it in items:
+        p = num(it.get("pct"))
+        tail = f'{it.get("value","")} ｜ 未校验' if p is None else f'{it.get("value","")} ｜ 分位 {max(0.0, min(100.0, p)):.1f}'
+        if it.get("note"):
+            tail += f' · {it["note"]}'
+        tails.append(tail)
     lw = max(text_w(it.get("label", "")) for it in items)
-    L, R, T, B = 24 + lw + 16, 200, 96, 46
+    L, R, T, B = 24 + lw + 16, max(text_w(t) for t in tails) + 26, 96, 46
     px0, px1 = L, W - R
     rows_h = H - T - B
     rh = rows_h / n
@@ -406,14 +413,10 @@ def build_pct(d, W, H):
         p = num(it.get("pct"))
         if p is None:
             parts.append(f'<text x="{(px0+px1)/2:.1f}" y="{cy+4:.1f}" fill="{C["sub"]}" font-size="11" text-anchor="middle">未校验</text>')
-            tail = f'{it.get("value","")} ｜ 未校验'
         else:
             p = max(0.0, min(100.0, p))
             parts.append(f'<rect x="{px0}" y="{cy-th/2:.1f}" width="{(px1-px0)*p/100:.1f}" height="{th:.1f}" fill="{C["close"]}"/>')
-            tail = f'{it.get("value","")} ｜ 分位 {p:.1f}'
-        if it.get("note"):
-            tail += f' · {it["note"]}'
-        parts.append(f'<text x="{px1+10}" y="{cy+4:.1f}" fill="{C["sub"]}" font-size="11">{esc(tail)}</text>')
+        parts.append(f'<text x="{px1+10}" y="{cy+4:.1f}" fill="{C["sub"]}" font-size="11">{esc(tails[i])}</text>')
     for t in (25, 50, 75):
         x = px0 + (px1 - px0) * t / 100
         parts.append(f'<line x1="{x:.1f}" y1="{T:.1f}" x2="{x:.1f}" y2="{T+rows_h:.1f}" stroke="{C["sub"]}" stroke-width="1" stroke-dasharray="3 3"/>')
@@ -458,7 +461,10 @@ def build_radar(d, W, H):
 
 def build_bar(d, W, H):
     groups = need(d.get("groups"), "groups")
-    L, R, T, B = 110, 90, 74, 40
+    cells = [v for g in groups for v in (g.get("values") or [])]
+    name_w = max([text_w(v.get("name", "")) for v in cells] or [0])
+    val_w = max([text_w(f"{num(v.get('value')):g}") for v in cells if num(v.get("value")) is not None] or [0])
+    L, R, T, B = max(110, name_w + 24), max(90, val_w + 24), 74, 40
     px0, px1 = L, W - R
     zx = px0 + (px1 - px0) * 0.4
     rows = sum(1 + len(g.get("values") or []) for g in groups)
@@ -498,31 +504,34 @@ def build_pie(d, W, H):
     total = sum(v for v in vals if v > 0)
     if total <= 0:
         raise ValueError("data.slices 合计必须大于 0")
-    cx, cy = W * 0.36, H * 0.52
-    R = min(W * 0.34, (H - 130) * 0.5)
+    legend = [(s.get("label", ""), (v / total * 100) if v > 0 else 0.0, PALETTE[i % len(PALETTE)])
+              for i, (s, v) in enumerate(zip(slices, vals))]
+    label_w = max(text_w(l) for l, _, _ in legend)
+    pct_w = max(text_w(f"{p:.1f}%") for _, p, _ in legend)
+    lx = W - 20 - (18 + label_w + 16 + pct_w)
+    ring_w = lx - 16 - 24
+    R = max(40.0, min(ring_w / 2, (H - 130) * 0.5))
     r = R * 0.58
+    cx, cy = 24 + ring_w / 2, H * 0.52
     def pol(rad, a):
         ar = math.radians(a - 90)
         return cx + rad * math.cos(ar), cy + rad * math.sin(ar)
     parts = []
     parts.append(f'<rect x="0" y="0" width="{W}" height="{H}" fill="{C["bg"]}"/>')
     parts.append(f'<text x="24" y="28" fill="{C["text"]}" font-size="18" font-weight="700">{esc(d.get("title","占比"))}</text>')
-    a, legend = 0.0, []
-    for i, s in enumerate(slices):
-        v = vals[i] if vals[i] > 0 else 0.0
+    a = 0.0
+    for i, v in enumerate(vals):
         if v <= 0: continue
         span = 360.0 * v / total
         a1 = a + min(span, 359.9)
         large = 1 if (a1 - a) > 180 else 0
-        col = PALETTE[i % len(PALETTE)]
+        col = legend[i][2]
         x0, y0 = pol(R, a)
         x1, y1 = pol(R, a1)
         x2, y2 = pol(r, a1)
         x3, y3 = pol(r, a)
         parts.append(f'<path d="M{x0:.2f},{y0:.2f} A{R:.2f},{R:.2f} 0 {large} 1 {x1:.2f},{y1:.2f} L{x2:.2f},{y2:.2f} A{r:.2f},{r:.2f} 0 {large} 0 {x3:.2f},{y3:.2f} Z" fill="{col}" stroke="{C["bg"]}" stroke-width="1"/>')
-        legend.append((s.get("label", ""), v / total * 100, col))
         a += span
-    lx = W * 0.66
     ly = max(74.0, cy - 13 * len(legend))
     for label, pct, col in legend:
         parts.append(f'<rect x="{lx:.1f}" y="{ly-10:.1f}" width="12" height="12" fill="{col}"/>')
