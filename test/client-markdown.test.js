@@ -13,7 +13,7 @@ const SRC = path.join(here, '..', 'src', 'client.js')
 function loadSplitBlocks() {
   const body = fs.readFileSync(SRC, 'utf8')
   // src/client.js 是「return {…}」形式的工厂体：把顶层 return 改成赋值，才能在末尾把内部纯函数带出来
-  const patched = body.replace(/^return \{/m, 'const __def = {') + '\n; return { def: __def, splitBlocks, inlineMd };'
+  const patched = body.replace(/^return \{/m, 'const __def = {') + '\n; return { def: __def, splitBlocks, inlineMd, TableView, BlockView };'
   // 在宿主 realm 编译执行（React/console 作形参传入）：vm.createContext 的独立 realm 产出的数组/对象
   // 原型与宿主不同，assert/strict 的 deepEqual 会报 "same structure but not reference-equal"
   const factory = new vm.Script('(function(React, console){ ' + patched + '\n})', { filename: 'client.js' })
@@ -63,4 +63,40 @@ test('inlineMd：加粗/行内代码成节点，内联图 token 被丢弃', () =
   assert.match(flat, /strong/)
   assert.match(flat, /code/)
   assert.ok(!flat.includes('a.svg'), '卡片正文不渲染内联图')
+})
+
+test('splitBlocks：孤立代码围栏（无配对闭合）不产生 code 块', () => {
+  const { splitBlocks } = loadSplitBlocks()
+  const blocks = splitBlocks('前\n```js\nconst a = 1\n后')
+  assert.ok(!blocks.some((b) => b.kind === 'code'), '只有一个 ``` 时不应产生 code 块')
+  assert.deepEqual(blocks.map((b) => b.kind), ['text'])
+})
+
+test('BlockView：各块渲染成对应元素与 className', () => {
+  const { splitBlocks, BlockView, TableView } = loadSplitBlocks()
+  const view = (text) => BlockView({ block: splitBlocks(text)[0] })
+  const h1 = view('# 标题')
+  assert.equal(h1.t, 'div')
+  assert.equal(h1.p.className, 'invr-h3')
+  assert.equal(view('## 标题').p.className, 'invr-h4')
+  const ul = view('- 射击之星')
+  assert.equal(ul.t, 'ul')
+  assert.equal(ul.p.className, 'invr-list')
+  assert.equal(view('1. 减仓').t, 'ol')
+  const quote = view('> 仅供参考')
+  assert.equal(quote.t, 'div')
+  assert.equal(quote.p.className, 'invr-quote')
+  const code = view('```js\nconst a = 1\n```')
+  assert.equal(code.t, 'pre')
+  assert.equal(code.p.className, 'invr-code')
+  const table = view('| 指标 | 值 |\n|---|---|\n| RSI14 | 62.3 |')
+  assert.equal(table.t, TableView, '表格块必须交给 TableView 渲染')
+  assert.equal(TableView(table.p).t, 'table')
+})
+
+test('BlockView：有序列表保留起始序号 start', () => {
+  const { splitBlocks, BlockView } = loadSplitBlocks()
+  const ol = BlockView({ block: splitBlocks('3. 减仓\n4. 观察')[0] })
+  assert.equal(ol.t, 'ol')
+  assert.equal(ol.p.start, 3)
 })
