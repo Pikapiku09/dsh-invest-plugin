@@ -111,6 +111,9 @@ export function parseHeadingSections(text) {
 
 const MENTION_SKIP = [
   /^#\s/, /^-?\s*模式[:：]/, /^-?\s*时间[:：]/, /^-?\s*问题[:：]/, /^-?\s*上下文[:：]/,
+  // 新版报告头（2026-11-27 起）：模型行压成一行 + 只保留降级/总结失败的告警行
+  /^-?\s*模型[:：]/, /^-?\s*⚠️\s*路由降级[:：]/, /^-?\s*⚠️\s*二次总结/,
+  // 旧版报告头（历史报告兼容，勿删）
   /^-?\s*模型路由[:：]/, /^-?\s*路由提示[:：]/, /^-?\s*报告处理[:：]/, /^>\s*\*\*各分析师完整原文/,
   /^\|?\s*-{2,}/, /^\|?\s*标的\/事项/, /^来源[:：]/, /^>?\s*仅供参考，不构成投资建议/,
 ]
@@ -369,15 +372,14 @@ export async function buildStockNotes(opts = {}) {
     try { await fs.writeFile(path.join(stocksDir, stockRawFileName(code)), md, 'utf8') } catch (e) { /* 写失败不阻断 */ }
   }
 
-  // 清理已不在清单里的旧文件（原始记录与整理稿都清）；报告目录为空时跳过，避免 BASE_DIR 配错把整目录清空
+  // 清理已不在清单里的旧「原始记录」（.raw.md）；整理稿 <代码>.md 是重写本，删了就得等新证据才重建，
+  // 所以这里一律保留，只清派生文件。报告目录为空时跳过，避免 BASE_DIR 配错把整目录清空。
   if (files.length && stocks.size) {
     const keepRaw = new Set(Array.from(stocks.keys()).map(stockRawFileName))
-    const keepCurated = new Set(Array.from(stocks.keys()).map(stockFileName))
     try {
       for (const name of await fs.readdir(stocksDir)) {
-        if (!/\.md$/i.test(name)) continue
-        const isRaw = /\.raw\.md$/i.test(name)
-        if (isRaw ? keepRaw.has(name) : keepCurated.has(name)) continue
+        if (!/\.raw\.md$/i.test(name)) continue
+        if (keepRaw.has(name)) continue
         try { await fs.unlink(path.join(stocksDir, name)) } catch (e) { /* 单个删除失败不阻断 */ }
       }
     } catch (e) { /* 目录不存在等 */ }

@@ -90,3 +90,21 @@ test('无 token 时数据源接口给出降级状态与补救提示', async () =
   assert.match(payload.hint, /tushare\.token/, '提示里要给出 token 该写到哪个文件')
   assert.ok(payload.state && typeof payload.state === 'object', 'state 暴露各能力的数据源，便于排障')
 })
+
+test('全新用户：运行时脚本由插件启动时补写到 BASE_DIR/scripts', async (t) => {
+  const pkgScripts = path.join(root, 'packages', 'dsh-invest', 'scripts')
+  if (!fs.existsSync(path.join(pkgScripts, 'tushare_query.py'))) {
+    t.skip('未构建包内脚本：' + pkgScripts)
+    return
+  }
+  const target = path.join(base, 'scripts', 'tushare_query.py')
+  const deadline = Date.now() + 3000
+  while (!fs.existsSync(target)) {
+    if (Date.now() > deadline) break
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  assert.ok(fs.existsSync(target), '插件启动应把包内取数脚本补写到 BASE_DIR/scripts')
+  const body = fs.readFileSync(target, 'utf8')
+  assert.match(body, /parent\.parent/, '脚本要从自身位置推 BASE_DIR，不能写死作者机器路径')
+  assert.ok(!/E:[\\/]Dsh_WorkSapce/.test(body), '脚本里不得残留本机绝对路径')
+})

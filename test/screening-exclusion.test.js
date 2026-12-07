@@ -1,7 +1,8 @@
-// 选股阶段「只找新标的」测试：捕获真实阶段提示词，验证
-// ① 选股阶段注入持仓排除清单、且不注入完整持仓表；
-// ② 深度阶段仍注入完整持仓表（仓位/加减仓需要）；
-// ③ 两个海选模板的问题文本都写明排除当前持仓。
+// 全市场海选「四个阶段都不给任何持仓信息」测试（2026-12-04 用户要求）
+// 捕获真实阶段提示词，验证
+// ① 海选（mode=选股）下选股/消息/深度/总判断都不注入持仓账本、持仓代码、排除清单、主题集中度；
+// ② 非海选模式（如个股体检）仍注入完整持仓表；
+// ③ 海选模板的问题文本不再要求「排除账户当前持仓」。
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -76,43 +77,45 @@ function makeHarness() {
   }
 }
 
-test('选股阶段只收到持仓排除清单，深度阶段仍收到完整持仓表', async (t) => {
+test('海选四个阶段都不含任何持仓信息与集中度', async (t) => {
   const h = makeHarness()
   t.after(h.cleanup)
 
-  const result = await h.run({ mode: '选股', question: '做一次全市场海选，找新机会', roles: ['选股', '深度'] })
-  assert.ok(Array.isArray(result.outputs) && result.outputs.length >= 2, '应跑完选股与深度两个阶段')
+  const result = await h.run({
+    mode: '选股',
+    question: '做一次全市场海选，找新机会',
+    roles: ['选股', '消息', '深度', '总判断'],
+  })
+  assert.ok(Array.isArray(result.outputs) && result.outputs.length >= 4, '应跑完四个阶段')
 
-  const screener = h.prompts.find((p) => p.label.includes('选股'))
+  for (const label of ['选股', '消息', '深度', '总判断']) {
+    const stage = h.prompts.find((p) => p.label.includes(label))
+    assert.ok(stage, '应有' + label + '阶段提示词')
+    assert.doesNotMatch(stage.text, /【当前持仓账本/, label + '不应注入持仓账本')
+    assert.doesNotMatch(stage.text, /【账本使用规则】/, label + '不应注入账本使用规则')
+    assert.doesNotMatch(stage.text, /603606\.SH/, label + '不应出现持仓代码')
+    assert.doesNotMatch(stage.text, /600011\.SH/, label + '不应出现持仓代码')
+    assert.doesNotMatch(stage.text, /【选股硬约束：只找新标的】/, label + '不应再有排除清单')
+    assert.doesNotMatch(stage.text, /【主题集中度/, label + '不应注入主题集中度')
+    assert.doesNotMatch(stage.text, /【主题预算硬约束/, label + '不应注入主题预算')
+    assert.match(stage.text, /【本轮为全市场海选·只看新标的】/, label + '应带海选声明')
+  }
+})
+
+test('非海选模式仍注入完整持仓表（个股体检需要仓位与成本）', async (t) => {
+  const h = makeHarness()
+  t.after(h.cleanup)
+
+  await h.run({ mode: '个股', question: '分析 600011.SH', roles: ['深度'] })
   const deep = h.prompts.find((p) => p.label.includes('深度'))
-  assert.ok(screener, '应有选股阶段提示词')
   assert.ok(deep, '应有深度阶段提示词')
-
-  // ① 选股：有硬排除清单 + 持仓代码，且不再注入完整持仓表
-  assert.match(screener.text, /【选股硬约束：只找新标的】/)
-  assert.match(screener.text, /603606\.SH/)
-  assert.match(screener.text, /600011\.SH/)
-  assert.match(screener.text, /严禁出现在候选名单中/)
-  assert.doesNotMatch(screener.text, /【当前持仓账本/, '选股阶段不应再注入完整持仓表')
-
-  // ② 深度：仍应拿到完整持仓表（成本/仓位/止损）
   assert.match(deep.text, /【当前持仓账本/)
-  assert.match(deep.text, /600011\.SH/)
   assert.match(deep.text, /【账本使用规则】/)
+  assert.doesNotMatch(deep.text, /【本轮为全市场海选·只看新标的】/)
+  assert.doesNotMatch(deep.text, /【主题集中度/, '集中度已退出分析环节')
 })
 
-test('持仓为空时不注入排除清单（不产生空约束）', async (t) => {
-  const h = makeHarness()
-  t.after(h.cleanup)
-  fs.writeFileSync(path.join(process.env.DSH_INVEST_BASE_DIR, '.dsh-invest', '持仓.json'), JSON.stringify({ version: 1, positions: [] }))
-
-  await h.run({ mode: '选股', question: '全市场海选', roles: ['选股'] })
-  const screener = h.prompts.find((p) => p.label.includes('选股'))
-  assert.ok(screener)
-  assert.doesNotMatch(screener.text, /【选股硬约束：只找新标的】/)
-})
-
-test('海选模板的问题文本要求排除当前持仓，且全市场海选已下线', async (t) => {
+test('海选模板的问题文本不再要求排除当前持仓', async (t) => {
   const h = makeHarness()
   t.after(h.cleanup)
   const route = h.registered.find((r) => r.path === '/dsh-invest/api/templates')
@@ -128,23 +131,19 @@ test('海选模板的问题文本要求排除当前持仓，且全市场海选�
   assert.ok(full)
   // 全市场海选快版已下线：一键任务里由「观察仓日检」取代
   assert.equal(quick, undefined, 'market-screen 不应再出现在模板列表')
-  // templates 接口只返回元信息，问题文本在 /api/run 的 job 上；这里直接校验 TASK_TEMPLATES 经 run 后的 question
-  const quickRun = await h.run({ mode: '选股', question: 'x', roles: ['选股'] })
-  assert.ok(quickRun)
 
   const runRoute = h.registered.find((r) => r.path === '/dsh-invest/api/run')
   const jobsRoute = h.registered.find((r) => r.path === '/dsh-invest/api/jobs')
-  const post = async (route, payload) => {
+  const post = async (target, payload) => {
     let out = ''
     const rq = {
-      method: 'POST', url: route.path, socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:3080' },
+      method: 'POST', url: target.path, socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:3080' },
       async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(payload)) },
     }
     const rs = { setHeader() {}, statusCode: 0, end(v) { out = String(v || '') } }
-    await route.handler(rq, rs)
+    await target.handler(rq, rs)
     return JSON.parse(out)
   }
-  await post(runRoute, { templateId: 'market-screen' })
   await post(runRoute, { templateId: 'market-screen-full' })
   let jobsBody = ''
   const jr = { method: 'GET', url: '/dsh-invest/api/jobs', socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:3080' }, async *[Symbol.asyncIterator]() {} }
@@ -153,5 +152,7 @@ test('海选模板的问题文本要求排除当前持仓，且全市场海选�
   const jobs = JSON.parse(jobsBody).jobs || []
   const fullJob = jobs.find((j) => j.templateId === 'market-screen-full')
   assert.ok(fullJob, '全流程海选应能入队')
-  assert.match(fullJob.question, /排除账户当前持仓/)
+  assert.doesNotMatch(fullJob.question, /排除账户当前持仓/)
+  assert.doesNotMatch(fullJob.question, /结合当前持仓避免重复暴露/)
+  assert.match(fullJob.question, /只放新建仓机会/)
 })

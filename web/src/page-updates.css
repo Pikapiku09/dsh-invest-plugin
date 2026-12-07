@@ -67,6 +67,24 @@
 .watch-fact { display: flex; flex-direction: column; gap: 4px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); min-width: 0; }
 .watch-fact small { color: var(--muted); font-size: 11px; }
 .watch-fact strong { font-size: 13px; font-weight: 600; line-height: 1.45; word-break: break-word; }
+/* 现价触达止盈/止损：整格描边上色，扫一眼就知道该动手（v0.85.0） */
+.watch-fact.watch-hit-target { border-color: rgba(47,191,113,.55); background: rgba(47,191,113,.10); }
+.watch-fact.watch-hit-target strong { color: #2fbf71; }
+.watch-fact.watch-hit-stop { border-color: rgba(229,100,94,.55); background: rgba(229,100,94,.10); }
+.watch-fact.watch-hit-stop strong { color: #e5645e; }
+/* 依据缺失：不拦结论，但让它显眼——没技术依据的价位不该和均线推导的一样可信 */
+.watch-fact.watch-fact-warn strong { color: #e0876a; }
+.watch-hit-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; padding: 9px 12px; border: 1px solid var(--accent); border-radius: 9px; background: var(--accent-soft); color: var(--accent); font-size: 12px; line-height: 1.5; font-weight: 600; }
+.watch-alert.watch-alert-hit { box-shadow: inset 3px 0 0 currentColor; }
+.watch-dist-hit { color: #e5645e; }
+.watch-plan { margin-bottom: 14px; }
+.watch-plan-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 7px; }
+.watch-plan-head span { font-size: 12px; font-weight: 600; }
+.watch-plan-head small { color: var(--muted); font-size: 11px; }
+.watch-plan .data-table { min-width: 0; }
+.watch-plan .data-table td, .watch-plan .data-table th { padding: 7px 9px; font-size: 12px; }
+.watch-plan tr.plan-issue td { color: #e0876a; }
+.watch-plan tr.plan-issue small { color: #e0876a; font-size: 11px; }
 .watch-alerts { display: flex; flex-direction: column; gap: 7px; }
 .watch-alert { display: flex; justify-content: space-between; gap: 12px; padding: 8px 11px; border-radius: 8px; font-size: 12px; line-height: 1.5; }
 .watch-alert small { color: var(--muted); flex-shrink: 0; }
@@ -257,6 +275,10 @@
 .archive-holdings .holding-item-main:hover { background: var(--surface-2); }
 .archive-holdings .holding-quick { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 9px; border: 0; border-left: 1px solid var(--line); background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .archive-holdings .holding-quick:hover { filter: brightness(1.12); }
+/* 日检打的「可能已经没用」标记：整行提示 + 单只移出按钮 */
+.archive-holdings .holding-item { flex-wrap: wrap; }
+.archive-holdings .holding-stale { flex: 1 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px 6px; border-top: 1px dashed var(--line); }
+.archive-holdings .holding-stale small { color: var(--warn, #d9a441); }
 .archive-holdings .holding-footer { margin-top: 6px; }
 .archive-holdings .holding-footer + .holding-footer { margin-top: 2px; color: var(--muted); font-size: 10px; }
 
@@ -596,3 +618,135 @@
   .fund-dim-head { grid-template-columns: 64px minmax(60px, 1fr) 58px; gap: 8px; }
   .fund-dim-detail { padding-left: 0; }
 }
+
+/* ===== 今日行动卡（P1，v0.86.0）：概览第一屏「要不要动」 =====
+   档位配色沿用档案页：禁止执行=红、可试仓=绿、待人工确认=琥珀、计划失效=灰、等待触发=蓝。
+   只上色左边框与描边，不整块铺底——第一屏同时有盯盘面板，别抢成一团。 */
+.decision-panel { margin-bottom: 18px; }
+.decision-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.decision-card { display: flex; flex-direction: column; gap: 9px; min-width: 0; padding: 13px 14px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 11px; background: var(--surface-2, rgba(255,255,255,.02)); }
+.decision-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.decision-trend { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 11px; color: var(--text-2); }
+.decision-trend-on { border-color: rgba(238, 190, 90, .5); background: rgba(238, 190, 90, .1); color: #f0c97a; }
+.alert-trend { margin-left: 4px; color: #f0c97a; font-style: normal; }
+.decision-trend-why { flex-basis: 100%; color: var(--text-2); font-size: 11px; line-height: 1.5; }
+.decision-stock { display: flex; align-items: baseline; gap: 7px; min-width: 0; margin-right: auto; }
+.decision-stock strong { font-size: 14px; font-weight: 650; }
+.decision-stock .mono { color: var(--muted); font-size: 11px; }
+.decision-action { flex: none; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 1.6; }
+.decision-intent { flex: none; color: var(--text-2); font-size: 10px; }
+.decision-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; color: var(--text-2); font-size: 11.5px; line-height: 1.5; }
+.decision-facts > span { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.decision-facts b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; word-break: break-word; }
+.decision-facts small { color: var(--muted); font-size: 10.5px; }
+.decision-facts .watch-fact-warn { color: #e0876a; }
+.decision-blockers { display: flex; align-items: flex-start; gap: 6px; padding: 7px 9px; border: 1px solid rgba(238, 123, 132, .34); border-radius: 8px; background: rgba(238, 123, 132, .08); color: var(--text-2); font-size: 11px; line-height: 1.5; }
+.decision-blockers .icon { flex: none; margin-top: 1px; color: var(--red); }
+.decision-counter { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.decision-detail > summary { color: var(--muted); font-size: 11px; cursor: pointer; }
+.decision-detail p, .decision-detail li { margin: 5px 0 0; color: var(--text-2); font-size: 11px; line-height: 1.55; }
+.decision-detail ul { margin: 0; padding-left: 16px; }
+.decision-reason {
+  width: 100%;
+  margin-top: 4px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2, rgba(255, 255, 255, .04));
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+}
+
+.decision-reason:focus { outline: none; border-color: var(--accent, rgba(255, 255, 255, .34)); }
+
+.decision-accept-hint { color: var(--muted); font-size: 10px; line-height: 1.5; }
+
+.decision-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 4px; }
+.decision-actions .button { padding: 4px 10px; font-size: 11px; }
+.decision-note { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.decision-meta { margin: 10px 0 0; color: var(--muted); font-size: 10.5px; }
+.decision-bad { border-left-color: var(--red); }
+.decision-bad .decision-action { border-color: rgba(238, 123, 132, .45); color: var(--red); }
+.decision-good { border-left-color: var(--mint); }
+.decision-good .decision-action { border-color: rgba(80, 200, 172, .45); color: var(--mint); }
+.decision-warn { border-left-color: var(--amber, #d9ae64); }
+.decision-warn .decision-action { border-color: rgba(217, 174, 100, .45); color: var(--amber, #d9ae64); }
+.decision-info { border-left-color: var(--accent); }
+.decision-info .decision-action { border-color: rgba(111, 159, 248, .45); color: var(--accent); }
+.decision-muted { opacity: .82; }
+.decision-muted .decision-action { color: var(--muted); }
+
+/* 行动卡分层（v0.87）：研究立场 / 新增仓位检查 / 持仓风险 / 人工处理。
+   计划缺口用中性色，看空研究用琥珀警示——红色只留给真阻断。 */
+.decision-layer { padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--bg); }
+.decision-layer-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 5px; color: var(--muted); font-size: 10.5px; }
+.decision-layer-head > span { letter-spacing: .04em; }
+.decision-layer-head small { margin-left: auto; color: var(--muted); font-size: 10px; }
+.decision-research-bearish { border-color: rgba(217, 174, 100, .42); background: rgba(217, 174, 100, .07); }
+.decision-research-main { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.decision-stance { font-size: 13px; font-weight: 650; }
+.decision-stance.is-invalid { color: var(--amber); font-size: 11.5px; font-weight: 550; }
+.decision-research-main em { padding: 1px 7px; border: 1px solid rgba(217, 174, 100, .45); border-radius: 999px; color: var(--amber); font-size: 10px; font-style: normal; }
+.decision-research-note { margin: 6px 0 0; color: var(--text-2); font-size: 11px; line-height: 1.55; }
+.decision-plan-gap { border-color: var(--line); background: var(--surface-2); }
+.decision-plan-gap .decision-action { border-color: var(--line); color: var(--muted); }
+.decision-plan-gap-text { margin: 0 0 7px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.decision-holding { border-color: rgba(111, 159, 248, .2); }
+.decision-holding-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.decision-holding-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; font-size: 11px; }
+.decision-holding-row > span { color: var(--muted); }
+.decision-holding-row b { font-variant-numeric: tabular-nums; }
+.decision-holding-row b em { margin-left: 4px; color: var(--muted); font-size: 9.5px; font-style: normal; }
+.decision-holding-row small { color: var(--muted); font-size: 10px; }
+.decision-holding-row.is-conflict b { color: var(--amber); }
+.decision-holding-warn { margin: 6px 0 0; color: var(--amber); font-size: 10.5px; line-height: 1.5; }
+.decision-holding-signal { margin: 6px 0 0; color: var(--text-2); font-size: 10.5px; }
+.decision-handle .decision-intent { color: var(--text-2); font-size: 10.5px; }
+.decision-handle-reason { margin: 0; color: var(--text-2); font-size: 11px; line-height: 1.5; }
+.decision-more { margin-top: 10px; }
+.decision-handled { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+.decision-handled-toggle { color: var(--muted); font-size: 11px; }
+.decision-handled-list { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+.decision-handled-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--muted); font-size: 11px; }
+.decision-handled-name { color: var(--text-2); font-weight: 600; }
+.decision-handled-name small { margin-left: 5px; color: var(--muted); font-size: 10px; font-weight: 400; }
+.decision-handled-intent { color: var(--text-2); }
+.decision-handled-reason { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
+.decision-handled-list time { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* 档案页「研究结论 vs 执行规则」对照（v0.87）：只读并列，不合并、不自动写入 */
+.rule-compare { margin: 0 0 14px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--bg); }
+.rule-compare-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 9px; }
+.rule-compare-head h4 { margin: 0; font-size: 12px; }
+.rule-compare-head small { color: var(--muted); font-size: 10px; }
+.rule-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.rule-compare-col { min-width: 0; padding: 9px 10px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--surface-2); }
+.rule-compare-col-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--muted); font-size: 10px; }
+.rule-compare-col-head span { letter-spacing: .04em; }
+.rule-compare-stance-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-bottom: 5px; }
+.rule-compare-stance { color: var(--text); font-size: 13px; font-weight: 650; }
+.rule-compare-stance.is-invalid { color: var(--amber); font-size: 11.5px; font-weight: 550; }
+.rule-compare-stance-row em { color: var(--text-2); font-size: 10.5px; font-style: normal; }
+.rule-compare-source { margin: 0 0 5px; color: var(--muted); font-size: 10.5px; }
+.rule-compare-levels { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--text-2); font-size: 11px; }
+.rule-compare-levels b { color: var(--text); font-variant-numeric: tabular-nums; }
+.rule-compare-rule-note, .rule-compare-tier, .rule-compare-basis { margin: 5px 0 0; color: var(--text-2); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.rule-compare-adoption { margin-top: 9px; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 9px; color: var(--text-2); font-size: 11px; }
+.rule-compare-adoption.is-warn { border-color: rgba(217, 174, 100, .34); background: rgba(217, 174, 100, .06); }
+.rule-compare-adoption b { color: var(--text); }
+.rule-compare-adoption time { margin-left: 8px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.rule-compare-adoption ul { margin: 5px 0 0; padding-left: 16px; }
+.rule-compare-fields { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 5px; color: var(--muted); font-size: 10px; }
+.rule-compare-notice { margin-top: 8px; color: var(--amber); font-size: 10.5px; line-height: 1.55; }
+.rule-compare-notice p { margin: 0 0 4px; }
+.rule-compare-ignored { margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 9px; color: var(--muted); font-size: 10.5px; }
+.rule-compare-ignored b { color: var(--text-2); font-weight: 600; }
+.rule-compare-ignored ul { margin: 4px 0 0; padding-left: 16px; line-height: 1.6; }
+.rule-compare-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 9px; }
+.rule-compare-actions small { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.theme-light .rule-compare-col { background: #f7f9fc; }
+@media (max-width: 760px) { .rule-compare-grid, .decision-holding-grid { grid-template-columns: 1fr; } }
+@media (max-width: 1180px) { .decision-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .decision-grid { grid-template-columns: 1fr; } .decision-facts { grid-template-columns: 1fr; } }
+

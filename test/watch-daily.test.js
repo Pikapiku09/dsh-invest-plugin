@@ -176,3 +176,74 @@ test('模板替换：全市场海选下线、观察仓日检上线', async (t) =
   assert.equal(added.status, 202)
   assert.ok(added.json.jobId)
 })
+
+// ===== 观察标的「已经没用」打标与清理判断（2026-12-04）=====
+
+// 与插件同口径的紧凑日期（localYmd：20261204），staleYmd 落盘用的就是它
+const today = () => {
+  const d = new Date()
+  const z2 = (n) => String(n).padStart(2, '0')
+  return '' + d.getFullYear() + z2(d.getMonth() + 1) + z2(d.getDate())
+}
+
+test('只缺触发条件/有效期的观察标的只标「待补录」，不算待清理，日检仍 no-trigger', async (t) => {
+  const h = makeHarness([
+    // 现价 10 远低于买区 [100,110]：不触发；又没填 trigger / watch_until → 只有 incomplete
+    watchItem('600004.SH', '待补录样例', '观察', { buy_low: 100, buy_high: 110 }),
+  ])
+  t.after(h.cleanup)
+
+  const { json } = await h.call('POST', '/dsh-invest/api/watch-daily/run', {})
+  assert.equal(json.status, 'no-trigger', '待补录不得把日检变成清理任务')
+  assert.deepEqual(json.staleCandidates, [])
+  const item = JSON.parse(fs.readFileSync(path.join(h.base, '.dsh-invest', 'store', 'watchlist.json'), 'utf8')).items[0]
+  assert.deepEqual(item.monitor.stale, [{ kind: 'incomplete' }], '标记仍要落盘，界面才能提示补录')
+})
+
+test('远离买区满 5 个日检日 + 计划过期 → stale-only 只做清理判断，同日重跑不重复累计', async (t) => {
+  const far = watchItem('600004.SH', '远离样例', '观察', {
+    buy_low: 4, buy_high: 5, watch_until: '2020-01-01', trigger: { kind: 'zone', low: 4, high: 5, reference: null },
+  })
+  far.monitor.stale_days = 4
+  far.monitor.stale_since = '2026-11-28'
+  const fresh = watchItem('600005.SH', '刚偏离样例', '观察', {
+    buy_low: 4, buy_high: 5, watch_until: '2099-12-31', trigger: { kind: 'zone', low: 4, high: 5, reference: null },
+  })
+  const h = makeHarness([far, fresh])
+  t.after(h.cleanup)
+
+  // 桩行情 10.0：相对买区上沿 5 元高出 100%，远超 20% 阈值
+  const first = await h.call('POST', '/dsh-invest/api/watch-daily/run', {})
+  assert.equal(first.json.status, 'stale-only')
+  assert.deepEqual(first.json.triggered, [])
+  assert.deepEqual(first.json.staleCandidates, ['600004.SH'], '只有满 5 日且过期的才算候选')
+  assert.match(String(first.json.lastNote), /待清理判断 1 只/)
+
+  const readItems = () => JSON.parse(fs.readFileSync(path.join(h.base, '.dsh-invest', 'store', 'watchlist.json'), 'utf8')).items
+  const afterFirst = readItems()
+  const farItem = afterFirst.find((it) => it.code === '600004.SH')
+  assert.equal(farItem.monitor.stale_days, 5, '本次日检把连续偏离天数补到 5')
+  assert.deepEqual(farItem.monitor.stale.map((r) => r.kind), ['far', 'expired'])
+  assert.equal(farItem.monitor.stale[0].days, 5)
+  assert.equal(afterFirst.find((it) => it.code === '600005.SH').monitor.stale ?? null, null, '未满 5 日不打标')
+  assert.equal(afterFirst.find((it) => it.code === '600005.SH').monitor.stale_days, 1)
+  assert.equal(h.readDailyFile().staleYmd, today(), '一天只累计一次')
+
+  const second = await h.call('POST', '/dsh-invest/api/watch-daily/run', {})
+  assert.equal(second.json.status, 'stale-only')
+  assert.equal(readItems().find((it) => it.code === '600004.SH').monitor.stale_days, 5, '同日重跑不得把天数再加一次')
+})
+
+test('批量移出后日检不再把已移除标的算进观察仓', async (t) => {
+  const h = makeHarness([
+    watchItem('600004.SH', '待清理样例', '观察', { buy_low: 4, buy_high: 5, watch_until: '2020-01-01', trigger: { kind: 'zone', low: 4, high: 5, reference: null } }),
+  ])
+  t.after(h.cleanup)
+  const moved = await h.call('POST', '/dsh-invest/api/watchlist/batch-state', { codes: ['600004.SH'], state: '已移除' })
+  assert.deepEqual(moved.json.changed, ['600004.SH'])
+
+  const { json } = await h.call('POST', '/dsh-invest/api/watch-daily/run', {})
+  assert.equal(json.status, 'no-trigger')
+  assert.equal(json.watchCount, 0)
+  assert.deepEqual(json.staleCandidates, [])
+})

@@ -10,13 +10,19 @@ export function statCard(label: string, value: unknown, hint: string, iconName: 
   return `<article class="stat-card ${tone}"><div class="stat-top"><span>${escapeHtml(label)}</span><span class="stat-icon">${icon(iconName, 19)}</span></div><strong class="stat-value">${formatNumber(value)}</strong><div class="stat-hint">${escapeHtml(hint)}</div></article>`;
 }
 
-export function stanceBadge(stance: unknown): string {
-  const text = String(stance || '未明');
-  const type = /看多|买入|增持/.test(text) ? 'bullish'
-    : /拒绝|看空|卖出|风险/.test(text) ? 'bearish'
-      : /观察|中性|等待/.test(text) ? 'watch'
-        : /持有/.test(text) ? 'hold'
-          : /离场|减仓/.test(text) ? 'reduce' : 'neutral';
+/** 研究/档案状态徽标。stance_raw 存在或立场为「未明」时，显示原文并标「立场无效」，
+ *  避免归一失败的研究结论只孤零零写一个「未明」。 */
+export function stanceBadge(stance: unknown, raw?: unknown): string {
+  const base = String(stance || '').trim() || '未明';
+  const rawText = String(raw ?? '').trim();
+  const invalid = rawText.length > 0 || base === '未明';
+  const text = rawText ? '立场无效：' + rawText : base;
+  const type = invalid ? 'neutral'
+    : /看多|买入|增持/.test(text) ? 'bullish'
+      : /拒绝|看空|卖出|风险/.test(text) ? 'bearish'
+        : /观察|中性|等待/.test(text) ? 'watch'
+          : /持有/.test(text) ? 'hold'
+            : /离场|减仓/.test(text) ? 'reduce' : 'neutral';
   return `<span class="stance-badge stance-${type}"><i></i>${escapeHtml(text)}</span>`;
 }
 

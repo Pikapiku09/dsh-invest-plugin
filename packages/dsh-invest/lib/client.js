@@ -2,6 +2,7 @@
 // 注册方式与 @linxin666/dsh-ssh 一致：window.__ModuleLoader__.load({ id, factory })
 // factory 内用 require() 取依赖（react），CJS 导出 { name, inject, apply }
 // 与 Host 的通信走 /api/dsh-invest/* 路由（浏览器 fetch）
+// 与另一份卡片实现保持一致，改动需两边同步（src/client.js 供 dist 形态，lib/client.js 供挂载形态）
 
 window.__ModuleLoader__.load({
   // 必须与 package.json 的 name 完全一致，也必须与 cordis.patch.yml 的 Loader 行名一致：
@@ -44,6 +45,15 @@ window.__ModuleLoader__.load({
       ".invr-reason{margin-top:8px;border:1px dashed var(--dsw-alias-border-l1, rgba(128,128,128,.35));border-radius:8px;padding:6px 10px;background:var(--dsw-alias-bg-base, transparent)}",
       ".invr-reason summary{cursor:pointer;color:var(--dsw-alias-label-secondary, rgba(128,128,128,.9));font-size:12px;user-select:none}",
       ".invr-stagehead{font-weight:600;margin:8px 0 2px;color:var(--dsw-alias-label-primary, inherit)}",
+      ".invr-h3{font-size:15px;font-weight:700;margin:10px 0 4px;color:var(--dsw-alias-label-primary, inherit)}",
+      ".invr-h4{font-size:14px;font-weight:600;margin:8px 0 3px;color:var(--dsw-alias-label-primary, inherit)}",
+      ".invr-h5,.invr-h6{font-size:13px;font-weight:600;margin:6px 0 2px;color:var(--dsw-alias-label-secondary, rgba(128,128,128,.9))}",
+      ".invr-list{margin:4px 0 4px 18px;padding:0}",
+      ".invr-list li{margin:1px 0}",
+      ".invr-quote{margin:6px 0;padding:4px 10px;border-left:3px solid var(--dsw-alias-border-l1, rgba(128,128,128,.4));color:var(--dsw-alias-label-secondary, rgba(128,128,128,.9));white-space:pre-wrap}",
+      ".invr-code{margin:6px 0;padding:6px 10px;background:var(--dsw-alias-bg-hover, rgba(128,128,128,.12));border-radius:6px;font-family:ui-monospace,Consolas,monospace;font-size:12px;white-space:pre-wrap;overflow-x:auto}",
+      ".invr-inline-code{background:var(--dsw-alias-bg-hover, rgba(128,128,128,.14));border-radius:4px;padding:0 4px;font-family:ui-monospace,Consolas,monospace;font-size:12px}",
+      ".invr-strong{font-weight:700}",
       // 投研工作台内嵌面板（v0.49.0）
       ".invr-wb{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-base, transparent)}",
       ".invr-wb-bar{display:flex;align-items:center;gap:10px;padding:6px 12px;flex:none;border-bottom:1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.28))}",
@@ -111,46 +121,117 @@ window.__ModuleLoader__.load({
       }, "dsh-invest: styles");
 
       const fmt = (ms) => (ms === void 0 || ms === null || ms === "") ? "" : (ms / 1000).toFixed(1) + "s";
-      const isSepRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
-      function splitBlocks(text) {
+      const cardIsSepRow = (cells) => cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+      // 把 Markdown 文本拆成 heading/list/quote/code/table/text 块（| 开头的连续行视为表格）
+      function cardSplitBlocks(text) {
+        if (!text) return [];
         const lines = String(text).split("\n");
         const blocks = [];
         let curText = [];
         let curTable = [];
+        let curList = null;
+        let curQuote = [];
+        let inCode = false;
+        let codeLines = [];
+        // 最后一个围栏行号：进入 code 态前据此预扫是否存在配对的闭合围栏
+        let lastFence = -1;
+        lines.forEach((l, i) => { if (l.trim().startsWith("```")) lastFence = i });
         const flushText = () => { if (curText.length) { blocks.push({ kind: "text", text: curText.join("\n") }); curText = [] } };
         const flushTable = () => { if (curTable.length) { blocks.push({ kind: "table", rows: curTable }); curTable = [] } };
-        for (const line of lines) {
+        const flushList = () => { if (curList) { blocks.push(curList); curList = null } };
+        const flushQuote = () => { if (curQuote.length) { blocks.push({ kind: "quote", text: curQuote.join("\n") }); curQuote = [] } };
+        const flushAll = () => { flushText(); flushTable(); flushList(); flushQuote() };
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
           const t = line.trim();
+          if (t.startsWith("```")) {
+            // 孤立围栏（后面没有配对闭合）按普通文本处理，否则整段后续正文会被吞进同一个 <pre>
+            if (!inCode && i >= lastFence) { flushTable(); flushList(); flushQuote(); curText.push(line); continue }
+            flushAll();
+            if (inCode) { blocks.push({ kind: "code", text: codeLines.join("\n") }); codeLines = []; inCode = false }
+            else inCode = true;
+            continue;
+          }
+          if (inCode) { codeLines.push(line); continue }
           if (t.length > 2 && t.charAt(0) === "|" && t.charAt(t.length - 1) === "|") {
             const cells = t.slice(1, -1).split("|").map((c) => c.trim());
-            if (isSepRow(cells)) continue;
-            flushText();
+            if (cardIsSepRow(cells)) continue;
+            flushText(); flushList(); flushQuote();
             curTable.push(cells);
-          } else {
-            flushTable();
-            curText.push(line);
+            continue;
           }
+          const heading = t.match(/^(#{1,4})\s+(.+)$/);
+          if (heading) { flushAll(); blocks.push({ kind: "heading", level: heading[1].length, text: heading[2] }); continue }
+          const ul = t.match(/^[-*+]\s+(.+)$/);
+          const ol = t.match(/^\d{1,2}[.)]\s+(.+)$/);
+          if (ul || ol) {
+            flushText(); flushTable(); flushQuote();
+            const ordered = Boolean(ol);
+            if (!curList || curList.ordered !== ordered) {
+              flushList();
+              curList = { kind: "list", ordered, items: [] };
+              // 记下首个序号，渲染成 <ol start>，避免从 3. 开始的列表序号被重置成 1
+              if (ordered) curList.start = Number(t.match(/^(\d+)/)[1]);
+            }
+            curList.items.push((ul || ol)[1]);
+            continue;
+          }
+          if (t.startsWith(">")) { flushText(); flushTable(); flushList(); curQuote.push(t.replace(/^>\s?/, "")); continue }
+          flushTable(); flushList(); flushQuote();
+          curText.push(line);
         }
-        flushText();
-        flushTable();
+        if (inCode && codeLines.length) blocks.push({ kind: "code", text: codeLines.join("\n") });
+        flushAll();
         return blocks;
+      }
+      // 行内标记：**加粗**、`代码`；内联图 ![](path) 在卡片里不渲染（图表统一在顶部）
+      function cardInlineMd(text) {
+        const out = [];
+        const re = /\*\*([^*]+)\*\*|`([^`]+)`|!\[[^\]]*\]\([^)]*\)/g;
+        let last = 0;
+        let m;
+        const pushText = (s) => { if (s) out.push(s) };
+        while ((m = re.exec(String(text))) !== null) {
+          pushText(String(text).slice(last, m.index));
+          if (m[1] !== undefined) out.push(React.createElement("strong", { key: out.length, className: "invr-strong" }, m[1]));
+          else if (m[2] !== undefined) out.push(React.createElement("code", { key: out.length, className: "invr-inline-code" }, m[2]));
+          last = m.index + m[0].length;
+        }
+        pushText(String(text).slice(last));
+        return out;
       }
       function TableView(props) {
         const rows = props.rows;
         const header = rows[0];
         const body = rows.slice(1);
-        const ths = header.map((c, i) => React.createElement("th", { key: i }, c));
-        const trs = body.map((r, i) => React.createElement("tr", { key: i }, r.map((c, j) => React.createElement("td", { key: j }, c))));
+        const ths = header.map((c, i) => React.createElement("th", { key: i }, cardInlineMd(c)));
+        const trs = body.map((r, i) => React.createElement("tr", { key: i }, r.map((c, j) => React.createElement("td", { key: j }, cardInlineMd(c)))));
         return React.createElement("table", { className: "invr-table" },
           React.createElement("thead", null, React.createElement("tr", null, ths)),
           React.createElement("tbody", null, trs));
       }
+      function BlockView(props) {
+        const b = props.block;
+        if (b.kind === "table") return React.createElement(TableView, { rows: b.rows });
+        if (b.kind === "heading") {
+          const level = Math.min(6, b.level + 2);
+          return React.createElement("div", { className: "invr-h" + level }, cardInlineMd(b.text));
+        }
+        if (b.kind === "list") {
+          const listProps = b.ordered ? { className: "invr-list", start: b.start } : { className: "invr-list" };
+          return React.createElement(b.ordered ? "ol" : "ul", listProps,
+            b.items.map((it, i) => React.createElement("li", { key: i }, cardInlineMd(it))));
+        }
+        if (b.kind === "quote") return React.createElement("div", { className: "invr-quote" }, cardInlineMd(b.text));
+        if (b.kind === "code") return React.createElement("pre", { className: "invr-code" }, b.text);
+        // 内联图被丢弃后可能什么都不剩：此时不渲染空 div，避免正文里出现只有外边距的空白块
+        const nodes = cardInlineMd(b.text);
+        return nodes.length ? React.createElement("div", { className: "invr-text" }, nodes) : null;
+      }
       function StageBody(props) {
         const text = props.text;
         const reasoning = props.reasoning;
-        const blocks = text ? splitBlocks(text).map((b, i) => b.kind === "table"
-          ? React.createElement(TableView, { key: i, rows: b.rows })
-          : React.createElement("div", { key: i, className: "invr-text" }, b.text)) : [];
+        const blocks = text ? cardSplitBlocks(text).map((b, i) => React.createElement(BlockView, { key: i, block: b })) : [];
         const reasonNode = (reasoning && reasoning.trim())
           ? React.createElement("details", { className: "invr-reason" },
               React.createElement("summary", null, "💭 推理过程（思考内容，" + String(reasoning.length) + " 字符）"),
@@ -167,25 +248,28 @@ window.__ModuleLoader__.load({
         const [stageIdx, setStageIdx] = React.useState(0);
         const isDone = block !== void 0 && block !== null && block.kind === "tool-result";
         React.useEffect(() => {
-          if (!isDone) return;
+          // 折叠时不拉图：MAX_CHARTS 12 × SVG 40 万字符最坏约 4.8 MB，展开时才值得取
+          if (!isDone || !open) return;
           const meta = block.meta;
           const paths = (meta && Array.isArray(meta.charts)) ? meta.charts.map((c) => (c && typeof c.path === "string") ? c.path : null).filter(Boolean) : [];
           if (paths.length === 0) return;
-          setCharts(paths.map((p) => ({ path: p, svg: null, err: null })));
+          setCharts(paths.map((p) => ({ path: p, src: null, err: null })));
           let dead = false;
           paths.forEach((p, i) => {
             const ac = new AbortController();
             const timer = setTimeout(() => ac.abort(), 10000);
             fetch("/api/dsh-invest/chart?path=" + encodeURIComponent(p), { signal: ac.signal }).then((r) => r.json()).then((res) => {
               if (dead) return;
-              setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, svg: (res && typeof res.svg === "string") ? res.svg : null, err: (res && res.error) ? String(res.error) : null } : c)));
+              // data URI 在这里拼好存进 state，渲染与放大镜直接用 c.src，不再每次重编码
+              const svg = (res && typeof res.svg === "string") ? res.svg : null;
+              setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, src: svg !== null ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg) : null, err: (res && res.error) ? String(res.error) : null } : c)));
             }).catch((e) => {
               if (dead) return;
-              setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, svg: null, err: (e && e.name === "AbortError") ? "图表加载超时" : String(e).slice(0, 140) } : c)));
+              setCharts((prev) => prev.map((c, j) => (j === i ? { path: p, src: null, err: (e && e.name === "AbortError") ? "图表加载超时" : String(e).slice(0, 140) } : c)));
             }).finally(() => clearTimeout(timer));
           });
           return () => { dead = true };
-        }, [block, isDone]);
+        }, [block, isDone, open]);
         React.useEffect(() => {
           if (isDone) return;
           const tick = () => {
@@ -226,7 +310,7 @@ window.__ModuleLoader__.load({
           if (lastKey !== null) sections.push({ key: lastKey, text: raw.slice(lastIdx) });
         }
         const chartNodes = charts.map((c, i) => React.createElement("div", { key: i },
-          c.svg !== null ? React.createElement("img", { className: "invr-chart", alt: c.path, src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(c.svg), onClick: () => setZoomIdx(i) })
+          c.src !== null ? React.createElement("img", { className: "invr-chart", alt: c.path, src: c.src, onClick: () => setZoomIdx(i) })
             : c.err !== null ? React.createElement("div", { className: "invr-charterr" }, "图表加载失败：" + c.err)
               : React.createElement("div", { className: "invr-hint" }, "图表加载中…")));
         const safeIdx = sections.length > 0 ? Math.min(Math.max(stageIdx, 0), sections.length - 1) : 0;
@@ -268,8 +352,8 @@ window.__ModuleLoader__.load({
             curSection ? React.createElement("div", null,
               React.createElement("div", { className: "invr-stagehead" }, "【" + curSection.key + "】完整报告" + (stages[safeIdx] && stages[safeIdx].route ? " · " + String(stages[safeIdx].route).split("/").pop() : "")),
               React.createElement(StageBody, { text: curText, reasoning: curReasoning })) : null) : null,
-          zoomIdx >= 0 && charts[zoomIdx] && charts[zoomIdx].svg !== null ? React.createElement("div", { className: "invr-zoom", onClick: () => setZoomIdx(-1) },
-            React.createElement("img", { className: "invr-zoomimg", src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(charts[zoomIdx].svg), alt: charts[zoomIdx].path })) : null);
+          zoomIdx >= 0 && charts[zoomIdx] && charts[zoomIdx].src !== null ? React.createElement("div", { className: "invr-zoom", onClick: () => setZoomIdx(-1) },
+            React.createElement("img", { className: "invr-zoomimg", src: charts[zoomIdx].src, alt: charts[zoomIdx].path })) : null);
       }
       // 三个注册彼此隔离：任一失败（如动态插件已认领同一 key）不连累其余。
       try {

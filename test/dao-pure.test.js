@@ -183,11 +183,12 @@ test('按角色批量拼块：只给本次运行的角色，未命中角色的�
   assert.equal(blocks['消息'], undefined, '未参与本次运行的角色不拼块')
 })
 
-test('教练提示词：身份、条目、历史、问题齐全；空历史不留空标题', () => {
+test('大师提示词：身份、条目、历史、问题齐全；空历史不留空标题', () => {
   const store = upsertDaoItem(null, entry({ tags: [], body: '不要追高' }), T1).store
   const entries = selectDaoEntries(store, '深度')
   const prompt = buildCoachPrompt({ personaName: '悟道教练', entries, messages: [{ role: 'user', text: '我昨天又追高了' }], question: '怎么改' })
-  assert.match(prompt, /「悟道」交易教练/)
+  assert.match(prompt, /「悟道大师」/, '旧名 personaName 仍走大师身份')
+  assert.match(prompt, /最多占全文三分之一/, '持仓分析限三分之一')
   assert.match(prompt, /我的悟道条目/)
   assert.match(prompt, /对话历史/)
   assert.match(prompt, /我：我昨天又追高了/)

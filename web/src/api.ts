@@ -1,11 +1,14 @@
 import type {
   ConclusionRecord, HoldingsConfirmResponse, HoldingsDraftResponse, HoldingsImportInput,
-  HoldingsQuotesResponse, HoldingsRefreshQuotesResponse, HoldingsResponse, IndexResponse, Job, ModelSettingsResponse, ModelSettingsSaveInput,
+  HoldingsQuotesResponse, HoldingsRefreshQuotesResponse, HoldingsResponse, ThemeExposureResponse, IndexResponse, Job, ModelSettingsResponse, ModelSettingsSaveInput,
   HoldingPosition, HoldingsAccount, StockResolveResponse, TaskTemplate,
   WatchlistResponse, WatchlistUpdateInput, WatchlistRefreshResponse, WatchDailyStatus, WatchlistUpdateResponse,
+  DecisionsResponse, DecisionConfirmInput, DecisionConfirmResponse,
+  StopReviewsResponse, StopReviewInput, OpportunityResponse,
   StockNotesResponse, StockNoteDetail, StockAskResponse, StockChartsResponse, FundamentalsResponse, BacktestResponse, ConclusionAuditResponse, BackfillResponse, ImportResponse, UpdateCheckResponse, WhatsNewResponse, StrategyHealthResponse, SectorHeatmapResponse, TrialsResponse, RealPerformanceResponse,
   LiveWatchResponse, LiveTickResponse, CompareResponse, CompareLogItem,
   DaoPayload, DaoEntry, DaoChatResponse, DaoDistillResponse, DaoKind, DaoRole,
+  WechatDailyResponse, WechatIndexResponse, WechatCollectResponse, WechatSummaryResponse, WechatConfigResponse,
 } from './types';
 
 const BASE = '/dsh-invest/api';
@@ -72,6 +75,12 @@ export const api = {
   /** 策略健康：只读 LihuQuantify 导出的模拟盘契约（v0.59.0）。
    *  失败时服务端返 200 + ok:false + reason，这里不做异常处理，交给视图渲染失败态。 */
   strategyHealth: () => request<StrategyHealthResponse>(`${BASE}/strategy-health`),
+  /** 公众号日报：期次正文先返回；模型总结单独异步刷新。 */
+  wechatDaily: (date?: string) => request<WechatDailyResponse>(`${BASE}/wechat/daily${date ? `?date=${encodeURIComponent(date)}` : ''}`),
+  wechatIndex: (days = 5) => request<WechatIndexResponse>(`${BASE}/wechat/index?days=${days}`),
+  wechatCollect: () => postSlow<WechatCollectResponse>(`${BASE}/wechat/collect`, { force: true }, 240_000),
+  wechatSummary: (date: string, force = false) => postSlow<WechatSummaryResponse>(`${BASE}/wechat/summary`, { date, force }, 0),
+  wechatSummaryModel: (summaryModel: string) => post<WechatConfigResponse>(`${BASE}/wechat/config`, { summaryModel }),
   /** 行业热力（概览页持仓暴露用）：轻量路由，不加载 80KB 的量化策略契约。 */
   sectorHeatmap: () => request<SectorHeatmapResponse>(`${BASE}/sector-heatmap`),
   /** 影子交易（判断质量页）：只回真正建仓的几笔 + 汇总 */
@@ -79,10 +88,12 @@ export const api = {
   /** 实盘绩效（持仓工作区）：真实交割单重建 */
   realPerformance: () => request<RealPerformanceResponse>(`${BASE}/real-performance`),
   holdings: () => request<HoldingsResponse>(`${BASE}/holdings`),
+  /** 主题集中度：只做展示（持仓工作区），不参与任何分析或买入闸门 */
+  holdingsThemes: () => request<ThemeExposureResponse>(`${BASE}/holdings/themes`),
   /** 截图 OCR 识别可能要 1–2 分钟，超时放宽到 3 分钟 */
   importHoldings: (input: HoldingsImportInput) => postSlow<HoldingsDraftResponse>(`${BASE}/holdings/import`, input, 180_000),
   holdingsDraft: (id: string) => request<HoldingsDraftResponse>(`${BASE}/holdings/draft?id=${encodeURIComponent(id)}`),
-  confirmHoldings: (input: { draftId: string; positions: HoldingPosition[]; account?: HoldingsAccount }) =>
+  confirmHoldings: (input: { draftId: string; positions: HoldingPosition[]; account?: HoldingsAccount; sellPrices?: Record<string, number> }) =>
     post<HoldingsConfirmResponse>(`${BASE}/holdings/confirm`, input),
   /** 按代码批量取腾讯实时现价；返回 prices 以完整代码（如 603606.SH）为键 */
   holdingsQuotes: (codes: string[]) => postSlow<HoldingsQuotesResponse>(`${BASE}/holdings/quotes`, { codes }, 60_000),
@@ -174,6 +185,21 @@ export const api = {
   watchlistRefresh: () => post<WatchlistRefreshResponse>(`${BASE}/watchlist/refresh`, {}),
   watchlistUpdate: (input: WatchlistUpdateInput) =>
     post<WatchlistUpdateResponse>(`${BASE}/watchlist/update`, input),
+  /** 批量在「观察」与「已移除」之间切换（持有/已清仓必须单只处理，批量会绕过账本结算） */
+  watchlistBatchState: (codes: string[], state: '观察' | '已移除') =>
+    post<{ ok: boolean; state: string; changed: string[]; skipped: Array<{ code: string; reason: string }> }>(
+      `${BASE}/watchlist/batch-state`, { codes, state }),
+  // ===== 今日行动卡（P1）：只读判定 + 人工意向（绝不改账本）=====
+  decisions: () => request<DecisionsResponse>(`${BASE}/decisions`),
+  decisionConfirm: (input: DecisionConfirmInput) =>
+    post<DecisionConfirmResponse>(`${BASE}/decisions/confirm`, input),
+  // ===== P2：止损人工复核 / 观察类机会成本（只记录与统计，不碰账本）=====
+  stopReviews: () => request<StopReviewsResponse>(`${BASE}/stop-reviews`),
+  stopReviewCreate: (input: StopReviewInput) => post<StopReviewsResponse>(`${BASE}/stop-reviews`, input),
+  stopReviewClose: (code: string, planSignature: string) =>
+    post<StopReviewsResponse>(`${BASE}/stop-reviews`, { code, planSignature, closed: true }),
+  /** 机会成本要扫结论库 × 日线缓存，慢是正常的：给 3 分钟，不设超时会把页面卡死 */
+  opportunity: () => request<OpportunityResponse>(`${BASE}/opportunity`, undefined, 180_000),
   watchlistAlertsRead: (key?: string) =>
     post<{ ok: boolean; marked: number }>(`${BASE}/watchlist/alerts/read`, key ? { key } : {}),
   // ===== 观察仓日检（每日自动）=====
@@ -217,7 +243,7 @@ export const api = {
     post<{ ok: boolean; jobId: string; status: string }>(`${BASE}/dao/chat`, { ...input, async: true }),
   /** 查一次对话任务：running / done / error */
   daoChatJob: (id: string) =>
-    request<{ id: string; status: 'running' | 'done' | 'error'; answer?: string; elapsedMs?: number; error?: string }>(
+    request<{ id: string; status: 'running' | 'done' | 'error'; answer?: string; elapsedMs?: number; persona?: string; error?: string }>(
       `${BASE}/dao/job?id=${encodeURIComponent(id)}`, undefined, 15_000,
     ),
   /** 把一段对话沉淀成条目草稿（用户确认后再走 daoEntry 入库） */

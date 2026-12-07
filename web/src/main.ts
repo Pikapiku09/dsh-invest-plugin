@@ -3,21 +3,28 @@ import './page-updates.css';
 import './dao.css';
 import { api } from './api';
 import { renderArchive } from './archive';
+import { ruleCompareModel } from './rule-compare';
 import { renderAsk, saveComparePair, stockThreadKey } from './ask';
 import { renderDao } from './dao';
 import { escapeHtml, formatBytes, formatDateTime } from './format';
 import { hydrateStaticIcons, icon } from './icons';
 import { renderOverview } from './overview';
+import { buildConfirmPayload, intentLabel } from './decision';
+import { describeFocus } from './focus';
+import { stopReviewFormError } from './p2-view';
 import { closeReader, initialiseReader, openMarkdown, openReport } from './reader';
 import { hydrateCharts } from './markdown';
 import { recordsForCode, reportForRun } from './selectors';
+import { isEditingFormControl } from './render-guard';
 import { allRunRows } from './run-history';
-import { emptyManualPosition, daoDraftFromEntry, emptyDaoDraft, DEFAULT_ASK_SUGGESTIONS, persistAskSuggestions, persistAskThreads, persistDaoThread, state, TEMPLATE_ORDER_STORE } from './state';
+import { emptyManualPosition, daoDraftFromEntry, emptyDaoDraft, DEFAULT_ASK_SUGGESTIONS, persistAskSuggestions, persistAskThreads, persistDaoThread, state, TEMPLATE_ORDER_STORE, DAO_KINDS } from './state';
+import { normalizeDistillPayload } from './dao-distill';
 import type { TaskDraft } from './state';
 import { NAME_INPUT_TEMPLATES, orderedTemplates, primaryJobReport, renderTasks } from './tasks';
 import { renderRuns } from './runs';
 import { renderBacktest } from './backtest';
 import { renderStrategyHealth } from './strategy-health';
+import { renderWechat } from './wechat';
 import { renderModelSettings, modelRouteFor, modelPresetFor, isValidModelRoute, serverHostValue, modelStockKb, modelStockKbAuto, modelStockKbConcurrency, splitStockKbRoute, modelDaoModel, modelDaoEffort, modelDaoMaxTokens, modelDaoTimeout } from './model-settings';
 import { ensureNotifyPermission, notifyEnabled, notifyPermission, pushAlertsToSystem, setNotifyEnabled } from './notify';
 import type { SystemNotice } from './notify';
@@ -28,7 +35,7 @@ import { APP_VERSION } from './version';
 import { handbookIndexForView, renderHandbookPanel } from './handbook';
 import { lastPromptedVersion, lastSeenVersion, markVersionPrompted, markVersionSeen, renderUpdateDialog, renderWhatsNew, shouldPromptUpdate, unseenReleases } from './whats-new';
 import { compareStockName } from './stock-index';
-import type { ConclusionRecord, HoldingPosition, HoldingsImportInput, Job, LiveWatchResponse, ModelSettingsSaveInput, TaskTemplate, UpdateCheckResponse, WatchAlert, WorkbenchView, WatchlistUpdateInput, LedgerColKey, DaoRole } from './types';
+import type { ConclusionRecord, HoldingPosition, HoldingsImportInput, Job, LiveWatchResponse, ModelSettingsSaveInput, SettlementRow, TaskTemplate, UpdateCheckResponse, WatchAlert, WorkbenchView, WatchlistUpdateInput, LedgerColKey, DaoRole } from './types';
 
 const viewElement = document.getElementById('view')!;
 const pollingJobs = new Set<string>();
@@ -76,11 +83,11 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function toast(message: string, tone: 'success' | 'error' | 'info' = 'info'): void {
+function toast(message: string, tone: 'success' | 'error' | 'info' | 'warn' = 'info'): void {
   const region = document.getElementById('toastRegion')!;
   const element = document.createElement('div');
   element.className = `toast toast-${tone}`;
-  element.innerHTML = `<span>${icon(tone === 'success' ? 'check' : tone === 'error' ? 'alert' : 'sparkles', 17)}</span><p>${escapeHtml(message)}</p>`;
+  element.innerHTML = `<span>${icon(tone === 'success' ? 'check' : tone === 'error' || tone === 'warn' ? 'alert' : 'sparkles', 17)}</span><p>${escapeHtml(message)}</p>`;
   region.appendChild(element);
   window.setTimeout(() => { element.classList.add('leaving'); window.setTimeout(() => element.remove(), 180); }, 4200);
 }
@@ -140,7 +147,8 @@ interface WatchEditSnapshot { fields: Array<[string, string]>; notify: boolean |
 /** 抓取标的档案「编辑规则」表单中未保存的输入值，供重绘后回填，后台刷新不再吞掉正在编辑的内容 */
 function captureWatchEditSnapshot(): WatchEditSnapshot | null {
   if (state.view !== 'archive' || !state.watchEditOpen) return null;
-  const fields = Array.from(viewElement.querySelectorAll<HTMLInputElement>('[data-watch-field]'))
+  // 触发类型是 select：和输入框一起快照，否则后台刷新重绘会丢掉未保存的选择
+  const fields = Array.from(viewElement.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-watch-field]'))
     .map((el) => [el.dataset.watchField || '', el.value] as [string, string]);
   const notifyEl = viewElement.querySelector<HTMLInputElement>('[data-watch-notify]');
   return { fields, notify: notifyEl ? notifyEl.checked : null };
@@ -149,7 +157,7 @@ function captureWatchEditSnapshot(): WatchEditSnapshot | null {
 function applyWatchEditSnapshot(snapshot: WatchEditSnapshot | null): void {
   if (!snapshot) return;
   snapshot.fields.forEach(([field, value]) => {
-    const el = viewElement.querySelector<HTMLInputElement>(`[data-watch-field="${field}"]`);
+    const el = viewElement.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-watch-field="${field}"]`);
     if (el) el.value = value;
   });
   if (snapshot.notify !== null) {
@@ -163,7 +171,8 @@ function render(): void {
   // 输入法组合输入期间不重绘：重绘会替换正在输入的节点、打断候选窗并丢失未上屏内容；
   // compositionend 处理器会立即补一次重绘（与持仓草稿输入的处理策略一致）
   if (active?.dataset.imeComposing === 'true') return;
-  const focusField = active?.dataset.field;
+  // 选择器要带上卡的身份：行动卡的理由框、悟道草稿框在每张卡里都叫同一个 data-field
+  const focusSelector = active ? describeFocus(active) : null;
   const selectionStart = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active.selectionStart : null;
   const selectionEnd = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active.selectionEnd : null;
 
@@ -185,13 +194,14 @@ function render(): void {
           : state.view === 'backtest' ? renderBacktest(state)
 : state.view === 'strategy-health' ? renderStrategyHealth(state)
 : state.view === 'dao' ? renderDao(state)
+: state.view === 'wechat' ? renderWechat(state)
 : renderHoldings(state);
   // 追问回答以 Markdown 渲染，若回答里引用了 .svg 图表路径，需要按需加载成 data URL
   if (state.view === 'ask') void hydrateCharts(viewElement);
   const labels: Record<WorkbenchView, string> = {
     overview: '投研概览', archive: '标的档案', runs: '运行记录', tasks: '一键任务',
     ask: '个股知识库', 'model-settings': '模型设置', holdings: '持仓工作区', backtest: '判断质量',
-    'strategy-health': '量化策略（模拟盘）', dao: '悟道',
+    'strategy-health': '量化策略（模拟盘）', dao: '悟道', wechat: '公众号日报',
   };
   document.getElementById('topbarContext')!.textContent = labels[state.view];
   // 左上角品牌区：版本号 + 「检测更新」（v0.51.0）
@@ -225,8 +235,8 @@ function render(): void {
 
   // 先回填编辑表单未保存的值，再恢复焦点与光标（focus 恢复会把光标放回原处）
   applyWatchEditSnapshot(watchEditSnapshot);
-  if (focusField) {
-    const replacement = Array.from(viewElement.querySelectorAll<HTMLElement>('[data-field]')).find((element) => element.dataset.field === focusField);
+  if (focusSelector) {
+    const replacement = viewElement.querySelector<HTMLElement>(focusSelector);
     if (replacement) {
       replacement.focus({ preventScroll: true });
       if ((replacement instanceof HTMLInputElement || replacement instanceof HTMLTextAreaElement) && selectionStart !== null) {
@@ -303,6 +313,8 @@ async function loadHoldings(withFeedback = false): Promise<void> {
     const data = await api.holdings();
     if (serial !== holdingsSerial) return; // 已有更新的请求在跑，丢弃这次结果
     state.holdings = data;
+    // 集中度只做展示：拿不到就留 null，面板自己说明「未获取」，绝不影响账本本身
+    try { state.holdingsThemes = await api.holdingsThemes(); } catch { state.holdingsThemes = null; }
     if (withFeedback) {
       const count = data?.positions?.length || 0;
       const stamp = data?.updated_at ? formatDateTime(data.updated_at, true) : '未知';
@@ -451,6 +463,142 @@ async function loadLiveWatch(silent = false): Promise<void> {
   }
 }
 
+/** 今日行动卡：只读拉取。失败不静默清空已有卡片（接口重启中不该闪空） */
+async function loadDecisions(silent = false): Promise<void> {
+  if (state.decisionsLoading) return;
+  state.decisionsLoading = true;
+  if (!silent) state.decisionsError = '';
+  render();
+  try {
+    state.decisions = await api.decisions();
+    state.decisionsError = '';
+  } catch (error) {
+    state.decisionsError = errorMessage(error);
+    if (!silent) state.decisions = null;
+  } finally {
+    state.decisionsLoading = false;
+    render();
+  }
+}
+
+/** 记录人工意向：只提交 code/signature/decision，绝不带数量金额等账本字段 */
+async function confirmDecision(code: string, signature: string, decision: string, reason: string): Promise<void> {
+  const key = code + '|' + signature;
+  if (state.decisionSaving) return;
+  let payload: { code: string; signature: string; decision: '接受' | '放弃' | '延后复核'; reason: string };
+  try {
+    payload = buildConfirmPayload({ code, signature }, decision, reason);
+  } catch (error) {
+    toast(errorMessage(error), 'error');
+    // 理由没写时把光标送到该卡的输入框，别让人自己猜哪里错了
+    const input = viewElement.querySelector<HTMLInputElement>('[data-field="decision-reason"][data-code="' + CSS.escape(code) + '"][data-signature="' + CSS.escape(signature) + '"]');
+    input?.focus();
+    return;
+  }
+  state.decisionSaving = key;
+  render();
+  try {
+    await api.decisionConfirm(payload);
+    delete state.decisionReasons[key];
+    toast('已记录意向：' + intentLabel(payload.decision) + '（仅记录，不代表成交）。', 'success');
+    await loadDecisions(true);
+  } catch (error) {
+    toast('记录意向失败：' + errorMessage(error), 'error');
+  } finally {
+    state.decisionSaving = '';
+    render();
+  }
+}
+
+/** 计划签名：止损复核必须挂在今日行动卡同一签名上，取不到就不提交 */
+function planSignatureFor(code: string): string {
+  return String(state.decisions?.items?.find((item) => item.code === code)?.signature || '');
+}
+
+/** 止损人工复核（P2）：只读记录与到期状态，档案止损价始终由人手动改 */
+async function loadStopReviews(silent = false): Promise<void> {
+  if (state.stopReviewsLoading) return;
+  state.stopReviewsLoading = true;
+  if (!silent) state.stopReviewError = '';
+  render();
+  try {
+    state.stopReviews = await api.stopReviews();
+    state.stopReviewError = '';
+  } catch (error) {
+    state.stopReviewError = errorMessage(error);
+    if (!silent) state.stopReviews = null;
+  } finally {
+    state.stopReviewsLoading = false;
+    render();
+  }
+}
+
+async function createStopReview(code: string): Promise<void> {
+  if (state.stopReviewSaving) return;
+  const signature = planSignatureFor(code);
+  if (!signature) { toast('该标的今日行动卡没有计划签名，先刷新行动卡再提交复核。', 'error'); return; }
+  const draft = state.stopReviewDrafts[code] || {};
+  const invalid = stopReviewFormError(draft);
+  if (invalid) { state.stopReviewError = invalid; state.stopReviewNotice = ''; render(); toast(invalid, 'error'); return; }
+  state.stopReviewSaving = true;
+  state.stopReviewError = '';
+  state.stopReviewNotice = '';
+  render();
+  try {
+    await api.stopReviewCreate({
+      code,
+      planSignature: signature,
+      reason: String(draft.reason || ''),
+      newInvalidCondition: String(draft.newInvalidCondition || ''),
+      reviewUntil: String(draft.reviewUntil || ''),
+    });
+    delete state.stopReviewDrafts[code];
+    state.stopReviewNotice = '已记录人工复核（未改动档案止损价）。';
+    await loadStopReviews(true);
+  } catch (error) {
+    state.stopReviewError = errorMessage(error);
+  } finally {
+    state.stopReviewSaving = false;
+    render();
+  }
+}
+
+async function closeStopReview(code: string, signature: string): Promise<void> {
+  if (state.stopReviewSaving || !signature) return;
+  state.stopReviewSaving = true;
+  state.stopReviewError = '';
+  state.stopReviewNotice = '';
+  render();
+  try {
+    await api.stopReviewClose(code, signature);
+    state.stopReviewNotice = '已标记复核完成。';
+    await loadStopReviews(true);
+  } catch (error) {
+    state.stopReviewError = errorMessage(error);
+  } finally {
+    state.stopReviewSaving = false;
+    render();
+  }
+}
+
+/** 观察类机会成本（P2）：慢接口，按需加载，不跟其他轮询抢 */
+async function loadOpportunity(force: boolean): Promise<void> {
+  if (state.opportunityLoading) return;
+  if (!force && state.opportunity) { render(); return; }
+  state.opportunityLoading = true;
+  state.opportunityError = '';
+  render();
+  try {
+    state.opportunity = await api.opportunity();
+  } catch (error) {
+    state.opportunityError = errorMessage(error);
+    if (force) state.opportunity = null;
+  } finally {
+    state.opportunityLoading = false;
+    render();
+  }
+}
+
 /** 开关盯盘：写盘后后端下一轮 15 秒内就会生效，不用重启 */
 async function toggleLiveWatch(): Promise<void> {
   const cur = state.liveWatch?.settings;
@@ -551,6 +699,98 @@ async function loadStrategyHealth(force: boolean): Promise<void> {
     render();
   }
 }
+/** 先取五期索引，再取正文；最新期缺总结时单独异步请求，不挡住主图。 */
+async function loadWechat(force: boolean, date?: string, autoSummary = true): Promise<void> {
+  if (state.wechatDailyLoading) return;
+  if (!force && !date && state.wechatDaily) { render(); return; }
+  state.wechatDailyLoading = true;
+  state.wechatDailyError = '';
+  render();
+  let latest = false;
+  try {
+    const index = await api.wechatIndex(5).catch(() => null);
+    if (index) state.wechatIndex = index.issues || [];
+    const target = date || index?.issues?.[0]?.date;
+    const daily = await api.wechatDaily(target);
+    state.wechatDaily = daily;
+    latest = index?.issues?.length ? daily.date === index.issues[0].date : !date;
+  } catch (error) {
+    state.wechatDailyError = errorMessage(error);
+    if (force) state.wechatDaily = null;
+  } finally {
+    state.wechatDailyLoading = false;
+    render();
+  }
+  if (latest && autoSummary) maybeAutoWechatSummary();
+}
+
+function maybeAutoWechatSummary(): void {
+  const daily = state.wechatDaily;
+  const summary = daily?.summary;
+  if (!daily || !summary || state.wechatSummarizing) return;
+  const needsWork = Object.values(summary.boards).some((board) => board.status !== 'ok' && board.status !== 'running');
+  const key = `${daily.date}:${summary.sourceHash}`;
+  if (!needsWork || state.wechatSummaryAutoKey === key) return;
+  state.wechatSummaryAutoKey = key;
+  void generateWechatSummary(false);
+}
+
+async function generateWechatSummary(force: boolean): Promise<void> {
+  const daily = state.wechatDaily;
+  if (!daily || state.wechatSummarizing) return;
+  const date = daily.date;
+  state.wechatSummarizing = true;
+  render();
+  try {
+    const res = await api.wechatSummary(date, force);
+    if (state.wechatDaily?.date === date) state.wechatDaily.summary = res.summary;
+    const failed = Object.values(res.summary.boards).filter((board) => board.status === 'error' || board.status === 'pending');
+    if (failed.length) toast(failed.map((board) => board.error || '等待活跃宿主会话').join('；'), 'info');
+    else toast('双板块总结已更新。', 'success');
+  } catch (error) {
+    toast(`总结生成失败：${errorMessage(error)}`, 'error');
+  } finally {
+    state.wechatSummarizing = false;
+    render();
+  }
+}
+
+async function saveWechatSummaryModel(summaryModel: string): Promise<void> {
+  try {
+    await api.wechatSummaryModel(summaryModel);
+    toast('总结模型已保存；点击「重新生成总结」后生效。', 'success');
+    const date = state.wechatDaily?.date;
+    if (date) {
+      state.wechatDaily = await api.wechatDaily(date);
+      // 切模型只把旧总结标 stale，不因下拉选择自动消耗模型。
+      state.wechatSummaryAutoKey = `${date}:${state.wechatDaily.summary?.sourceHash || ''}`;
+    }
+    render();
+  } catch (error) {
+    toast(`模型保存失败：${errorMessage(error)}`, 'error');
+  }
+}
+
+/** 手动采集：抓回两号最新文章并落盘，完成后重读大屏。 */
+async function collectWechat(): Promise<void> {
+  if (state.wechatCollecting) return;
+  state.wechatCollecting = true;
+  render();
+  try {
+    const res = await api.wechatCollect();
+    if (!res.ok) toast(`采集失败：${res.error || '通道无响应'}`, 'error');
+    else if (res.status?.lastError) toast(`部分账号未抓到：${res.status.lastError}`, 'error');
+    else if (!res.saved.length) toast('采集完成：没有新文章（通道正常）', 'info');
+    else toast(`采集完成：${res.saved.map((x) => x.account).join('、')}，${res.saved.reduce((n, x) => n + x.images, 0)} 张图`, 'success');
+    await loadWechat(true);
+  } catch (error) {
+    toast(`采集失败：${errorMessage(error)}`, 'error');
+  } finally {
+    state.wechatCollecting = false;
+    render();
+  }
+}
+
 async function loadBacktest(force: boolean): Promise<void> {
   if (state.backtestLoading) return;
   if (!force && state.backtest) { render(); return; }
@@ -835,10 +1075,10 @@ async function showWhatsNewAgain(): Promise<void> {
     const r = await api.whatsNew();
     if (!r || !r.ok || !Array.isArray(r.releases)) { toast('更新说明读取失败。', 'error'); return; }
     const self = r.releases.filter((x) => x.version === APP_VERSION);
-    const list = self.length ? self : r.releases.slice(-1);
-    if (!list.length) { toast('这个版本没有更新说明。', 'info'); return; }
+    // 缺当前版本条目就直说，不能拿别的版本顶替：以前退到 slice(-1)，取到的是最老的一段
+    if (!self.length) { toast(`v${APP_VERSION} 还没有更新说明。`, 'info'); return; }
     modalRoot('updateRoot').innerHTML = '';
-    modalRoot('whatsNewRoot').innerHTML = renderWhatsNew(list, APP_VERSION);
+    modalRoot('whatsNewRoot').innerHTML = renderWhatsNew(self, APP_VERSION);
   } catch (error) {
     toast(`更新说明读取失败：${errorMessage(error)}`, 'error');
   }
@@ -1007,6 +1247,9 @@ async function saveWatchItem(code: string): Promise<void> {
   const body: Record<string, unknown> = { code };
   const watchPatch: Record<string, unknown> = {};
   const posPatch: Record<string, unknown> = {};
+  // 触发条件是嵌套对象：先按子键收集，再一次性组装；缺 kind 时整条置 null，不伪造半个触发
+  const triggerPatch: Record<string, unknown> = {};
+  let hasTrigger = false;
   const notifyEl = document.querySelector<HTMLInputElement>('[data-watch-notify]');
   if (notifyEl) body.notify = notifyEl.checked;
   document.querySelectorAll<HTMLInputElement>('[data-watch-field]').forEach((el) => {
@@ -1014,26 +1257,79 @@ async function saveWatchItem(code: string): Promise<void> {
     const raw = el.value.trim();
     if (f === 'name') { if (raw) body.name = raw; return; }
     if (f === 'invalidate_if') { watchPatch.invalidate_if = el.value; return; }
+    if (f === 'watch_until') { watchPatch.watch_until = raw === '' ? null : raw; return; }
+    if (f.startsWith('trigger.')) {
+      hasTrigger = true;
+      const key = f.slice('trigger.'.length);
+      if (key === 'kind') { triggerPatch.kind = raw || ''; return; }
+      const n = raw === '' ? null : Number(raw);
+      triggerPatch[key] = (n !== null && Number.isFinite(n)) ? n : null;
+      return;
+    }
+    // 触发口径是字符串枚举，不能走下面的 Number()：Number('close') 是 NaN，会被写成 null
+    if (f === 'pos.stop_basis_type' || f === 'pos.target_basis_type') {
+      posPatch[f.slice(4)] = raw === '' ? null : raw;
+      return;
+    }
     const n = raw === '' ? null : Number(raw);
     const num = (n !== null && Number.isFinite(n)) ? n : null;
     if (f.startsWith('pos.')) posPatch[f.slice(4)] = num;
     else if (f) watchPatch[f] = num;
   });
+  if (hasTrigger) {
+    const kind = String(triggerPatch.kind || '');
+    watchPatch.trigger = kind
+      ? { kind, low: triggerPatch.low ?? null, high: triggerPatch.high ?? null, reference: triggerPatch.reference ?? null }
+      : null;
+  }
   body.watch = watchPatch;
   body.position = posPatch;
+  // 减仓也要结算现金：股数变少时先问成交价（留空按现价），否则账本不知道该退多少钱
+  if (posPatch.shares !== undefined && posPatch.shares !== null) {
+    const item = (state.watchlist?.items || []).find((x) => x.code === code);
+    const before = Number(item?.position?.shares ?? 0);
+    const after = Number(posPatch.shares);
+    if (Number.isFinite(before) && Number.isFinite(after) && after < before) {
+      body.sell_price = askSellPrice(code, item?.name || '', before - after, item?.monitor?.current_price != null ? String(item.monitor.current_price) : '');
+    }
+  }
   state.watchlistSaving = true;
   try {
     const result = await api.watchlistUpdate(body as unknown as WatchlistUpdateInput);
     state.watchEditOpen = false;
     const sync = result.holdingSync;
     if (result.holdingSyncError) toast(`规则已保存，但持仓账本同步失败：${result.holdingSyncError}`, 'error');
-    else if (sync?.changed) toast(`监控规则已保存，持仓账本已同步（${sync.action}）。`, 'success');
+    else if (sync?.changed) toast(`监控规则已保存，持仓账本已同步（${sync.action}）。${settlementNote(sync.settlements, sync.cashDelta)}`, 'success');
     else toast('监控规则已保存。', 'success');
     const warning = sync?.warnings?.[0];
     if (warning) toast(warning, 'info');
     await Promise.all([loadWatchlist(), loadHoldings()]);
   } catch (error) { toast(`保存失败：${errorMessage(error)}`, 'error'); }
   finally { state.watchlistSaving = false; render(); }
+}
+
+/** 应用复核提案：把研究价算成表单草稿填进去，打开编辑态。
+ *  这里刻意不发任何请求——用户必须再点「保存监控规则」，提醒和账本才会动。 */
+async function applyProposal(code: string): Promise<void> {
+  const item = (state.watchlist?.items || []).find((x) => x.code === code);
+  if (!item) { toast('找不到这只标的的档案。', 'error'); return; }
+  const records = (state.archiveRecords || []).filter((r) => r.code === code);
+  const latest = records.length ? records[0] : null;
+  const proposal = ruleCompareModel(item, latest).proposal;
+  if (!proposal.ready) { toast(proposal.blocked || '这份结论没有可应用的价格。', 'error'); return; }
+  state.watchEditOpen = true;
+  render();
+  // 重绘后表单才存在，直接写 value；data-watch-field 与 saveWatchItem 收集的键一一对应
+  const setField = (field: string, value: string): void => {
+    if (!value) return;
+    const el = viewElement.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-watch-field="${field}"]`);
+    if (el) el.value = value;
+  };
+  setField('pos.target', proposal.target);
+  setField('pos.stop', proposal.stop);
+  setField('pos.target_qty', proposal.targetQty);
+  setField('pos.stop_qty', proposal.stopQty);
+  toast('已把研究价填进表单（还没保存）：核对后再点「保存监控规则」。', 'info');
 }
 
 async function createWatch(code: string): Promise<void> {
@@ -1053,14 +1349,41 @@ async function markAlertsRead(): Promise<void> {
   } catch (error) { toast(`标记失败：${errorMessage(error)}`, 'error'); }
 }
 
+/** 卖出价弹窗：清仓/减仓必须让用户填实际成交价，账本才知道该退多少现金。
+ *  留空或取消 = 按现价（再退成本）结算；输入非法数字同样退回现价。 */
+function askSellPrice(code: string, name: string, shares: number, currentPrice: string): number | null {
+  const hint = currentPrice ? `（留空按现价 ${currentPrice} 结算）` : '（留空按现价结算）';
+  const raw = window.prompt(`「${name || code}」卖出 ${shares} 股，请输入实际成交价（元）${hint}`, '');
+  if (raw === null || raw.trim() === '') return null;
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n) || n <= 0) { toast('成交价不是有效数字，已改为按现价结算。', 'info'); return null; }
+  return n;
+}
+
+/** 结算结果提示：把后端算出来的现金变动讲清楚，避免用户以为总资产凭空变了 */
+function settlementNote(rows: SettlementRow[] | undefined, cashDelta: number | null | undefined): string {
+  if (!rows || !rows.length) return '';
+  const detail = rows.slice(0, 3).map((r) => `${r.code} ${r.side === 'sell' ? '卖出' : '买入'} ${r.shares} 股 × ${r.price}（${r.price_source === 'user' ? '成交价' : r.price_source === 'current' ? '现价' : '成本'}）`).join('；');
+  const delta = typeof cashDelta === 'number' ? `，现金 ${cashDelta > 0 ? '+' : ''}${cashDelta}` : '';
+  return ` 已结算：${detail}${rows.length > 3 ? ' 等' : ''}${delta}。`;
+}
+
 async function changeWatchState(code: string, next: string): Promise<void> {
   const valid = ['观察', '持有', '已清仓', '已移除'];
   if (!valid.includes(next)) return;
+  let sellPrice: number | null = null;
+  if (next === '已清仓') {
+    const item = (state.watchlist?.items || []).find((x) => x.code === code);
+    const shares = Number(item?.position?.shares ?? 0);
+    if (Number.isFinite(shares) && shares > 0) {
+      sellPrice = askSellPrice(code, item?.name || '', shares, item?.monitor?.current_price != null ? String(item.monitor.current_price) : '');
+    }
+  }
   try {
-    const result = await api.watchlistUpdate({ code, state: next as WatchlistUpdateInput['state'] });
+    const result = await api.watchlistUpdate({ code, state: next as WatchlistUpdateInput['state'], sell_price: sellPrice });
     const sync = result.holdingSync;
     if (result.holdingSyncError) toast(`档案已更新，但持仓账本同步失败：${result.holdingSyncError}`, 'error');
-    else if (sync?.changed) toast(`档案状态「${next}」，持仓账本已同步（${sync.action}）。`, 'success');
+    else if (sync?.changed) toast(`档案状态「${next}」，持仓账本已同步（${sync.action}）。${settlementNote(sync.settlements, sync.cashDelta)}`, 'success');
     else toast('档案状态已更新为「' + next + '」。', 'success');
     const warning = sync?.warnings?.[0];
     if (warning) toast(warning, 'info');
@@ -1070,6 +1393,18 @@ async function changeWatchState(code: string, next: string): Promise<void> {
     toast(`状态更新失败：${errorMessage(error)}`, 'error');
     await loadWatchlist();
   }
+}
+
+/** 观察标的「移出观察」：单只或一键全部（只处理已被日检打标的待清理项） */
+async function removeWatchItems(codes: string[]): Promise<void> {
+  const list = codes.filter(Boolean);
+  if (!list.length) return;
+  try {
+    const result = await api.watchlistBatchState(list, '已移除');
+    const skipped = result.skipped?.length ? `；跳过 ${result.skipped.length} 只（${result.skipped[0].code}：${result.skipped[0].reason}）` : '';
+    toast(`已移出观察 ${result.changed.length} 只${skipped}。可随时在档案里改回「观察」。`, 'success');
+    await loadWatchlist();
+  } catch (error) { toast(`移出观察失败：${errorMessage(error)}`, 'error'); }
 }
 
 async function loadTemplates(): Promise<void> {
@@ -1131,6 +1466,9 @@ async function loadModelSettings(): Promise<void> {
   } finally {
     state.modelSettingsLoading = false;
     render();
+    // 草稿同步完成后再触发：首次拿到清单且没有推荐时自动生成一次，
+    // 之后按清单指纹复用缓存，不再调用模型
+    if (!state.modelSettingsError) ensureRecommendations();
   }
 }
 
@@ -1176,7 +1514,7 @@ async function saveModelSettings(): Promise<void> {
   if (daoModel !== (settings.dao?.model || 'inherit')
     || daoEffort !== (settings.dao?.effort || 'default')
     || daoMaxTokens !== (settings.dao?.maxTokens || 2000)
-    || daoTimeout !== (settings.dao?.timeoutMs || 90000)) {
+    || daoTimeout !== (settings.dao?.timeoutMs || 180000)) {
     if (daoModel !== 'inherit' && !isValidModelRoute(daoModel)) {
       toast('悟道模型的格式不正确（应为 provider/model，可选 @effort）。', 'error');
       return;
@@ -1211,7 +1549,7 @@ async function saveModelSettings(): Promise<void> {
         if (typeof input.maxTokens === 'number') state.modelDaoMaxTokensDraft = input.maxTokens;
         if (typeof input.timeoutMs === 'number') state.modelDaoTimeoutDraft = input.timeoutMs;
         if (response.settings) state.modelSettings = response.settings;
-      } else {
+      } else if (input.scope === 'template') {
         const template = settings.templates.find((item) => item.id === input.templateId);
         if (template) template.preset = input.preset;
         state.modelTemplatePresets[input.templateId] = input.preset;
@@ -1225,6 +1563,59 @@ async function saveModelSettings(): Promise<void> {
     state.modelSettingsSaving = false;
     render();
   }
+}
+
+/**
+ * 重新生成模型推荐。会真实调用一次宿主模型（十几秒到一分钟），
+ * 后端在调用失败时自动退回本地规则推断，所以这里只需要区分提示语。
+ */
+async function regenerateRecommendations(): Promise<void> {
+  if (state.modelRecommendationsLoading) return;
+  state.modelRecommendationsLoading = true;
+  render();
+  try {
+    const response = await api.saveModelSettings({ scope: 'recommendations' });
+    if (response.settings) state.modelSettings = response.settings;
+    if (state.modelSettings?.recommendations?.source === 'fallback') {
+      toast('模型生成推荐没成功，已改用规则推断（看面板上的说明）。', 'info');
+    } else {
+      toast('模型推荐已更新。', 'success');
+    }
+  } catch (error) {
+    toast(`生成推荐失败：${errorMessage(error)}`, 'error');
+  } finally {
+    state.modelRecommendationsLoading = false;
+    render();
+  }
+}
+
+/** 首次进入设置页且还没生成过推荐时自动生成一次；失败留给用户手动重试 */
+function ensureRecommendations(): void {
+  const payload = state.modelSettings?.recommendations;
+  if (!payload || payload.status !== 'missing' || state.modelRecommendationsLoading) return;
+  void regenerateRecommendations();
+}
+
+/** 把某个角色的推荐填进草稿（不落盘，仍需用户点保存设置） */
+function applyRoleRecommendation(code: string): void {
+  const rec = state.modelSettings?.recommendations?.data?.roles?.[code];
+  if (!rec) { toast('这个角色还没有推荐结果。', 'info'); return; }
+  const effort = rec.effort && rec.effort !== 'default' ? '@' + rec.effort : '';
+  const previous = state.modelRoleRoutes[code] || 'inherit';
+  // 只覆盖主路由，用户手工配的 '|' 备选链保留
+  const fallback = rec.route !== 'inherit' && previous.includes('|') ? previous.slice(previous.indexOf('|')) : '';
+  state.modelRoleRoutes[code] = rec.route === 'inherit' ? 'inherit' : rec.route + effort + fallback;
+  render();
+  toast(`已填入「${code}」的推荐值，确认后点保存设置。`, 'success');
+}
+
+/** 把某个一键任务的推荐预设填进草稿 */
+function applyTemplateRecommendation(id: string): void {
+  const rec = state.modelSettings?.recommendations?.data?.templates?.[id];
+  if (!rec) { toast('这个模板还没有推荐结果。', 'info'); return; }
+  state.modelTemplatePresets[id] = rec.preset;
+  render();
+  toast('已填入模板推荐预设，确认后点保存设置。', 'success');
 }
 
 function mergeJob(incoming: Job): Job {
@@ -1357,6 +1748,8 @@ function openReportById(id: string): void {
 function openJobReport(id: string): void {
   const job = state.jobs.find((item) => item.id === id);
   const report = job ? primaryJobReport(job) : null;
+  const conclusionIssue = job?.result?.conclusions?.error || job?.result?.conclusions?.syncError;
+  if (conclusionIssue) toast(`分析有报告，但结论未落库：${conclusionIssue}`, 'warn');
   if (report) void openReport(report.path, report.charts);
   else toast('该任务尚未返回可阅读的报告。', 'info');
 }
@@ -1402,7 +1795,10 @@ function editDaoEntry(id: string): void {
 
 function toggleDaoTag(tag: DaoRole): void {
   const tags = state.daoDraft.tags;
-  state.daoDraft.tags = tags.includes(tag) ? tags.filter((item) => item !== tag) : [...tags, tag];
+  if (tags.includes(tag)) state.daoDraft.tags = tags.filter((item) => item !== tag);
+  else if (tags.length >= 2) { state.daoNotice = '最多选两个角色；要全角色注入就不选。'; render(); return; }
+  else state.daoDraft.tags = [...tags, tag];
+  state.daoNotice = '';
   render();
 }
 
@@ -1413,7 +1809,7 @@ async function saveDaoEntry(): Promise<void> {
   state.daoSaving = true; state.daoNotice = '';
   render();
   try {
-    const payload = await api.daoEntry({ id: draft.id || undefined, kind: draft.kind, title: draft.title, body: draft.body, tags: draft.tags, pinned: draft.pinned });
+    const payload = await api.daoEntry({ id: draft.id || undefined, kind: draft.kind, title: draft.title, body: draft.body, tags: draft.tags.slice(0, 2), pinned: draft.pinned });
     applyDaoPayload(payload);
     state.daoDraft = emptyDaoDraft();
     state.daoNotice = payload.item ? `已保存「${payload.item.title}」，下一次跑流水线会按新内容注入。` : '已保存。';
@@ -1447,11 +1843,11 @@ function daoMessagesForApi(): Array<{ role: 'user' | 'assistant'; text: string }
   return state.daoThread.map((turn) => ({ role: turn.role, text: turn.text }));
 }
 
-function appendDaoTurn(role: 'user' | 'assistant', text: string, elapsedMs?: number): void {
+function appendDaoTurn(role: 'user' | 'assistant', text: string, elapsedMs?: number, persona?: string): void {
   const last = state.daoThread[state.daoThread.length - 1];
   // 上一条是同一句话、又没等到回答：那是重发，不要把同一句问话叠两遍
   if (role === 'user' && last && last.role === 'user' && last.text.trim() === text.trim()) return;
-  const turn = { role, text, ts: Date.now(), ...(elapsedMs && elapsedMs > 0 ? { elapsedMs } : {}) };
+  const turn = { role, text, ts: Date.now(), ...(elapsedMs && elapsedMs > 0 ? { elapsedMs } : {}), ...(persona ? { persona } : {}) };
   state.daoThread = [...state.daoThread, turn].slice(-40);
   persistDaoThread(state.daoPersona, state.daoThread);
 }
@@ -1589,12 +1985,12 @@ function daoJobSleep(ms: number): Promise<void> {
 }
 
 /** 盯住一个对话任务直到出结果：600ms 一问，最长 6 分钟 */
-async function waitDaoJob(jobId: string): Promise<{ answer: string; elapsedMs: number }> {
+async function waitDaoJob(jobId: string): Promise<{ answer: string; elapsedMs: number; persona?: string }> {
   const deadline = Date.now() + 6 * 60 * 1000;
   while (Date.now() < deadline) {
     await daoJobSleep(600);
     const job = await api.daoChatJob(jobId);
-    if (job.status === 'done') return { answer: String(job.answer || ''), elapsedMs: Number(job.elapsedMs) || 0 };
+    if (job.status === 'done') return { answer: String(job.answer || ''), elapsedMs: Number(job.elapsedMs) || 0, persona: job.persona ? String(job.persona) : undefined };
     if (job.status === 'error') throw new Error(job.error || '对话失败');
   }
   throw new Error('等太久了：答案可能还在算，过一会儿刷新页面再看。');
@@ -1612,10 +2008,12 @@ async function resumeDaoJob(): Promise<void> {
   try {
     const result = await waitDaoJob(job.id);
     clearDaoJob();
-    appendDaoTurn('assistant', result.answer, result.elapsedMs);
+    appendDaoTurn('assistant', result.answer, result.elapsedMs, result.persona);
   } catch (error) {
     clearDaoJob();
     state.daoChatError = errorMessage(error);
+    // 上次的提问没等到回答，就不该留在对话里：否则刷新后被当成新一轮历史喂给模型
+    dropLastDaoTurn();
   } finally {
     stopDaoWaitTimer();
     state.daoChatLoading = false;
@@ -1640,7 +2038,7 @@ async function sendDaoMessage(): Promise<void> {
     saveDaoJob(started.jobId);
     const result = await waitDaoJob(started.jobId);
     clearDaoJob();
-    appendDaoTurn('assistant', result.answer, result.elapsedMs);
+    appendDaoTurn('assistant', result.answer, result.elapsedMs, result.persona);
   } catch (error) {
     clearDaoJob();
     state.daoChatError = errorMessage(error);
@@ -1658,18 +2056,78 @@ async function sendDaoMessage(): Promise<void> {
 
 async function distillDao(): Promise<void> {
   if (state.daoDistilling || state.daoThread.length < 2) return;
+  // 已改了半天的草稿不能被一次重新提炼静默覆盖：先问一句，取消就原样留着
+  if (state.daoDrafts.length && !confirm('还有 ' + state.daoDrafts.length + ' 条草稿没确认，重新提炼会覆盖它们的修改。继续？')) return;
   state.daoDistilling = true; state.daoChatError = '';
   render();
   try {
     const result = await api.daoDistill({ persona: state.daoPersona, messages: daoMessagesForApi() });
-    const draft = result.draft;
-    state.daoDraft = { id: '', kind: draft.kind, title: draft.title, body: draft.body, tags: draft.tags, pinned: false };
-    state.daoNotice = '草稿已填入上方编辑区：改一改再入库，别直接存模型的措辞。';
-    toast('已提炼成草稿，确认后入库。', 'success');
+    const drafts = normalizeDistillPayload(result);
+    if (!drafts.length) {
+      state.daoDrafts = [];
+      state.daoChatError = '这段对话没提炼出可入库的条目：先把结论讲清楚，再试一次。';
+      return;
+    }
+    state.daoDrafts = drafts;
+    state.daoNotice = `提炼出 ${drafts.length} 条：逐条看正文、改好标签再确认，确认哪条才存哪条。`;
+    toast(`提炼出 ${drafts.length} 条草稿，确认后入库。`, 'success');
   } catch (error) {
     state.daoChatError = errorMessage(error);
   } finally {
     state.daoDistilling = false;
+    render();
+  }
+}
+
+function toggleDaoDraftKind(index: number, kind: string): void {
+  const draft = state.daoDrafts[index];
+  if (!draft || !DAO_KINDS.includes(kind as typeof draft.kind)) return;
+  draft.kind = kind as typeof draft.kind;
+  render();
+}
+
+function toggleDaoDraftTag(index: number, tag: DaoRole): void {
+  const draft = state.daoDrafts[index];
+  if (!draft) return;
+  if (draft.tags.includes(tag)) {
+    draft.tags = draft.tags.filter((item) => item !== tag);
+  } else if (draft.tags.length >= 2) {
+    // 超过两个角色的条目等于「通用」，别让人以为限定了其实没限定
+    state.daoNotice = '最多选两个角色；要全角色注入就不选。';
+    render();
+    return;
+  } else {
+    draft.tags = [...draft.tags, tag];
+  }
+  state.daoNotice = '';
+  render();
+}
+
+function removeDaoDraft(index: number): void {
+  state.daoDrafts = state.daoDrafts.filter((_, i) => i !== index);
+  state.daoNotice = '';
+  render();
+}
+
+/** 逐条确认：只有走到这里才真正写条目库，其余修改都只留在页面上 */
+async function confirmDaoDraft(index: number): Promise<void> {
+  if (state.daoDraftSavingIndex >= 0) return;
+  const draft = state.daoDrafts[index];
+  if (!draft) return;
+  const body = draft.body.trim();
+  if (!body) { state.daoNotice = `第 ${index + 1} 条正文是空的，写完再入库。`; render(); return; }
+  state.daoDraftSavingIndex = index; state.daoNotice = ''; render();
+  try {
+    // 标签只送前两个：超出部分后端也留不住，别让人以为选了三个
+    const payload = await api.daoEntry({ kind: draft.kind, title: draft.title.trim() || body.slice(0, 20), body, tags: draft.tags.slice(0, 2), pinned: false });
+    applyDaoPayload(payload);
+    state.daoDrafts = state.daoDrafts.filter((_, i) => i !== index);
+    state.daoNotice = `已入库「${payload.item ? payload.item.title : draft.title}」，下一次跑流水线会带上。`;
+    toast('已入库，下一次跑流水线会带上。', 'success');
+  } catch (error) {
+    state.daoNotice = `入库失败：${errorMessage(error)}`;
+  } finally {
+    state.daoDraftSavingIndex = -1;
     render();
   }
 }
@@ -1702,9 +2160,14 @@ function navigate(view: WorkbenchView): void {
   if (view === 'ask') void loadAskStocks();
   if (view === 'backtest' && !state.backtest && !state.backtestLoading) void loadBacktest(false);
   if (view === 'strategy-health' && !state.strategyHealth && !state.strategyHealthLoading) void loadStrategyHealth(false);
+  if (view === 'wechat' && !state.wechatDaily && !state.wechatDailyLoading) void loadWechat(false);
+  if (view === 'wechat' && !state.modelSettings && !state.modelSettingsLoading) void loadModelSettings();
   if (view === 'overview' && !state.liveWatch && !state.liveWatchLoading) void loadLiveWatch();
+  if (view === 'overview' && !state.decisions && !state.decisionsLoading) void loadDecisions();
   if (view === 'backtest' && !state.strategyTrials && !state.strategyTrialsLoading) void loadStrategyTrials(false);
   if (view === 'holdings' && !state.realPerformance && !state.realPerformanceLoading) void loadRealPerformance(false);
+  if (view === 'archive' && !state.stopReviews && !state.stopReviewsLoading) void loadStopReviews();
+  if (view === 'backtest' && !state.opportunity && !state.opportunityLoading) void loadOpportunity(false);
   if (view === 'holdings') {
     // v0.55.1：不再因为「正在加载」就跳过——之前一旦卡在 loading=true 就永远进不来
     if (!state.holdings) void loadHoldings();
@@ -1805,10 +2268,11 @@ async function refreshAll(): Promise<void> {
   if (state.refreshing) return;
   state.refreshing = true;
   render();
-  const jobs: Promise<void>[] = [loadIndex(), loadHoldings(), loadWatchlist(), loadWatchDaily()];
+  const jobs: Promise<void>[] = [loadIndex(), loadHoldings(), loadWatchlist(), loadWatchDaily(), loadDecisions(true)];
   if (state.view === 'tasks') { jobs.push(loadTemplates(), loadJobs()); }
   if (state.view === 'model-settings') jobs.push(loadModelSettings());
   if (state.view === 'strategy-health') jobs.push(loadStrategyHealth(true));
+  if (state.view === 'wechat') jobs.push(loadWechat(true));
   if (state.view === 'overview') jobs.push(loadLiveWatch());
   if (state.view === 'backtest') jobs.push(loadStrategyTrials(true));
   if (state.view === 'holdings') jobs.push(loadRealPerformance(true));
@@ -2540,19 +3004,89 @@ function addDraftRow(): void {
   document.querySelector<HTMLInputElement>(`[data-field="draft-${index}-code"]`)?.focus();
 }
 
+/** 手工草稿里将被卖出的持仓（整只删掉或股数变少）：确认前必须逐只填成交价，账本才知道退多少现金 */
+function settlementRows(ledger: HoldingPosition[], next: HoldingPosition[]): Array<{ code: string; name: string; shares: number; currentPrice: string }> {
+  const byCode = new Map(next.map((p) => [String(p.code || '').trim().toUpperCase(), p]));
+  const rows: Array<{ code: string; name: string; shares: number; currentPrice: string }> = [];
+  for (const p of ledger) {
+    const code = String(p.code || '').trim().toUpperCase();
+    const before = Number(p.shares);
+    if (!code || !Number.isFinite(before) || before <= 0) continue;
+    const after = byCode.get(code);
+    const afterShares = after ? Number(after.shares) : 0;
+    if (!Number.isFinite(afterShares)) continue;
+    const sold = before - afterShares;
+    if (sold > 0) rows.push({ code, name: String(p.name || ''), shares: sold, currentPrice: p.current_price != null ? String(p.current_price) : '' });
+  }
+  return rows;
+}
+
+/** 卖出结算汇总表：返回 { 代码: 成交价 }（留空的代码不返回，后端按现价结算）；取消返回 null */
+function askSettlementPrices(rows: Array<{ code: string; name: string; shares: number; currentPrice: string }>): Promise<Record<string, number> | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999;';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:var(--panel,#1c1f24);color:inherit;border-radius:10px;padding:18px 20px;min-width:460px;max-width:760px;box-shadow:0 12px 40px rgba(0,0,0,.45);';
+    box.innerHTML = '<h3 style="margin:0 0 6px">卖出结算</h3>'
+      + '<p style="margin:0 0 12px;opacity:.8;font-size:13px">下面这些持仓将被卖出。请填实际成交价，现金按「股数 × 成交价」退回，总资产在清仓前后保持不变；留空则按现价结算。</p>'
+      + '<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr>'
+      + '<th style="text-align:left;padding:4px">标的</th><th style="text-align:right;padding:4px">卖出股数</th>'
+      + '<th style="text-align:right;padding:4px">现价</th><th style="text-align:right;padding:4px">成交价</th></tr></thead><tbody>'
+      + rows.map((r, i) => '<tr>'
+        + `<td style="padding:4px">${escapeHtml(r.name ? r.name + ' ' : '')}${escapeHtml(r.code)}</td>`
+        + `<td style="text-align:right;padding:4px">${r.shares}</td>`
+        + `<td style="text-align:right;padding:4px">${escapeHtml(r.currentPrice || '—')}</td>`
+        + `<td style="text-align:right;padding:4px"><input data-settle-index="${i}" type="text" inputmode="decimal" placeholder="${escapeHtml(r.currentPrice || '现价')}" style="width:96px;text-align:right" /></td>`
+        + '</tr>').join('')
+      + '</tbody></table>'
+      + '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">'
+      + '<button data-settle-cancel class="button button-secondary">取消</button>'
+      + '<button data-settle-ok class="button button-primary">确认并写入账本</button></div>';
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+    const close = (value: Record<string, number> | null): void => { overlay.remove(); resolve(value); };
+    box.querySelector('[data-settle-cancel]')?.addEventListener('click', () => close(null));
+    box.querySelector('[data-settle-ok]')?.addEventListener('click', () => {
+      const prices: Record<string, number> = {};
+      box.querySelectorAll<HTMLInputElement>('[data-settle-index]').forEach((el) => {
+        const row = rows[Number(el.dataset.settleIndex)];
+        const raw = el.value.trim();
+        if (!row || raw === '') return;
+        const n = Number(raw);
+        if (Number.isFinite(n) && n > 0) prices[row.code] = n;
+      });
+      close(prices);
+    });
+  });
+}
+
 async function confirmHoldingsDraft(): Promise<void> {
   const draft = state.holdingsDraft;
   if (!draft || state.holdingsConfirming) return;
   const errors = validateHoldingsDraft(draft);
   if (errors.length) { toast(`请先修正草稿中的 ${errors.length} 项问题。`, 'error'); return; }
+  const nextPositions = positionsForConfirm(draft.positions, draft.account);
+  // 券商导入快照（csv/截图）以导入现金为准，不叠加结算；手工编辑才逐只问成交价
+  const imported = draft.source === 'csv' || draft.source === 'screenshot';
+  let sellPrices: Record<string, number> | undefined;
+  if (!imported) {
+    const rows = settlementRows(state.holdings?.positions || [], nextPositions);
+    if (rows.length) {
+      const picked = await askSettlementPrices(rows);
+      if (picked === null) { toast('已取消，账本未发生任何修改。', 'info'); return; }
+      sellPrices = picked;
+    }
+  }
   state.holdingsConfirming = true;
   state.holdingsActionError = '';
   render();
   try {
     const response = await api.confirmHoldings({
       draftId: draft.draftId,
-      positions: positionsForConfirm(draft.positions, draft.account),
+      positions: nextPositions,
       account: draft.account ? { ...draft.account } : undefined,
+      sellPrices,
     });
     if (!response.ok) throw new Error('确认接口未返回成功状态。');
     state.holdingsDraft = null;
@@ -2564,7 +3098,9 @@ async function confirmHoldingsDraft(): Promise<void> {
       ? ` 标的档案已同步 ${synced.length} 项（${synced.slice(0, 3).join('、')}${synced.length > 3 ? ' 等' : ''}）。`
       : '';
     const syncError = response.watchSyncError ? ` 标的档案同步失败：${response.watchSyncError}` : '';
-    toast(`账本已确认写入。${response.backup ? ` 原账本备份：${response.backup}` : ''}${syncNote}${syncError}`, syncError ? 'error' : 'success');
+    const settleNote = settlementNote(response.settlements, response.cashDelta);
+    toast(`账本已确认写入。${settleNote}${response.backup ? ` 原账本备份：${response.backup}` : ''}${syncNote}${syncError}`, syncError ? 'error' : 'success');
+    if (response.warnings?.length) toast(response.warnings[0], 'info');
     // 同步重载：持仓工作区数据 + 标的档案（股数/成本/状态机立即一致）
     await Promise.all([loadHoldings(), loadWatchlist()]);
   } catch (error) {
@@ -2689,6 +3225,14 @@ function syncAfterJobDone(): Promise<void> {
   return postJobSyncChain;
 }
 
+// 任务轮询期间不打断正在操作的表单：render() 是整页 innerHTML 重绘，会把打开着的下拉框/
+// 输入框整个换掉，选中的值还没触发 change 就被销毁——模型设置页因此表现为「改不了模型、
+// 页面一直在刷新」。焦点在表单控件上时只更新数据，等焦点离开再补一次重绘。
+let deferredRender = false;
+function editingFormControl(): boolean {
+  return isEditingFormControl(document.activeElement, viewElement);
+}
+
 async function pollJob(id: string): Promise<void> {
   if (pollingJobs.has(id)) return;
   pollingJobs.add(id);
@@ -2699,7 +3243,8 @@ async function pollJob(id: string): Promise<void> {
       try {
         const job = await api.job(id);
         failures = 0;
-        mergeJob(job); render();
+        mergeJob(job);
+        if (editingFormControl()) deferredRender = true; else render();
         if (job.status === 'done') {
           toast('分析已完成，正在重建索引并归档报告。', 'success');
           cacheRecentJobs(state.jobs);
@@ -2717,6 +3262,16 @@ async function pollJob(id: string): Promise<void> {
     }
   } finally { pollingJobs.delete(id); }
 }
+
+// 焦点离开表单后补上被推迟的重绘（focusout 时 activeElement 可能仍是旧节点，等一拍再判断）
+document.addEventListener('focusout', () => {
+  if (!deferredRender) return;
+  window.setTimeout(() => {
+    if (!deferredRender || editingFormControl()) return;
+    deferredRender = false;
+    render();
+  }, 0);
+});
 
 /** 取消任务：排队中的摘出队列，运行中的立刻中断（当前阶段终止，结果不归档） */
 async function cancelJob(id: string): Promise<void> {
@@ -2749,7 +3304,9 @@ document.addEventListener('click', (event) => {
     state.quantTab = target.dataset.tab as 'overview' | 'swing' | 'backtest';
     render();
   }
-  else if (action === 'backtest-refresh') void loadBacktest(true);
+  else if (action === 'backtest-refresh') { void loadBacktest(true); void loadOpportunity(true); }
+  else if (action === 'stop-review-create' && target.dataset.code) void createStopReview(target.dataset.code);
+  else if (action === 'stop-review-close' && target.dataset.code) void closeStopReview(target.dataset.code, String(target.dataset.signature || ''));
   else if (action === 'conclusions-backfill') void backfillConclusions();
   else if (action === 'conclusions-export') void exportConclusions();
   else if (action === 'conclusions-import') openImportFilePicker();
@@ -2811,7 +3368,11 @@ document.addEventListener('click', (event) => {
   // ===== 悟道（v0.78.0）=====
   else if (action === 'dao-new') startNewDaoEntry();
   else if (action === 'dao-edit' && target.dataset.id) editDaoEntry(target.dataset.id);
-  else if (action === 'dao-cancel') { state.daoDraft = emptyDaoDraft(); state.daoNotice = ''; render(); }
+  else if (action === 'dao-cancel') { state.daoDraft = emptyDaoDraft(); state.daoDrafts = []; state.daoNotice = ''; render(); }
+  else if (action === 'dao-draft-remove' && target.dataset.index !== undefined) removeDaoDraft(Number(target.dataset.index));
+  else if (action === 'dao-draft-kind' && target.dataset.index !== undefined && target.dataset.kind) toggleDaoDraftKind(Number(target.dataset.index), target.dataset.kind);
+  else if (action === 'dao-draft-tag' && target.dataset.index !== undefined && target.dataset.tag) toggleDaoDraftTag(Number(target.dataset.index), target.dataset.tag as DaoRole);
+  else if (action === 'dao-draft-confirm' && target.dataset.index !== undefined) void confirmDaoDraft(Number(target.dataset.index));
   else if (action === 'dao-save') void saveDaoEntry();
   else if (action === 'dao-delete' && target.dataset.id) void removeDaoEntry(target.dataset.id);
   else if (action === 'dao-kind' && target.dataset.kind) {
@@ -2849,17 +3410,24 @@ document.addEventListener('click', (event) => {
   }
   else if (action === 'goto-runs') gotoTaskSection('runs-panel');
   else if (action === 'goto-jobs') gotoTaskSection('jobs-panel');
+  else if (action === 'wechat-collect') void collectWechat();
+  else if (action === 'wechat-day' && target.dataset.date) void loadWechat(true, target.dataset.date);
+  else if (action === 'wechat-summary') void generateWechatSummary(true);
   else if (action === 'refresh') void refreshAll();
   else if (action === 'select-code' && target.dataset.code) void selectCode(target.dataset.code);
   else if (action === 'open-run' && target.dataset.id !== undefined) openRun(target.dataset.id);
   else if (action === 'open-report-id' && target.dataset.id !== undefined) openReportById(target.dataset.id);
+  else if (action === 'open-report-path' && target.dataset.path) void openReport(target.dataset.path, []);
   else if (action === 'open-job-report' && target.dataset.id) openJobReport(target.dataset.id);
   else if (action === 'start-template' && target.dataset.id) void startTemplate(target.dataset.id);
   else if (action === 'template-move' && target.dataset.id) moveTemplate(target.dataset.id, Number(target.dataset.dir || 0));
   else if (action === 'refresh-jobs') void loadJobs();
   else if (action === 'cancel-job' && target.dataset.id) void cancelJob(target.dataset.id);
-  else if (action === 'clear-run-filters') { state.runQuery = ''; state.runMode = 'all'; state.runStatus = 'all'; state.runHideBackfill = false; render(); }
+  else if (action === 'clear-run-filters') { state.runQuery = ''; state.runTaskType = 'all'; state.runStatus = 'all'; state.runHideBackfill = false; render(); }
   else if (action === 'save-model-settings') void saveModelSettings();
+  else if (action === 'regen-recommendations') void regenerateRecommendations();
+  else if (action === 'apply-role-rec' && target.dataset.code) applyRoleRecommendation(target.dataset.code);
+  else if (action === 'apply-template-rec' && target.dataset.template) applyTemplateRecommendation(target.dataset.template);
   else if (action === 'refresh-holdings') void loadHoldings(true);
   else if (action === 'edit-holdings') void editCurrentHoldings(target.dataset.code || '');
   else if (action === 'add-manual-position') void addManualPosition();
@@ -2880,9 +3448,27 @@ document.addEventListener('click', (event) => {
   else if (action === 'watch-daily-run') void runWatchDaily();
   else if (action === 'toggle-notify') void toggleSystemNotify();
   else if (action === 'watch-alerts-read') void markAlertsRead();
+  else if (action === 'decision-refresh') void loadDecisions();
+  // 展开态存状态而不是原生 details：轮询重绘会替换整页 DOM，details 的 open 会丢
+  else if (action === 'decision-toggle-expanded') { state.decisionsExpanded = !state.decisionsExpanded; render(); }
+  else if (action === 'decision-toggle-handled') { state.decisionsHandledOpen = !state.decisionsHandledOpen; render(); }
+  else if (action === 'decision-confirm' && target.dataset.code && target.dataset.signature && target.dataset.decision) {
+    void confirmDecision(target.dataset.code, target.dataset.signature, target.dataset.decision,
+      state.decisionReasons[target.dataset.code + '|' + target.dataset.signature] || '');
+  }
   else if (action === 'watch-toggle-edit') { state.watchEditOpen = !state.watchEditOpen; render(); }
+  // 对照块只负责把研究建议摆出来；点「复核规则」只是打开既有表单，未保存前不改任何提醒
+  else if (action === 'watch-open-edit') { state.watchEditOpen = true; render(); }
+  // 应用提案：只把研究价回填进表单并打开编辑态，一个请求都不发；落盘仍要用户点「保存监控规则」
+  else if (action === 'watch-apply-proposal' && target.dataset.code) void applyProposal(target.dataset.code);
   else if (action === 'watch-save' && target.dataset.code) void saveWatchItem(target.dataset.code);
   else if (action === 'watch-create' && target.dataset.code) void createWatch(target.dataset.code);
+  else if (action === 'watch-remove' && target.dataset.code) void removeWatchItems([target.dataset.code]);
+  else if (action === 'watch-remove-stale') {
+    void removeWatchItems((state.watchlist?.items || [])
+      .filter((it) => it.state === '观察' && (it.monitor?.stale?.length || 0) > 0)
+      .map((it) => it.code));
+  }
   else if (action === 'quick-check' && target.dataset.code) void runQuickCheck(target.dataset.code);
   else if (action === 'watch-dist-mode' && target.dataset.mode) {
     state.watchDistMode = target.dataset.mode === 'stop' ? 'stop' : 'target';
@@ -2960,7 +3546,26 @@ document.addEventListener('input', (event) => {
   else if (target.dataset.field === 'run-query') { state.runQuery = target.value; render(); }
   else if (target.dataset.field === 'ask-query') { state.askQuery = target.value; render(); }
   else if (target.dataset.field === 'ask-input') { state.askDraft = target.value; }
+  else if (target.dataset.field === 'decision-reason' && target.dataset.code !== undefined && target.dataset.signature !== undefined) {
+    // 只改状态不重绘：整页重绘会把光标顶掉，理由在下一次轮询重绘时按状态回填
+    state.decisionReasons[target.dataset.code + '|' + target.dataset.signature] = target.value;
+  }
+  else if (target.dataset.stopReviewField && target.dataset.code) {
+    // 同理由：只写状态不重绘，避免光标被轮询重绘顶掉
+    const key = target.dataset.code;
+    const draft = state.stopReviewDrafts[key] || (state.stopReviewDrafts[key] = {});
+    const field = target.dataset.stopReviewField;
+    if (field === 'reason' || field === 'newInvalidCondition' || field === 'reviewUntil') draft[field] = target.value;
+  }
   else if (target.dataset.field === 'dao-query') { state.daoQuery = target.value; render(); }
+  else if (target.dataset.field === 'dao-draft-title' && target.dataset.index !== undefined) {
+    const draft = state.daoDrafts[Number(target.dataset.index)];
+    if (draft) draft.title = target.value;
+  }
+  else if (target.dataset.field === 'dao-draft-body' && target.dataset.index !== undefined) {
+    const draft = state.daoDrafts[Number(target.dataset.index)];
+    if (draft) draft.body = target.value;
+  }
   else if (target.dataset.field === 'dao-title') { state.daoDraft.title = target.value; }
   else if (target.dataset.field === 'dao-body') {
     state.daoDraft.body = target.value;
@@ -2986,25 +3591,15 @@ document.addEventListener('input', (event) => {
 
 
 /**
- * 重绘后恢复焦点与光标位置（v0.73.0）
+ * 重绘后恢复焦点与光标位置（v0.73.0；v0.87.1 修「焦点跳到下一张卡」）
  *
  * 根因：中文输入法每次 compositionend 都会走一次整页 render()，输入框 DOM 节点被整体替换，
  * 于是「打完一段字光标就没了，要继续输入得再点一下」。这不是某个页面的问题，是所有输入框的共性。
  *
  * 做法：重绘前记下当前焦点元素的定位标识与选区，重绘后按同一标识找回来并复位选区。
+ * 标识由 describeFocus 生成，它会把 code / signature / index 一起带上——同一个 data-field
+ * 在多张卡里重复时，只按 field 找会命中第一张，焦点就跳到别的卡上。
  */
-function describeFocus(el: Element | null): string | null {
-  if (!(el instanceof HTMLElement) || !el.dataset) return null;
-  if (el.dataset.field) return `[data-field="${el.dataset.field}"]`;
-  if (el.dataset.templateId && el.dataset.draft) {
-    return `[data-template-id="${el.dataset.templateId}"][data-draft="${el.dataset.draft}"]`;
-  }
-  if (el.dataset.positionIndex !== undefined && el.dataset.positionField) {
-    return `[data-position-index="${el.dataset.positionIndex}"][data-position-field="${el.dataset.positionField}"]`;
-  }
-  if (el.dataset.accountField) return `[data-account-field="${el.dataset.accountField}"]`;
-  return null;
-}
 
 function renderPreservingFocus(): void {
   const active = document.activeElement;
@@ -3048,10 +3643,8 @@ document.addEventListener('change', (event) => {
     return;
   }
   // 悟道：人格切换只影响下一轮，历史对话保留
-  if (target instanceof HTMLSelectElement && target.dataset.field === 'dao-persona') {
-    state.daoPersona = target.value;
-    persistDaoThread(state.daoPersona, state.daoThread);
-    render();
+  if (target instanceof HTMLSelectElement && target.dataset.field === 'wechat-summary-model') {
+    void saveWechatSummaryModel(target.value);
     return;
   }
   if (target instanceof HTMLInputElement && target.dataset.holdingsFile) {
@@ -3155,7 +3748,7 @@ document.addEventListener('change', (event) => {
     state.modelTemplatePresets[target.dataset.templatePreset] = target.value;
     render();
   }
-  else if (target.dataset.field === 'run-mode') { state.runMode = target.value; render(); }
+  else if (target.dataset.field === 'run-task-type') { state.runTaskType = target.value; render(); }
   else if (target.dataset.field === 'run-status') { state.runStatus = target.value as typeof state.runStatus; render(); }
 });
 
@@ -3308,7 +3901,7 @@ state.lastRefreshAt = readLastRefreshAt();
 })();
 render();
 if (state.view === 'dao' && !state.daoStats && !state.daoLoading) void loadDao();
-const bootLoaded = Promise.all([loadIndex(), loadHoldings(), loadJobs(), loadWatchlist(), loadWatchDaily(), loadAskStocks(), loadLiveWatch(true)]);
+const bootLoaded = Promise.all([loadIndex(), loadHoldings(), loadJobs(), loadWatchlist(), loadWatchDaily(), loadAskStocks(), loadLiveWatch(true), loadDecisions(), loadStopReviews(true)]);
 // 更新检测（v0.51.0）：启动时静默查一次，有新版只在左上角挂红点；
 // 首次见到某个新版本会弹一次询问，之后交给用户自己点「检测更新」。
 void bootUpdateCheck();

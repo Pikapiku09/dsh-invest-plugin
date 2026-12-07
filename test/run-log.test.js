@@ -153,3 +153,26 @@ test('运行日志清理：重复补写行被合并，与真实埋点同秒的�
   assert.equal(lines.filter((line) => line.recovered).length, 1)
   assert.equal(lines.find((line) => line.recovered).reportPath, primary, '重复时应保留 reports/ 下的主报告')
 })
+
+test('运行日志：直接调用（无模板任务）时预埋字段为 null', async () => {
+  resetState()
+  await run({ mode: '个股', question: '预埋字段检查', roles: ['深度'] })
+  const rec = JSON.parse(fs.readFileSync(runsLog, 'utf8').split('\n').filter(Boolean)[0])
+  assert.equal(rec.templateId, null)
+  assert.equal(rec.templateName, null)
+  assert.equal(rec.roles, null)
+})
+
+test('运行日志：模板任务带上 templateId / templateName / roles', async () => {
+  resetState()
+  const created = await call('POST', '/dsh-invest/api/run', { templateId: 'stock-quick', code: '600519' })
+  assert.equal(created.status, 202, JSON.stringify(created.json))
+  const jobId = created.json.jobId
+  // 不等排队执行（桩环境未必能跑完 job）：用同一个 callId 直接跑一次工具，jobStore 里已有模板信息
+  await run({ mode: '个股', question: '模板预埋检查', roles: ['深度', '总判断'] }, jobId)
+  const rec = fs.readFileSync(runsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.callId === jobId)
+  assert.ok(rec, '应以 callId=' + jobId + ' 写入运行日志')
+  assert.equal(rec.templateId, 'stock-quick')
+  assert.equal(rec.templateName, '个股快诊')
+  assert.deepEqual(rec.roles, ['深度', '总判断'])
+})

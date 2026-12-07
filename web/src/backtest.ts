@@ -12,6 +12,7 @@
 // 避免「1 条里对 1 条 = 100%」被误读成「这个角色很准」。
 import { emptyState, errorState, pageHeader, sectionHeading, skeletonPage, stanceBadge, statCard } from './components';
 import { renderShadowTrades } from './shadow-trades';
+import { renderOpportunityCost } from './p2-view';
 import { escapeHtml, formatDateTime, truncate } from './format';
 import { icon } from './icons';
 import type { AppState } from './state';
@@ -241,5 +242,6 @@ export function renderBacktest(state: AppState): string {
     + groupTable('按立场', '观察类样本最多但不计命中率，可看它们的后续走势', data.byStance, '立场')
     + groupTable('按月份', '同一个月内市场环境相近，命中率会同步漂移', data.byMonth, '月份')
     + detailTable(data.rows)
-    + renderShadowTrades(state);
+    + renderShadowTrades(state)
+    + renderOpportunityCost(state.opportunity, { loading: state.opportunityLoading, error: state.opportunityError });
 }

@@ -232,8 +232,10 @@ async function main() {
   const argv = process.argv.slice(2)
   const noCache = argv.includes('--no-cache')
   const raw = argv.filter((a) => !a.startsWith('--'))
-  if (raw.length < 2) die('用法: node compare_pack.js <code> <code> [code]（2–3 只）')
-  if (raw.length > MAX_STOCKS) die('最多对比 ' + MAX_STOCKS + ' 只，收到 ' + raw.length + ' 只')
+  const maxArg = argv.find((a) => a.startsWith('--max='))
+  const maxStocks = maxArg ? Math.max(2, Math.min(8, Number(maxArg.slice(6)) || 3)) : MAX_STOCKS
+  if (raw.length < 2) die('用法: node compare_pack.js <code> <code> [code...] [--max=N]（默认 2–3 只，--max 最多 8）')
+  if (raw.length > maxStocks) die('最多对比 ' + maxStocks + ' 只，收到 ' + raw.length + ' 只')
   const codes = []
   for (const a of raw) {
     const c = guessSuffix(a)

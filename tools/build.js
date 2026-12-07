@@ -23,6 +23,8 @@ function stripCjsExport(source, label) {
 
 const pure = fs.readFileSync(path.join(root, 'src', 'lib', 'pure.js'), 'utf8')
 const routes = fs.readFileSync(path.join(root, 'src', 'lib', 'routes.js'), 'utf8')
+// 推荐引擎只服务 Web 设置页（/model-settings），不进 invest_run 工具本体，因此只转 ESM、不内联 dist
+const recommendations = fs.readFileSync(path.join(root, 'src', 'lib', 'recommendations.js'), 'utf8')
 
 const pureCore = stripCjsExport(pure, 'src/lib/pure.js')
 
@@ -32,7 +34,7 @@ const routesCore = stripCjsExport(routes, 'src/lib/routes.js')
 // 2026-11-11：banner 去掉"生成时间"——时间戳会让每次构建的 dist 都变化，
 // 导致 `git diff --exit-code` 永远失败、无法在 CI 里校验构建产物是否最新。
 // 构建应当可重复：同样的 src 产出同样的字节。
-const banner = '// 本文件由 tools/build.js 自动生成（node tools/build.js），请勿手动修改\n// 用法：将本文件内容作为 cordis_define 的 code.host 函数体\n'
+const banner = '// 本文件由 tools/build.js 自动生成（node tools/build.js），请勿手动修改\n// 用法：将本文件内容作为 cordis_define 的 code.host 函数体\n// 定位：动态插件形态只做「研究 + 结论落库」，不含工作台、不做标的档案同步；\n// 档案同步与分批股数校验只在常规插件（packages/dsh-invest）里，两条路的结论行口径一致。\n'
 
 // ---- 1) dist：动态插件形态 ----
 const hostBody = banner + '\nconst PROMPTS = ' + JSON.stringify(prompts, null, 2) + ';\n\n' +
@@ -74,13 +76,28 @@ const routesEsm = '// 由 src/lib/routes.js 转换（CommonJS → ESM），与 d
   toEsm(routes, 'src/lib/routes.js')
 fs.writeFileSync(path.join(root, 'packages', 'dsh-invest', 'lib', 'routes.js'), routesEsm)
 
-console.log('build ok -> dist/invest-run.host.js, dist/invest-run.client.js, packages/dsh-invest/lib/{prompts,pure,routes}.js')
+const recEsm = '// 由 src/lib/recommendations.js 转换（CommonJS → ESM），与 src 同源\n' +
+  toEsm(recommendations, 'src/lib/recommendations.js')
+fs.writeFileSync(path.join(root, 'packages', 'dsh-invest', 'lib', 'recommendations.js'), recEsm)
 
-// ---- 运行时脚本部署（v0.42.0 起）----
-// stockchart.js / fetch_pack.js 由本仓库托管（唯一事实来源），提示词按
-// {{BASE_DIR}}/scripts/<name> 调用；构建时同步到工作区，避免仓库副本与工作区副本漂移。
+console.log('build ok -> dist/invest-run.host.js, dist/invest-run.client.js, packages/dsh-invest/lib/{prompts,pure,routes,recommendations}.js')
+
+// ---- 运行时脚本部署（v0.42.0 起；v0.88.2 起带上 Python 取数脚本）----
+// stockchart.js / fetch_pack.js / tushare_query.py / realtime_quote.py / holdings.py / chart.py / viz.js / compare_pack.js
+// 由本仓库托管（唯一事实来源），提示词按 {{BASE_DIR}}/scripts/<name> 调用；构建时同步到包内与工作区，
+// 避免仓库副本与工作区副本漂移。插件启动时还会把包内副本补写到 BASE_DIR/scripts（换机安装也能取数）。
 // 工作区目录不存在时静默跳过（例如 CI 环境）。
-const DEPLOY_SCRIPTS = ['stockchart.js', 'fetch_pack.js']
+const DEPLOY_SCRIPTS = ['stockchart.js', 'fetch_pack.js', 'tushare_query.py', 'realtime_quote.py', 'holdings.py', 'chart.py', 'viz.js', 'compare_pack.js']
+try {
+  const pkgScripts = path.join(root, 'packages', 'dsh-invest', 'scripts')
+  fs.mkdirSync(pkgScripts, { recursive: true })
+  for (const name of DEPLOY_SCRIPTS) {
+    const from = path.join(root, 'scripts', name)
+    if (fs.existsSync(from)) fs.copyFileSync(from, path.join(pkgScripts, name))
+  }
+} catch (e) {
+  console.warn('[打包] 运行时脚本复制失败（不影响构建）: ' + e.message)
+}
 try {
   const baseDir = process.env.DSH_INVEST_BASE_DIR || 'E:/Dsh_WorkSapce/Dify_Agents'
   if (fs.existsSync(baseDir)) {

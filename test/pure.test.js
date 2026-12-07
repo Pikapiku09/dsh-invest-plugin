@@ -129,8 +129,18 @@ test('isLoopbackRequest：loopback 无 origin 放行', () => {
   assert.equal(isLoopbackRequest(req), true)
 })
 
-test('isLoopbackRequest：非 loopback 拒绝', () => {
-  const req = { socket: { remoteAddress: '192.168.1.5' }, headers: { host: '127.0.0.1:3080' } }
+test('isLoopbackRequest：公网来源拒绝', () => {
+  const req = { socket: { remoteAddress: '203.0.113.5' }, headers: { host: '127.0.0.1:3080' } }
+  assert.equal(isLoopbackRequest(req), false)
+})
+
+test('isLoopbackRequest：同网段私有地址放行（手机访问工作台）', () => {
+  const req = { socket: { remoteAddress: '192.168.1.5' }, headers: { host: '192.168.1.115:3080' } }
+  assert.equal(isLoopbackRequest(req), true)
+})
+
+test('isLoopbackRequest：私有来源但 Host 是公网域名拒绝（防 DNS rebinding）', () => {
+  const req = { socket: { remoteAddress: '192.168.1.5' }, headers: { host: 'evil.example.com' } }
   assert.equal(isLoopbackRequest(req), false)
 })
 

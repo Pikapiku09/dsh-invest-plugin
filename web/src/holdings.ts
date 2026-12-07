@@ -272,8 +272,12 @@ export interface PreparedScreenshot {
   finalBytes: number;
 }
 
+// 后端视觉模型只认这三种；iPhone 相册直出是 HEIC，体积可能很小但原样透传会被拒，
+// 所以「体积够小」只是必要条件，还必须 mime 在白名单内才允许直接上传。
+const SCREENSHOT_SAFE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
 export async function prepareScreenshotForUpload(file: File): Promise<PreparedScreenshot> {
-  if (file.size <= SCREENSHOT_TARGET_BYTES) {
+  if (file.size <= SCREENSHOT_TARGET_BYTES && SCREENSHOT_SAFE_MIME.has(file.type)) {
     return { base64: await fileToBase64(file), mimeType: file.type, compressed: false, originalBytes: file.size, finalBytes: file.size };
   }
   const bitmap = await createImageBitmap(file);
@@ -420,7 +424,7 @@ function importSources(state: AppState): string {
      <div class="source-grid">
        <article class="source-card"><div class="source-card-head"><span class="source-icon">${icon('image', 19)}</span><div><h3>截图上传</h3><p>支持 PNG / JPEG / WebP，提交后由后端识别。</p></div></div>
          ${analysisBusy ? `<div class="inline-warning">${icon('alert', 15)}分析任务进行中，模型暂不可用，请稍后再导入截图</div>` : ''}
-         <label class="button button-secondary source-upload ${busy || analysisBusy ? 'is-disabled' : ''}">${state.holdingsImporting === 'screenshot' ? '<span class="spinner"></span>正在识别' : `${icon('upload', 14)}选择持仓截图`}<input type="file" data-holdings-file="screenshot" accept="image/png,image/jpeg,image/webp" ${busy || analysisBusy ? 'disabled' : ''} hidden /></label>
+         <label class="button button-secondary source-upload ${busy || analysisBusy ? 'is-disabled' : ''}">${state.holdingsImporting === 'screenshot' ? '<span class="spinner"></span>正在识别' : `${icon('upload', 14)}选择持仓截图`}<input type="file" data-holdings-file="screenshot" accept="image/*" ${busy || analysisBusy ? 'disabled' : ''} hidden /></label>
          <p class="field-help">识别可能需要 1–2 分钟，请勿重复提交；原图不留档，失败会显示后端具体原因。</p></article>
        <article class="source-card"><div class="source-card-head"><span class="source-icon">${icon('file', 19)}</span><div><h3>东财 CSV 上传</h3><p>上传交割单，后端按 GB18030 字节内容解析。</p></div></div>
          <label class="button button-secondary source-upload ${busy ? 'is-disabled' : ''}">${state.holdingsImporting === 'csv' ? '<span class="spinner"></span>正在解析' : `${icon('upload', 14)}选择东财 CSV`}<input type="file" data-holdings-file="csv" accept=".csv,text/csv" ${busy ? 'disabled' : ''} hidden /></label>
@@ -505,11 +509,35 @@ function draftReview(state: AppState): string {
    </section>`;
 }
 
+function themeExposurePanel(state: AppState): string {
+  const exp = state.holdingsThemes;
+  const note = '仅作展示：不参与选股、深度、总判断与任何买入闸门；改 themes.json 只影响这块显示。';
+  if (!exp) {
+    return `<section class="panel theme-exposure">${sectionHeading('主题集中度', note)}
+      <p class="field-help">集中度未获取（接口未响应或账本为空），刷新账本后重试。</p></section>`;
+  }
+  if (!exp.checked) {
+    return `<section class="panel theme-exposure">${sectionHeading('主题集中度', note)}
+      <p class="field-help">主题表缺失或为空（<span class="mono">${escapeHtml(exp.themes_file || '.dsh-invest/store/themes.json')}</span>），本次未校验——不要假定集中度合规。</p></section>`;
+  }
+  const rows = (exp.themes || []).filter((t) => t.codes.length);
+  const levelText = (level: string) => level === 'bad' ? '⚠ 超上限' : level === 'warn' ? '接近上限' : level === 'unknown' ? '未知' : '正常';
+  const body = rows.length
+    ? `<div class="table-scroll"><table class="data-table"><thead><tr><th>主题</th><th class="numeric">市值</th><th class="numeric">权重</th><th class="numeric">上限</th><th>状态</th><th>成分</th></tr></thead><tbody>${
+      rows.map((t) => `<tr><td>${escapeHtml(t.name)}</td><td class="numeric">${formatNumber(Math.round(t.mv))}</td><td class="numeric">${t.weight_pct === null ? '—' : escapeHtml(String(t.weight_pct) + '%')}</td><td class="numeric">${t.cap_pct === null ? '—' : escapeHtml(String(t.cap_pct) + '%')}</td><td>${levelText(t.level)}</td><td>${escapeHtml(t.codes.join(' / '))}</td></tr>`).join('')
+    }</tbody></table></div>`
+    : '<p class="field-help">当前没有归入主题的持仓。</p>';
+  const unclassified = (exp.unclassified || []).length
+    ? `<p class="field-help">未归入主题表 ${exp.unclassified.length} 只：${escapeHtml(exp.unclassified.join(' / '))}——实际集中度可能被低估。</p>`
+    : '';
+  return `<section class="panel theme-exposure">${sectionHeading('主题集中度', note)}${body}${unclassified}</section>`;
+}
+
 export function renderHoldings(state: AppState): string {
   // 加载中不再禁用：万一某次请求没回（服务重启中、连接半开），用户还能再点一次重试，
   // 而不是对着一个灰按钮无路可走（v0.55.1 死锁修复的一部分）
   const header = pageHeader('持仓工作区', '集中维护账户与持仓；市值／盈亏／权重按 成本·股数·现价 自动重算，权重＝市值÷账户总资产。所有来源都经过草稿、差异预览、人工确认后才写入。', `<button class="button button-secondary" data-action="refresh-holdings" ${state.holdingsConfirming ? 'disabled' : ''} title="${state.holdingsLoading ? '正在读取账本，点击可立即重试' : '重新读取账本（不改动任何数据）'}">${state.holdingsLoading ? '<span class="spinner"></span>刷新中…' : `${icon('refresh', 14)}刷新账本`}</button>`);
   if (state.holdingsDraftLoading && !state.holdingsDraft) return header + skeletonPage();
   if (state.holdingsDraft) return header + draftReview(state);
-  return header + renderRealPerformance(state) + currentSummary(state) + currentLedger(state) + importSources(state);
+  return header + renderRealPerformance(state) + currentSummary(state) + currentLedger(state) + themeExposurePanel(state) + importSources(state);
 }

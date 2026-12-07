@@ -131,3 +131,118 @@ test('持有结论写入价位做语义校验：非法值拒绝并留审计，�
   const lines = fs.readFileSync(conclusionsPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
   assert.equal(lines.filter((l) => l.code === '600011.SH').length, 2)
 })
+test('持有期结论的买区写进加仓区间，顺序异常只拒写并留审计', async () => {
+  fs.writeFileSync(watchlistPath, JSON.stringify({
+    version: 1, updated_at: new Date().toISOString(),
+    items: [{
+      code: '600011.SH', name: '华能国际', state: '持有',
+      watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: '', thesis: '', stance: '持有', target: 9.5, stop: 6.8, created_at: null, last_conclusion_ts: null },
+      position: { cost: 7.375, shares: 2500, stop: 7.5, target: 9.5, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+      monitor: { current_price: 7.79, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+    }],
+  }, null, 2), 'utf8')
+  try { fs.rmSync(conclusionsPath, { force: true }) } catch { /* ignore */ }
+
+  // 买区 7.0~7.2 低于清仓线 7.5：用户 2026-11-30 明确要求照常写入，不拿清仓线当门槛
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"600011.SH","stance":"持有","buy_low":7.0,"buy_high":7.2,"thesis":"回踩加仓","invalidate_if":"无"}')
+  await run({ mode: '个股', question: '华能国际回踩加仓位', roles: ['深度'] })
+  let it = findItem('600011.SH')
+  assert.equal(it.position.add_low, 7.0, '低于清仓线的加仓下沿也应写入')
+  assert.equal(it.position.add_high, 7.2)
+  assert.equal(it.state, '持有', '加仓区同步不得改变档案状态')
+
+  // 下沿 ≥ 上沿：拒写、保留原值、写一条 field=add 的审计
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"600011.SH","stance":"减仓","buy_low":7.4,"buy_high":7.1,"thesis":"区间写反","invalidate_if":"无"}')
+  await run({ mode: '个股', question: '华能国际加仓区复核', roles: ['深度'] })
+  it = findItem('600011.SH')
+  assert.equal(it.position.add_low, 7.0, '非法区间不得覆盖原值')
+  assert.equal(it.position.add_high, 7.2)
+  const ignored = (it.position.sync_ignored || []).filter((row) => row.field === 'add')
+  assert.equal(ignored.length, 1, '应留一条加仓区审计：' + JSON.stringify(it.position.sync_ignored))
+  assert.match(String(ignored[0].reason), /上沿/)
+})
+test('结论的技术依据随止盈止损写入，缺依据则清空不残留旧依据', async () => {
+  fs.writeFileSync(watchlistPath, JSON.stringify({
+    version: 1, updated_at: new Date().toISOString(),
+    items: [{
+      code: '601088.SH', name: '中国神华', state: '持有',
+      watch: { buy_low: null, buy_high: null, ideal_buy: null, buy_qty: null, invalidate_if: '', thesis: '', stance: '持有', target: 45, stop: 36, created_at: null, last_conclusion_ts: null },
+      position: { cost: 38.5, shares: 800, stop: 36, target: 45, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+      monitor: { current_price: 41, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+    }],
+  }, null, 2), 'utf8')
+  try { fs.rmSync(conclusionsPath, { force: true }) } catch { /* ignore */ }
+
+  // 结论带技术依据：价位与依据一起落库（界面拿它证明价位不是拍出来的）
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"601088.SH","stance":"持有","target":46.2,"stop":37.8,"target_basis":"前高 46.10 + 周线平台顶 46.30","stop_basis":"MA20 37.60 下方 0.5%","thesis":"依据随价位落库","invalidate_if":"无"}')
+  await run({ mode: '个股', question: '中国神华价位与依据', roles: ['深度'] })
+  let it = findItem('601088.SH')
+  assert.equal(it.position.target, 46.2)
+  assert.equal(it.position.target_basis, '前高 46.10 + 周线平台顶 46.30')
+  assert.equal(it.position.stop_basis, 'MA20 37.60 下方 0.5%')
+
+  // 下一轮只给价位不给依据：价位更新，止盈依据必须清空（旧依据描述的是旧价位）
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"601088.SH","stance":"持有","target":47.5,"thesis":"上调目标","invalidate_if":"无"}')
+  await run({ mode: '个股', question: '中国神华目标上调', roles: ['深度'] })
+  it = findItem('601088.SH')
+  assert.equal(it.position.target, 47.5)
+  assert.equal(it.position.target_basis, null, '未给依据不得沿用旧依据')
+  assert.equal(it.position.stop_basis, 'MA20 37.60 下方 0.5%', '本轮没碰止损，止损依据保持')
+})
+
+test('观察结论带上期限与触发条件，档案能直接回答「等什么、等到哪天」', async () => {
+  fs.writeFileSync(watchlistPath, JSON.stringify({ version: 1, updated_at: new Date().toISOString(), items: [] }, null, 2), 'utf8')
+  try { fs.rmSync(conclusionsPath, { force: true }) } catch { /* ignore */ }
+
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"002050.SZ","stance":"观望","watch_until":"2026-12-31","trigger":{"kind":"pullback_confirm","low":21.5,"high":22.2,"reference":21.3},"buy_low":21.5,"buy_high":22.2,"thesis":"等突破后回踩","invalidate_if":"放量跌破20"}')
+  const r = await run({ mode: '个股', question: '三花智控观察计划', roles: ['深度'] })
+  assert.ok(!r.error, String(r.error))
+
+  const it = findItem('002050.SZ')
+  assert.equal(it.state, '观察', '观望归一到观察态')
+  assert.equal(it.watch.watch_until, '2026-12-31')
+  assert.deepEqual(it.watch.trigger, { kind: 'pullback_confirm', low: 21.5, high: 22.2, reference: 21.3 })
+  assert.equal(it.watch.buy_low, 21.5)
+
+  // 结论库与档案同源：库里也是归一后的值
+  const line = fs.readFileSync(conclusionsPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))[0]
+  assert.equal(line.stance, '观察')
+  assert.equal(line.watch_until, '2026-12-31')
+  assert.equal(line.trigger.kind, 'pullback_confirm')
+})
+
+test('新一轮观察计划不带触发条件时，旧买区一并清空（避免按过期买区报警）', async () => {
+  fs.writeFileSync(watchlistPath, JSON.stringify({
+    version: 1, updated_at: new Date().toISOString(),
+    items: [{
+      code: '002050.SZ', name: '三花智控', state: '观察',
+      watch: { buy_low: 21.5, buy_high: 22.2, ideal_buy: null, buy_qty: 500, invalidate_if: '', thesis: '旧计划', stance: '观察', target: null, stop: null, watch_until: '2026-12-05', trigger: { kind: 'zone', low: 21.5, high: 22.2, reference: null }, created_at: null, last_conclusion_ts: null },
+      position: { cost: null, shares: null, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+      monitor: { current_price: 21.8, refreshed_at: null, dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+    }],
+  }, null, 2), 'utf8')
+  try { fs.rmSync(conclusionsPath, { force: true }) } catch { /* ignore */ }
+
+  // 只说「继续观察、暂不设价」：旧买区必须一起清掉，否则现价落进旧区间仍会天天发买入提醒
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"002050.SZ","stance":"观察","watch_until":"2026-12-31","thesis":"等三季报","invalidate_if":"放量跌破20"}')
+  await run({ mode: '个股', question: '三花智控继续观察', roles: ['深度'] })
+  const it = findItem('002050.SZ')
+  assert.equal(it.watch.buy_low, null, '无触发条件时旧买区下沿必须清空')
+  assert.equal(it.watch.buy_high, null, '无触发条件时旧买区上沿必须清空')
+  assert.equal(it.watch.trigger, null)
+  assert.equal(it.watch.watch_until, '2026-12-31')
+
+  // 有触发条件时，买区与触发区间一致
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"002050.SZ","stance":"观察","trigger":{"kind":"zone","low":20,"high":21},"thesis":"回踩买","invalidate_if":"跌破18"}')
+  await run({ mode: '个股', question: '三花智控回踩买点', roles: ['深度'] })
+  const it2 = findItem('002050.SZ')
+  assert.equal(it2.watch.buy_low, 20, '买区取 trigger 下沿')
+  assert.equal(it2.watch.buy_high, 21)
+})
