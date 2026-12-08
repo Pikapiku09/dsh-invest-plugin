@@ -35,7 +35,7 @@ import { APP_VERSION } from './version';
 import { handbookIndexForView, renderHandbookPanel } from './handbook';
 import { lastPromptedVersion, lastSeenVersion, markVersionPrompted, markVersionSeen, renderUpdateDialog, renderWhatsNew, shouldPromptUpdate, unseenReleases } from './whats-new';
 import { compareStockName } from './stock-index';
-import type { ConclusionRecord, HoldingPosition, HoldingsImportInput, Job, LiveWatchResponse, ModelSettingsSaveInput, SettlementRow, TaskTemplate, UpdateCheckResponse, WatchAlert, WorkbenchView, WatchlistUpdateInput, LedgerColKey, DaoRole } from './types';
+import type { ConclusionRecord, CompareResponse, HoldingPosition, HoldingsImportInput, Job, LiveWatchResponse, ModelSettingsSaveInput, SettlementRow, TaskTemplate, UpdateCheckResponse, WatchAlert, WorkbenchView, WatchlistUpdateInput, LedgerColKey, DaoRole } from './types';
 
 const viewElement = document.getElementById('view')!;
 const pollingJobs = new Set<string>();
@@ -2668,6 +2668,97 @@ function addToCompare(code: string): void {
   toast('已加入对比槽', 'info');
 }
 
+// ── 对比任务：切窗口/切面板都不丢 ───────────────────────────
+// 工作台是宿主主面板里的 iframe：切走时这块会被卸载，在途请求被掐断，
+// 而取数与模型那头其实还在跑——用户看到的就是「切一下对比就断了」。
+// 所以对比改成「后端登记任务 + 前端轮询」：任务号存 localStorage，
+// 页面重载或切回来之后接着取结果，任务在服务端一定会跑完。
+const COMPARE_JOB_KEY = 'dsh-invest.compareJob';
+const COMPARE_JOB_MAX_AGE_MS = 30 * 60 * 1000;
+
+type CompareJobMeta = { id: string; at: number; codes: string[]; withAnswer: boolean; follow: boolean; question: string };
+
+function saveCompareJob(meta: Omit<CompareJobMeta, 'at'>): void {
+  try { window.localStorage.setItem(COMPARE_JOB_KEY, JSON.stringify({ ...meta, at: Date.now() })); } catch { /* 隐私模式写不进，就当没存 */ }
+}
+
+function clearCompareJob(): void {
+  try { window.localStorage.removeItem(COMPARE_JOB_KEY); } catch { /* 同上 */ }
+}
+
+function readCompareJob(): CompareJobMeta | null {
+  try {
+    const raw = window.localStorage.getItem(COMPARE_JOB_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CompareJobMeta>;
+    const id = typeof parsed?.id === 'string' ? parsed.id : '';
+    const at = Number(parsed?.at) || 0;
+    // 太老的任务不必再追：后端只保留 30 分钟，追回来也没意义
+    if (!id || !at || Date.now() - at > COMPARE_JOB_MAX_AGE_MS) { clearCompareJob(); return null; }
+    return {
+      id, at,
+      codes: Array.isArray(parsed?.codes) ? parsed.codes.map((c) => String(c)) : [],
+      withAnswer: parsed?.withAnswer !== false,
+      follow: parsed?.follow === true,
+      question: typeof parsed?.question === 'string' ? parsed.question : '',
+    };
+  } catch {
+    clearCompareJob();
+    return null;
+  }
+}
+
+/** 盯住一个对比任务直到出结果：1.2 秒一问，最长 15 分钟（服务端任务不会因为切走而中断） */
+async function waitCompareJob(jobId: string): Promise<CompareResponse> {
+  const deadline = Date.now() + 15 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await daoJobSleep(1200);
+    const job = await api.compareJob(jobId);
+    if (job.status === 'done' && job.result) return job.result;
+    if (job.status === 'error') throw new Error(job.error || '对比失败');
+  }
+  throw new Error('等太久了：对比可能还在跑，过一会儿回到这个页面再看。');
+}
+
+/** 页面重载/切回来之后，把上次没跑完的对比接回来 */
+async function resumeCompareJob(): Promise<void> {
+  if (state.compareLoading || state.compareSending) return;
+  const job = readCompareJob();
+  if (!job) return;
+  if (job.codes.length >= 2) {
+    state.compareA = job.codes[0];
+    state.compareB = job.codes[1];
+    saveComparePair(state.compareA, state.compareB);
+  }
+  state.askMode = 'compare';
+  if (job.follow) {
+    // 追问的提问原文随任务一起存着：重载后对话里补回这一问，答案回来时成对出现
+    if (!state.compareThread.some((turn) => turn.role === 'user' && turn.text === job.question)) {
+      state.compareThread = [...state.compareThread, { role: 'user', text: job.question, ts: Date.now() }];
+    }
+    state.compareSending = true;
+  } else {
+    state.compareLoading = true;
+  }
+  render();
+  try {
+    const result = await waitCompareJob(job.id);
+    clearCompareJob();
+    state.compareResult = result;
+    state.compareError = '';
+    if (job.follow) {
+      state.compareThread = [...state.compareThread, { role: 'assistant', text: result.answer || '（解释没出来：' + (result.answerError || '模型不可用') + '）', ts: Date.now() }];
+    }
+  } catch (error) {
+    clearCompareJob();
+    state.compareError = errorMessage(error);
+  } finally {
+    state.compareLoading = false;
+    state.compareSending = false;
+    render();
+  }
+}
+
 async function runCompare(withAnswer: boolean): Promise<void> {
   const codes = [state.compareA, state.compareB].filter(Boolean);
   if (codes.length < 2) { toast('先选两只标的再对比', 'error'); return; }
@@ -2678,13 +2769,15 @@ async function runCompare(withAnswer: boolean): Promise<void> {
   if (withAnswer) state.compareThread = [];
   render();
   try {
-    const result = await api.compare({
-      codes,
-      question: state.compareQuestion.trim() || undefined,
-      withAnswer,
-    });
+    // 只登记任务、不等结果：切窗口被卸载也不会把请求连同结果一起丢掉
+    const question = state.compareQuestion.trim() || undefined;
+    const started = await api.compareStart({ codes, question, withAnswer });
+    saveCompareJob({ id: started.jobId, codes, withAnswer, follow: false, question: question || '' });
+    const result = await waitCompareJob(started.jobId);
+    clearCompareJob();
     state.compareResult = result;
   } catch (error) {
+    clearCompareJob();
     state.compareError = errorMessage(error);
   } finally {
     state.compareLoading = false;
@@ -2704,10 +2797,16 @@ async function sendCompareFollow(): Promise<void> {
   state.compareSending = true;
   render();
   try {
-    const result = await api.compare({ codes, question: text, history, withAnswer: true });
+    // 追问同样走任务制：切走不会把这一问连同答案一起丢掉
+    const started = await api.compareStart({ codes, question: text, history, withAnswer: true });
+    saveCompareJob({ id: started.jobId, codes, withAnswer: true, follow: true, question: text });
+    const result = await waitCompareJob(started.jobId);
+    clearCompareJob();
     const answer = result.answer || '（解释没出来：' + (result.answerError || '模型不可用') + '）';
     state.compareThread = [...state.compareThread, { role: 'assistant', text: answer, ts: Date.now() }];
+    state.compareResult = result;
   } catch (error) {
+    clearCompareJob();
     state.compareThread = [...state.compareThread, { role: 'assistant', text: '追问失败：' + errorMessage(error), ts: Date.now() }];
   } finally {
     state.compareSending = false;
@@ -3909,6 +4008,8 @@ void bootUpdateCheck();
 void loadWhatsNew();
 // 上次没跑完的悟道对话：切走/刷新后回来接着取答案（v0.81.0）
 void resumeDaoJob();
+// 上次没跑完的对比：切窗口/切面板后回来接着取结果（任务在服务端跑完，不会中断）
+void resumeCompareJob();
 // 每天首次打开自动刷新（含现价与信号比对）
 void bootLoaded.then(() => autoDailyRefresh());
 // 页面跨天整晚开着由定时器触发；睡眠唤醒/切回标签页由可见性变化触发
@@ -3916,3 +4017,5 @@ window.setInterval(() => { void autoDailyRefresh(); }, 30 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void autoDailyRefresh(); });
 // 后台标签页的定时器会被节流，切回来时补一次「有没有算完的回答」
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void resumeDaoJob(); });
+// 同理：切回来时把没跑完的对比接回来
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void resumeCompareJob(); });

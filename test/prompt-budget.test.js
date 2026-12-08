@@ -48,5 +48,5 @@ test('总结提示词要求图表内联一次，不再要求删除图表清单',
   const s = prompts.P_SUMMARY
   assert.ok(s.includes('内联一次'), 'P_SUMMARY 应要求每张图内联一次')
   assert.ok(!s.includes('图表路径清单'), 'P_SUMMARY 不应再要求删除图表路径清单')
-  assert.ok(s.includes('1200 字'), '总结字数上限不变')
+  assert.ok(s.includes('3000 字'), '总结字数上限已按 2026-12-08 决定放宽到 3000 字')
 })

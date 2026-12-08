@@ -1725,6 +1725,12 @@ export interface CompareStock {
   stale: boolean;
   close: number | null;
   chg_pct: number | null;
+  /** 现价口径：盘中实时价可用时为实时价，否则等于 close（日线收盘）。权重/浮盈/赔率都按它算 */
+  price: number | null;
+  price_chg_pct: number | null;
+  /** 实时价的行情时间（腾讯原始串，如 20261125103000）；非实时时为该票 as-of */
+  price_time: string;
+  price_live: boolean;
   ma5: number | null; ma10: number | null; ma20: number | null; ma60: number | null;
   dist_ma20_pct: number | null;
   pct5: number | null; pct20: number | null; pct60: number | null;
@@ -1777,6 +1783,10 @@ export interface CompareResponse {
   question: string;
   answer: string | null;
   answerError: string | null;
+  /** model = 模型解释；rule = 模型没回来时的规则版解释；null = 本次没要解释（只看数据） */
+  answerSource: 'model' | 'rule' | null;
+  /** 图表：多标的对比柱图（code=null）+ 每只票 K 线；出图失败为空数组 */
+  charts: Array<{ type: string; path: string; code: string | null }>;
   error?: string;
 }
 

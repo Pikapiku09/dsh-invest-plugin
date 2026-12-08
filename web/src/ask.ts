@@ -284,10 +284,20 @@ function compareSlot(state: AppState, slot: 'a' | 'b'): string {
   </div>`;
 }
 
+/** 现价时点标签：实时价标「实时 MM-DD HH:MM」，否则标「收盘 YYYYMMDD」——数据滞后就必须写在脸上 */
+function priceTag(stock: CompareStock): string {
+  if (stock.price_live) {
+    const t = String(stock.price_time || '').replace(/\D/g, '');
+    if (t.length >= 12) return `实时 ${t.slice(4, 6)}-${t.slice(6, 8)} ${t.slice(8, 10)}:${t.slice(10, 12)}`;
+    return '实时';
+  }
+  return `收盘 ${String(stock.asof || '')}`;
+}
+
 function comparePlanCell(stock: CompareStock): string {
   const p = stock.plan;
   const rows = [
-    ['现价', cmpNum(stock.close, 3) + (stock.chg_pct === null ? '' : `（${stock.chg_pct > 0 ? '+' : ''}${cmpNum(stock.chg_pct, 2)}%）`)],
+    ['现价', `${cmpNum(stock.price, 3)}${stock.price_chg_pct === null || stock.price_chg_pct === undefined ? '' : `（${stock.price_chg_pct > 0 ? '+' : ''}${cmpNum(stock.price_chg_pct, 2)}%）`} · ${priceTag(stock)}`],
     ['生效止损', p.eff_stop === null ? '未设' : `${cmpNum(p.eff_stop, 3)} · ${p.eff_stop_src}`],
     ['目标价', p.target === null ? '未设（赔率不可算）' : cmpNum(p.target, 3)],
     ['赔率', p.odds === null ? '—' : `${cmpNum(p.odds, 2)}:1`],
@@ -341,8 +351,16 @@ function compareResultHtml(state: AppState, result: CompareResponse): string {
       </div>`
     : '<p class="compare-no-gate">没有触发硬约束；剩下的就是估值与节奏的取舍。</p>';
 
+  const charts = result.charts || [];
+  const chartsHtml = charts.length
+    ? `<div class="compare-charts">
+        <div class="compare-section-title">图表<span class="muted compact">（对比柱图 + 每只票 K 线，点图放大）</span></div>
+        <div class="compare-chart-grid">${charts.map((c) => `<figure class="compare-chart"><img class="report-chart" data-chart-path="${escapeHtml(c.path)}" data-chart-fresh="1" alt="${escapeHtml(c.code ? c.code + ' K 线' : '多标的对比')}" title="点击放大" loading="lazy" /><figcaption>${escapeHtml(c.code ? c.code + ' · K 线' : '多标的对比')}</figcaption></figure>`).join('')}</div>
+      </div>`
+    : '';
+
   const answer = result.answer
-    ? `<div class="compare-answer ask-markdown">${renderMarkdown(result.answer)}</div>`
+    ? `<div class="compare-answer ask-markdown">${result.answerSource === 'rule' ? `<p class="compare-answer-rule">${icon('alert', 15)}规则生成（模型未返回：${escapeHtml(result.answerError || '未知原因')}）</p>` : ''}${renderMarkdown(result.answer)}</div>`
     : `<div class="compare-answer-missing">${icon('alert', 15)}<div><strong>解释没出来</strong><p>${escapeHtml(result.answerError || '模型不可用')}。上面的事实表与规则判定仍然有效，可以先用它们做判断，或稍后重试。</p></div></div>`;
 
   const thread = state.compareThread.length
@@ -360,12 +378,14 @@ function compareResultHtml(state: AppState, result: CompareResponse): string {
     </div>
   </div>`;
 
-  const footer = `<p class="compare-foot">as-of ${escapeHtml(result.asof)} · 价格口径 ${result.price_basis === 'unadj' ? '不复权' : escapeHtml(result.price_basis)} · 数据源 Tushare ${escapeHtml(result.stocks[0]?.fina_end_date ? `（财务截止 ${result.stocks[0].fina_end_date}）` : '')}${result.warnings?.length ? ` · 注意：${escapeHtml(result.warnings.join('；'))}` : ''}</p>`;
+  const anyLive = stocks.some((s) => s.price_live);
+  const footer = `<p class="compare-foot">as-of ${escapeHtml(result.asof)} · 现价 ${anyLive ? '盘中实时（腾讯）' : '日线收盘'} · 价格口径 ${result.price_basis === 'unadj' ? '不复权' : escapeHtml(result.price_basis)} · 数据源 Tushare ${escapeHtml(result.stocks[0]?.fina_end_date ? `（财务截止 ${result.stocks[0].fina_end_date}）` : '')}${result.warnings?.length ? ` · 注意：${escapeHtml(result.warnings.join('；'))}` : ''}</p>`;
 
   return `${verdictCard}
     <div class="compare-plans">${stocks.map((s) => comparePlanCell(s)).join('')}</div>
     <div class="table-scroll compare-table-wrap"><table class="data-table compare-table"><thead>${head}</thead><tbody>${rows}</tbody></table></div>
     ${gateHtml}
+    ${chartsHtml}
     <div class="compare-section-title">让模型读一遍</div>
     ${answer}
     ${follow}

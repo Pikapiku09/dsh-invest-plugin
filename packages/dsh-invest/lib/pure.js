@@ -487,6 +487,88 @@ function isSafeServePath(p, root) {
   return s.length > 0 && !s.includes('..') && s.startsWith(String(root || ''))
 }
 
+// —— 对比页（v0.77.x）实时价选取 ——
+// 口径：只有「不早于该票 as-of 交易日」的实时价才允许覆盖收盘价。
+// 更旧、无时间、时间无法解析、价格非法、或不在本次对比里的票，一律丢弃——
+// 宁可退回日线收盘，也不能拿更旧的价格盖掉较新的收盘。
+// 时间串兼容腾讯的 20261125103000 与 2026-11-25 10:30:00 两种写法，取前 8 位数字比日期。
+function pickLiveQuotes(stocks, quotes) {
+  const out = {}
+  const list = Array.isArray(stocks) ? stocks : []
+  const qs = Array.isArray(quotes) ? quotes : []
+  const digits = (v) => String(v == null ? '' : v).replace(/\D/g, '')
+  for (const s of list) {
+    const code = String((s && s.code) || '')
+    const asof = digits((s && s.asof) || '').slice(0, 8)
+    const want = digits(code).slice(0, 6)
+    if (!code || asof.length !== 8 || want.length !== 6) continue
+    for (const q of qs) {
+      if (!q || digits(q.code).slice(0, 6) !== want) continue
+      const price = Number(q.price)
+      if (!Number.isFinite(price) || price <= 0) continue
+      const time = String(q.time == null ? '' : q.time)
+      const day = digits(time).slice(0, 8)
+      if (day.length !== 8 || day < asof) continue
+      const chg = (q.change_pct === null || q.change_pct === undefined || q.change_pct === '') ? null : Number(q.change_pct)
+      out[code] = { price, chg_pct: Number.isFinite(chg) ? chg : null, time }
+      break
+    }
+  }
+  return out
+}
+
+// 图表路径白名单：与 /api/dsh-invest/chart 同一口径（svg/png、拒绝 ..、必须落在 charts 目录内），
+// 供服务端在把脚本产出的图交给前端之前先过滤一遍。
+function isSafeChartPath(p, chartsDir) {
+  const norm = (v) => String(v == null ? '' : v).replace(/\\/g, '/')
+  const wanted = norm(p)
+  const dir = norm(chartsDir)
+  if (!wanted || !dir) return false
+  if (!/\.(svg|png)$/i.test(wanted)) return false
+  if (/(^|\/)\.\.(\/|$)/.test(wanted)) return false
+  return wanted.startsWith(dir.endsWith('/') ? dir : dir + '/')
+}
+
+// 规则版解释：模型超时/不可用时的兜底，保证「超时不等于没内容」。
+// 只用同口径事实与规则判定，不做任何模型推断；价格一律用对比页的现价口径。
+function buildCompareRuleAnswer(facts, reason) {
+  const f = facts || {}
+  const stocks = Array.isArray(f.stocks) ? f.stocks : []
+  const verdict = f.verdict || {}
+  const dims = Array.isArray(verdict.dims) ? verdict.dims : []
+  const gates = Array.isArray(verdict.gates) ? verdict.gates : []
+  const score = verdict.score || {}
+  const nameOf = (code) => {
+    const hit = stocks.find((x) => x && x.code === code)
+    return (hit && hit.name) || code || '不判'
+  }
+  const num = (v, d) => {
+    const n = Number(v)
+    if (v === null || v === undefined || !Number.isFinite(n)) return '—'
+    return n.toLocaleString('zh-CN', { minimumFractionDigits: d, maximumFractionDigits: d })
+  }
+  const hard = gates.filter((g) => g && g.level !== 'info')
+  const leader = stocks.slice().sort((a, b) => (score[b.code] || 0) - (score[a.code] || 0))[0]
+  const lines = []
+  lines.push('【规则版解释（模型未返回：' + String(reason || '未知原因') + '）】以下全部由同口径事实与规则直接生成，不含模型推断。')
+  lines.push('① 结论卡：' + (verdict.tied ? '六维打平' : (leader ? nameOf(leader.code) + ' 领先' : '无法判定'))
+    + '；' + (hard.length ? hard.length + ' 条硬约束需先处理' : '没有触发硬约束') + '。')
+  lines.push('② 维度胜负：' + (dims.length
+    ? dims.map((d) => ((d && d.label) || '—') + '→' + (d && d.winner ? nameOf(d.winner) : ((d && d.note) || '不判'))).join('；')
+    : '无') + '。')
+  if (hard.length) lines.push('③ 硬约束：' + hard.map((g) => '[' + g.rule + ']' + g.name + '：' + g.text).join(' / '))
+  lines.push((hard.length ? '④' : '③') + ' 计划：' + stocks.map((s) => {
+    const p = (s && s.plan) || {}
+    return (s && s.name) + ' 现价 ' + num(s && s.price, 3)
+      + '、止损 ' + (p.eff_stop === null || p.eff_stop === undefined ? '未设' : num(p.eff_stop, 3))
+      + '、目标 ' + (p.target === null || p.target === undefined ? '未设' : num(p.target, 3))
+      + '、赔率 ' + (p.odds === null || p.odds === undefined ? '—' : num(p.odds, 2) + ':1')
+  }).join('；') + '。')
+  lines.push((hard.length ? '⑤' : '④') + ' 失效条件：'
+    + stocks.map((s) => (s && s.name) + '：' + (((s && s.plan) || {}).invalidate_if || '未登记')).join('；') + '。')
+  return lines.join('\n')
+}
+
 // 语义化版本比较（v0.50.0）：a 比 b 新返回 1，相同 0，更旧 -1。忽略前缀 v 与 prerelease 后缀。
 // 只用于「有没有新版」判断，不参与任何依赖解析。
 // 注意：本函数必须留在 src/ 里 —— 曾经只存在于 lib/pure.js 的产品中，
@@ -812,4 +894,4 @@ function buildTechAppendix(outputs, summaryText) {
   return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', picked.join('\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
 }
 
-export { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths }
+export { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer }

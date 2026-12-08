@@ -220,9 +220,17 @@ export const api = {
   liveAsk: (input: { code?: string; question?: string }) =>
     postSlow<{ ok: boolean; answer?: string; error?: string; used?: number; cap?: number }>(`${BASE}/live-ask`, input, 120_000),
   // ===== 同口径对比（v0.77.0）=====
-  /** 取两组同口径事实；withAnswer=false 只出事实表（0 token），带 history 可继续追问 */
-  compare: (input: { codes: string[]; question?: string; history?: Array<{ role: 'user' | 'assistant'; text: string }>; withAnswer?: boolean }) =>
-    postSlow<CompareResponse>(`${BASE}/compare`, input, 180_000),
+  /**
+   * 只登记任务、不等结果：工作台是宿主面板里的 iframe，切窗口/切面板会被卸载，
+   * 在途请求被掐断。任务留在后端跑完，回来凭 jobId 取（与悟道对话同一口径）。
+   */
+  compareStart: (input: { codes: string[]; question?: string; history?: Array<{ role: 'user' | 'assistant'; text: string }>; withAnswer?: boolean }) =>
+    post<{ ok: boolean; jobId: string; status: string }>(`${BASE}/compare`, { ...input, async: true }),
+  /** 查一次对比任务：running / done / error */
+  compareJob: (id: string) =>
+    request<{ id: string; status: 'running' | 'done' | 'error'; elapsedMs?: number; error?: string; result?: CompareResponse }>(
+      `${BASE}/compare/job?id=${encodeURIComponent(id)}`, undefined, 15_000,
+    ),
   compareLog: () => request<{ ok: boolean; log: CompareLogItem[] }>(`${BASE}/compare`),
   // ===== 悟道（v0.78.0）=====
   /** 条目库：返回全部条目 + 统计（坏文件后端会降级成空库） */
