@@ -1272,7 +1272,13 @@ img.report-chart { cursor: zoom-in; }
 .compare-gate-name { flex: none; font-weight: 600; }
 .compare-gate-text { color: var(--text-2); word-break: break-word; }
 .compare-no-gate { margin: 0; color: var(--muted); font-size: 12.5px; }
+.compare-charts { display: grid; gap: 10px; }
+.compare-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.compare-chart { margin: 0; }
+.compare-chart .report-chart { margin: 0; }
+.compare-chart figcaption { margin-top: 4px; color: var(--muted); font-size: 11.5px; text-align: center; }
 .compare-answer { padding: 13px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.compare-answer-rule { display: flex; align-items: center; gap: 6px; margin: 0 0 9px; padding: 6px 10px; border: 1px solid rgba(217, 174, 100, .3); border-radius: 8px; background: rgba(217, 174, 100, .08); color: var(--amber); font-size: 12px; }
 .compare-answer-missing { display: flex; gap: 10px; padding: 12px 14px; border: 1px solid rgba(217, 174, 100, .3); border-radius: 10px; background: rgba(217, 174, 100, .08); color: var(--text-2); font-size: 12.5px; }
 .compare-answer-missing strong { display: block; margin-bottom: 3px; color: var(--amber); }
 .compare-answer-missing p { margin: 0; line-height: 1.65; }

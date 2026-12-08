@@ -58,6 +58,19 @@ function writeStub(payload) {
 }
 writeStub({ ok: true, asof: '20261124', stale_codes: [], warnings: [], stocks: STOCKS })
 
+// —— 实时价桩：本文件只验证「收盘口径」的事实层，实时价一律不给（quotes 为空），
+//    并且禁掉腾讯行情联网，避免本机没有 python 时 fetchQuotePrices 退化成真实网络请求。
+fs.writeFileSync(path.join(scripts, 'realtime_quote.py'), [
+  'import json',
+  'print(json.dumps({"ok": True, "source": "tencent", "quotes": []}, ensure_ascii=False))',
+].join('\n'), 'utf8')
+const realFetch = globalThis.fetch
+globalThis.fetch = async (url, init) => {
+  const u = String(url && url.url ? url.url : url)
+  if (u.includes('qt.gtimg.cn')) throw new Error('测试环境不联网')
+  return realFetch(url, init)
+}
+
 // —— 账本：总资产与现金用真值，账本里的 weight_pct 故意写成旧值 ——
 fs.writeFileSync(path.join(base, '.dsh-invest', '持仓.json'), JSON.stringify({
   version: 1,
@@ -198,12 +211,14 @@ test('POST：硬约束逐条报出（20% 上限 / 赔率 / 无目标价 / 止损
   assert.match((await call({ body: PAIR })).json.verdict.summary_hint, /硬约束/)
 })
 
-test('POST：模型不可用时仍返回完整事实表（降级不炸）', async () => {
+test('POST：模型不可用时仍返回完整事实表 + 规则版解释（降级不炸）', async () => {
   const r = await call({ body: { codes: ['000823.SZ', '002815.SZ'] } })
   assert.equal(r.status, 200)
   assert.equal(r.json.ok, true)
   assert.equal(r.json.stocks.length, 2, '事实表必须照常返回')
-  assert.equal(r.json.answer, null)
+  assert.equal(r.json.answerSource, 'rule', '模型没回来时由规则版解释兜底')
+  assert.ok(r.json.answer && r.json.answer.length > 40, '超时不等于没内容')
+  assert.match(r.json.answer, /规则版/)
   assert.ok(r.json.answerError, '要如实告诉前端解释为什么没出来')
   assert.equal(r.json.question.length > 0, true)
 })

@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
@@ -1779,6 +1779,8 @@ function apply(ctx, config) {
         price: Number.isFinite(price) ? price : null,
         prev_close: wNum(fld[4]),
         change_pct: wNum(fld[32]),
+        // fld[30] 是行情时间（形如 20261130102500）：对比页要靠它判断实时价是否比日线收盘新
+        time: fld[30] || "",
       })
     }
     return quotes
@@ -4992,6 +4994,56 @@ function apply(ctx, config) {
       })
     })
   }
+  // 出图：脚本自己取数并落 SVG 到 .dsh-invest/charts/，这里只负责跑、解析、按白名单过滤。
+  // 任何失败都退化成「没有图」，绝不让出图拖垮事实表。
+  const CHART_TIMEOUT_MS = 90000
+  const runChartScript = async (scriptPath, args) => {
+    const node = await resolveNode()
+    const { spawn } = await import("node:child_process")
+    return new Promise((resolve) => {
+      let settled = false
+      let child = null
+      let timer = null
+      const done = (v) => { if (settled) return; settled = true; if (timer) clearTimeout(timer); resolve(v) }
+      timer = setTimeout(() => { try { child && child.kill() } catch (e) { /* ignore */ } done([]) }, CHART_TIMEOUT_MS)
+      try {
+        child = spawn(node, [scriptPath, ...args], {
+          cwd: BASE_DIR, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+          env: Object.assign({}, process.env, { DSH_INVEST_BASE_DIR: BASE_DIR }),
+        })
+      } catch (e) { done([]); return }
+      const out = []
+      collectChunks(child.stdout, out)
+      collectChunks(child.stderr, [])
+      child.on("error", () => done([]))
+      child.on("close", (code) => {
+        if (code !== 0) { done([]); return }
+        const line = decodeChildStdout(Buffer.concat(out)).trim().split(/\r?\n/).filter((l) => l.trim()).pop() || ""
+        let data = null
+        try { data = JSON.parse(line) } catch (e) { data = null }
+        if (!data || data.ok !== true || !Array.isArray(data.charts)) { done([]); return }
+        done(data.charts
+          .map((c) => ({ type: String((c && c.type) || ""), path: String((c && c.svg) || "") }))
+          .filter((c) => c.path))
+      })
+    })
+  }
+  // 对比页的图：一张多标的对比柱图（viz.js 复用 compare_pack 的同一份缓存）+ 每只票一张 K 线
+  const buildCompareCharts = async (codes) => {
+    const list = Array.isArray(codes) ? codes : []
+    const jobs = [
+      runChartScript(BASE_DIR + "/scripts/viz.js", ["compare", ...list]).then((charts) => charts.map((c) => ({ type: c.type, path: c.path, code: null }))),
+      ...list.map((code) => runChartScript(BASE_DIR + "/scripts/stockchart.js", [code, "candle"]).then((charts) => charts.map((c) => ({ type: c.type, path: c.path, code })))),
+    ]
+    const all = (await Promise.all(jobs)).reduce((a, b) => a.concat(b), [])
+    const seen = new Set()
+    return all.filter((c) => {
+      if (!isSafeChartPath(c.path, CHARTS_DIR)) return false
+      if (seen.has(c.path)) return false
+      seen.add(c.path)
+      return true
+    })
+  }
   // 知识库摘录：只作模型背景，不进表格数字
   const compareKbExcerpt = async (code) => {
     let md = ""
@@ -5001,6 +5053,13 @@ function apply(ctx, config) {
   const compareFacts = async (rawCodes) => {
     const codes = compareCodes(rawCodes)
     const pack = await runComparePack(codes)
+    // 盘中实时价（腾讯）：只覆盖「现价/涨跌幅/权重/赔率」，技术指标仍用日线收盘，严禁混用。
+    // 取不到就退回日线收盘——实时价是加分项，绝不能因为它失败而让事实表出不来。
+    let liveByCode = {}
+    try {
+      const rt = await fetchQuotePrices(codes)
+      liveByCode = pickLiveQuotes(pack.stocks || [], rt && rt.quotes)
+    } catch (e) { liveByCode = {} }
     const wl = await readWatchlist()
     const items = Array.isArray(wl.items) ? wl.items : []
     const byCode = new Map()
@@ -5029,18 +5088,24 @@ function apply(ctx, config) {
       const led = heldMap.get(code) || null
       const c = concl[code] || null
       const close = liveNum(s.close)
+      // 现价口径：实时价可用且不比 as-of 旧就用实时价，否则用日线收盘
+      const live = liveByCode[code] || null
+      const price = live ? live.price : close
+      const priceChgPct = live ? live.chg_pct : liveNum(s.chg_pct)
+      const priceTime = live ? String(live.time || "") : String(s.asof || pack.asof || "")
+      const priceLive = Boolean(live)
       const shares = liveNum(led && led.shares)
       const cost = liveNum(led && led.cost)
-      const mv = (shares !== null && close !== null) ? shares * close : null
+      const mv = (shares !== null && price !== null) ? shares * price : null
       const weight = (mv !== null && totalAsset) ? liveRound(mv / totalAsset * 100, 2) : null
-      const pnlPct = (cost && close !== null) ? liveRound((close / cost - 1) * 100, 2) : null
+      const pnlPct = (cost && price !== null) ? liveRound((price / cost - 1) * 100, 2) : null
       const posStop = liveNum(pos.stop)
       const watchStop = liveNum(watch.stop)
       const effStop = posStop !== null ? posStop : watchStop
       const effStopSrc = posStop !== null ? "档案" : (watchStop !== null ? "失效价" : "—")
       const target = liveNum(pos.target) ?? liveNum(watch.target) ?? liveNum(c && c.target)
-      const odds = (target !== null && close !== null && effStop !== null && close > effStop)
-        ? liveRound((target - close) / (close - effStop), 2) : null
+      const odds = (target !== null && price !== null && effStop !== null && price > effStop)
+        ? liveRound((target - price) / (price - effStop), 2) : null
       const conclStop = liveNum(c && c.stop)
       let stopConflict = false
       let stopConflictNote = ""
@@ -5058,7 +5123,8 @@ function apply(ctx, config) {
         code, name: s.name || (it && it.name) || code,
         industry: s.industry || "", market: s.market || "", list_date: s.list_date || "",
         asof: s.asof || pack.asof, stale: !!s.stale,
-        close, chg_pct: s.chg_pct, ma5: s.ma5, ma10: s.ma10, ma20: s.ma20, ma60: s.ma60,
+        close, chg_pct: s.chg_pct,
+        price, price_chg_pct: priceChgPct, price_time: priceTime, price_live: priceLive, ma5: s.ma5, ma10: s.ma10, ma20: s.ma20, ma60: s.ma60,
         dist_ma20_pct: s.dist_ma20_pct, pct5: s.pct5, pct20: s.pct20, pct60: s.pct60,
         hi250: s.hi250, lo250: s.lo250, drawdown_pct: s.drawdown_pct,
         pe: s.pe, pe_ttm: s.pe_ttm, pb: s.pb, total_mv_yi: s.total_mv_yi, circ_mv_yi: s.circ_mv_yi,
@@ -5155,6 +5221,44 @@ function apply(ctx, config) {
       warnings: (pack.warnings || []),
     }
   }
+  // ===== 对比任务（异步）=====
+  // 工作台是宿主主面板里的 iframe：切窗口/切面板时这块会被卸载，在途的 fetch 随之被掐断，
+  // 而取数与模型那头其实还在跑——用户看到的就是「切一下对比就断了」。
+  // 所以对比也改成「先登记任务、再回来取结果」：任务在服务端跑完，切走再回来结果还在。
+  const COMPARE_JOBS = new Map()
+  const COMPARE_JOB_KEEP_MS = 30 * 60 * 1000
+  const COMPARE_JOB_KEEP_MAX = 20
+
+  const pruneCompareJobs = () => {
+    const now = Date.now()
+    for (const [id, job] of COMPARE_JOBS) {
+      if (job.status !== "running" && now - (job.finishedAt || job.startedAt) > COMPARE_JOB_KEEP_MS) COMPARE_JOBS.delete(id)
+    }
+    if (COMPARE_JOBS.size <= COMPARE_JOB_KEEP_MAX) return
+    const done = [...COMPARE_JOBS.entries()]
+      .filter(([, job]) => job.status !== "running")
+      .sort((a, b) => a[1].startedAt - b[1].startedAt)
+    for (const [id] of done.slice(0, COMPARE_JOBS.size - COMPARE_JOB_KEEP_MAX)) COMPARE_JOBS.delete(id)
+  }
+
+  const compareJobView = (job) => (job.status === "running"
+    ? { id: job.id, status: "running", elapsedMs: Date.now() - job.startedAt }
+    : { id: job.id, status: job.status, elapsedMs: job.elapsedMs, error: job.error, result: job.result })
+
+  /** 起一个后台对比任务：立刻返回任务本身，结果算完后写回 job */
+  const startCompareJob = (body) => {
+    pruneCompareJobs()
+    const id = "cmp_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
+    const job = { id, status: "running", startedAt: Date.now(), finishedAt: 0, result: null, error: "", elapsedMs: 0 }
+    COMPARE_JOBS.set(id, job)
+    Promise.resolve()
+      .then(() => compareAsk(body))
+      .then((result) => { job.status = "done"; job.result = result; job.elapsedMs = Date.now() - job.startedAt })
+      .catch((error) => { job.status = "error"; job.error = String((error && error.message) || error).slice(0, 300); job.elapsedMs = Date.now() - job.startedAt })
+      .then(() => { job.finishedAt = Date.now() })
+    return job
+  }
+
   const appendCompareLog = async (rec) => {
     try {
       const fs = hostService(ctx, "fs")
@@ -5182,6 +5286,7 @@ function apply(ctx, config) {
   }
   const compareBrief = (s) => ({
     code: s.code, name: s.name, industry: s.industry,
+    price: s.price, price_chg_pct: s.price_chg_pct, price_live: s.price_live, price_time: s.price_time,
     close: s.close, chg_pct: s.chg_pct,
     ma5: s.ma5, ma10: s.ma10, ma20: s.ma20, ma60: s.ma60, dist_ma20_pct: s.dist_ma20_pct,
     pct5: s.pct5, pct20: s.pct20, pct60: s.pct60, drawdown_250d_pct: s.drawdown_pct,
@@ -5195,17 +5300,25 @@ function apply(ctx, config) {
       target: s.plan.target, odds: s.plan.odds, stance: s.plan.stance, invalidate_if: s.plan.invalidate_if,
     },
   })
+  // 解释超时：默认 240 秒（原来 120 秒，模型一慢就整段丢弃）；可用 DSH_INVEST_COMPARE_TIMEOUT_MS 覆盖
+  const compareTimeoutMs = () => {
+    const v = Number(process.env.DSH_INVEST_COMPARE_TIMEOUT_MS)
+    return Number.isFinite(v) && v > 0 ? v : 240000
+  }
   const compareAsk = async (body) => {
     const facts = await compareFacts(body && body.codes)
     const question = String((body && body.question) || "").trim().slice(0, 600) ||
       "结合我当前的持仓、现金与纪律，如果只能选一只买，选谁？先做什么？"
     let answer = null
     let answerError = null
+    let answerSource = null
+    // 出图与解释并行：出图失败/超时都不影响事实表与解释
+    const chartsPromise = buildCompareCharts(facts.stocks.map((s) => s.code)).catch(() => [])
     if (!(body && body.withAnswer === false)) {
       const lines = []
       lines.push("你是 A 股同口径对比助手。只依据下方【同口径事实】作答：禁止新增、换算、推测任何未给出的数字；缺失一律写「—（待核实）」。")
       lines.push("硬性纪律（用户的）：① 单票权重上限 " + COMPARE_WEIGHT_CAP + "%；② 赔率=(目标−现价)/(现价−生效止损)，< " + COMPARE_MIN_ODDS + ":1 不建仓；③ 失效条件只有用户能最终认定，你只能引用原文提示。")
-      lines.push("输出五段，总长 ≤600 字，不要复述整张表：")
+      lines.push("输出五段，总长 ≤1200 字，不要复述整张表：")
       lines.push("① 结论卡：一句话（选谁／都不选／先解决持仓超限），点明触发几条硬约束。")
       lines.push("② 维度解读：价格位置、趋势动量、资金、估值、质量、计划与赔率，各一句并带数字。")
       lines.push("③ 关键差异：3 条，必须带数字。")
@@ -5225,6 +5338,10 @@ function apply(ctx, config) {
       lines.push("")
       lines.push("【问题】" + question)
       lines.push("【同口径事实 as-of " + facts.asof + "｜价格口径：不复权（TuShare daily）】")
+      const anyLive = facts.stocks.some((s) => s.price_live)
+      lines.push("【现价口径】" + (anyLive
+        ? "price 为盘中实时价（腾讯，price_time 为行情时间），close 为日线收盘；均线/回撤/动量等指标一律按 close 计算，严禁混用"
+        : "price 与 close 均为日线收盘（as-of " + facts.asof + "）"))
       for (const s of facts.stocks) {
         lines.push(JSON.stringify(compareBrief(s)))
         if (s.plan.kb_excerpt) lines.push("【知识库摘录·" + s.name + "】" + s.plan.kb_excerpt)
@@ -5232,12 +5349,19 @@ function apply(ctx, config) {
       lines.push("【规则判定】" + facts.verdict.dims.map((d) => d.label + "→" + (d.winner ? ((facts.stocks.find((x) => x.code === d.winner) || {}).name || d.winner) : "不判")).join("；") + "；胜场 " + JSON.stringify(facts.verdict.score))
       if (facts.verdict.gates.length) lines.push("【硬约束】" + facts.verdict.gates.map((g) => "[" + g.rule + "]" + g.name + "：" + g.text).join(" / "))
       try {
-        const r = await runPromptSubagent(lines.join("\n"), { label: "对比分析", timeoutMs: 120000 })
+        const r = await runPromptSubagent(lines.join("\n"), { label: "对比分析", timeoutMs: compareTimeoutMs() })
         answer = String(typeof r === "string" ? r : (r && r.text) || "").trim() || null
+        if (answer) answerSource = "model"
       } catch (e) {
         answerError = String(e && e.message ? e.message : e).slice(0, 240)
       }
+      if (!answer) {
+        // 模型没回来也必须给完整结论：规则版解释兜底（只由同口径事实与规则生成，不含模型推断）
+        answer = buildCompareRuleAnswer(facts, answerError || "模型未返回内容")
+        answerSource = "rule"
+      }
     }
+    const charts = await chartsPromise
     await appendCompareLog({
       ts: new Date().toISOString(),
       codes: facts.stocks.map((s) => s.code),
@@ -5245,8 +5369,9 @@ function apply(ctx, config) {
       question,
       answer: answer ? answer.slice(0, 400) : null,
       answer_error: answerError,
+      answer_source: answerSource,
     })
-    return Object.assign({}, facts, { question, answer, answerError })
+    return Object.assign({}, facts, { question, answer, answerError, answerSource, charts })
   }
 
   // 口径：行业横截面分位（同 Tushare industry 分类），不联网算分——分位算在纯函数 fundamentals.js 里，
@@ -5709,12 +5834,33 @@ function apply(ctx, config) {
         if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
         try {
           const body = await readRequestJson(req)
+          if (body && body.async === true) {
+            // 输入错误要当场说清楚，不能塞进任务里让人等到超时才知道
+            compareCodes(body.codes)
+            const job = startCompareJob(body)
+            writeJson(res, 200, { ok: true, jobId: job.id, status: job.status })
+            return
+          }
           const r = await compareAsk(body || {})
           writeJson(res, 200, r)
         } catch (e) {
           // 取数/校验失败：400 让前端直接展示原因（不动用 LLM 配额）
           writeJson(res, 400, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) })
         }
+      },
+    },
+    {
+      // 取一次对比任务的进度：running / done / error（切窗口/切面板再回来靠它把结果取回）
+      kind: "exact",
+      path: "/dsh-invest/api/compare/job",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        // 宿主把 node:http 的 IncomingMessage 原样交给 handler，没有 req.query，查询串只能自己解析
+        const url = new URL(req.url ?? "/", "http://localhost")
+        const id = String(queryParam(url, "id") || "")
+        const job = id ? COMPARE_JOBS.get(id) : undefined
+        if (!job) { writeJson(res, 404, { error: "任务不存在或已过期" }); return }
+        writeJson(res, 200, compareJobView(job))
       },
     },
     {

@@ -121,13 +121,18 @@ export function renderMarkdown(text: string): string {
   ).replace(/<li>\s*<\/li>/g, '');
 }
 
-function chartDataUrl(path: string): Promise<string> {
+const toChartUrl = (result: { png?: string; svg?: string }): string => {
+  if (result && typeof result.png === 'string') return 'data:image/png;base64,' + result.png;
+  if (result && typeof result.svg === 'string') return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(result.svg);
+  throw new Error('图表接口未返回图片内容');
+};
+
+function chartDataUrl(path: string, fresh = false): Promise<string> {
+  // fresh：同名文件会被重写（对比页每次重跑都重新出图），必须绕过缓存，
+  // 否则同一页面里第二次对比还显示上一轮的图。
+  if (fresh) return api.chart(path).then(toChartUrl);
   if (!chartCache.has(path)) {
-    const request = api.chart(path).then((result) => {
-      if (result && typeof result.png === 'string') return 'data:image/png;base64,' + result.png;
-      if (result && typeof result.svg === 'string') return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(result.svg);
-      throw new Error('图表接口未返回图片内容');
-    });
+    const request = api.chart(path).then(toChartUrl);
     // 失败不能永久缓存：报告/图表归档存在毫秒级时序差，下一次打开必须允许重试
     request.catch(() => chartCache.delete(path));
     chartCache.set(path, request);
@@ -141,7 +146,7 @@ export async function hydrateCharts(root: ParentNode): Promise<void> {
     const path = image.dataset.chartPath || '';
     if (!path) return;
     try {
-      image.src = await chartDataUrl(path);
+      image.src = await chartDataUrl(path, image.dataset.chartFresh === '1');
       image.classList.add('chart-loaded');
     } catch (error) {
       const failure = document.createElement('div');

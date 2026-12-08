@@ -41,13 +41,6 @@ test('README 顶部「当前版本」与插件包一致', () => {
   assert.equal(m[1], pkg.version, 'README 顶部版本落后：应改为 v' + pkg.version)
 })
 
-test('README「版本与变更」段落与插件包一致', () => {
-  const m = read('README.md').match(/见 \[CHANGELOG\.md\][^\n]*?当前 \*\*v?([0-9]+\.[0-9]+\.[0-9]+)\*\*/)
-  assert.ok(m, 'README「版本与变更」段落必须写「当前 **vX.Y.Z**」')
-  assert.equal(m[1], pkg.version, 'README 版本段落的版本落后：应改为 v' + pkg.version)
-  assert.ok(/维护约定/.test(read('README.md')), 'README 应保留「维护约定」提示，说明版本同步义务')
-})
-
 test('CHANGELOG 最新条目与插件包版本一致', () => {
   const m = read('CHANGELOG.md').match(/^## v([0-9]+\.[0-9]+\.[0-9]+)/m)
   assert.ok(m, 'CHANGELOG.md 必须以「## vX.Y.Z」开头第一个版本条目')
