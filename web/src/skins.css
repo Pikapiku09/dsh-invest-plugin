@@ -1,0 +1,83 @@
+/* ── 工作台皮肤：只覆盖核心色板变量，不写任何组件样式 ──────────────────────
+ * 基础深色 = style.css 的 :root；基础浅色 = .theme-light。
+ * 三套个性皮肤的色值取自 awesome-design-md 里对应品牌的 DESIGN.md（色板 / 圆角 / 阴影），
+ * 语义色（--green 成功 / --red 失败与上涨 / --amber 警示 / --violet / --mint）沿用基础主题，
+ * 品牌文档没有定义这些色，编一个会破坏现有语义。
+ * 排版不动：字号、行高、间距一律沿用现有定义，皮肤只改颜色、圆角与阴影。
+ */
+
+/* 极简深色 · 参考 linear.app：近黑画布 + 四级表面 + 发丝线 + 单一薰衣草蓝强调 */
+[data-skin="linear"] {
+  color-scheme: dark;
+  --bg: #010102;                 /* canvas */
+  --bg-rgb: 1, 1, 2;
+  --sidebar: #0f1011;            /* surface-1 */
+  --sidebar-rgb: 15, 16, 17;
+  --surface: #0f1011;            /* surface-1 */
+  --surface-rgb: 15, 16, 17;
+  --surface-2: #141516;          /* surface-2 */
+  --surface-3: #18191a;          /* surface-3 */
+  --line: #23252a;               /* hairline */
+  --line-soft: rgba(35, 37, 42, .6);
+  --line-soft-rgb: 35, 37, 42;
+  --text: #f7f8f8;               /* ink */
+  --text-2: #d0d6e0;             /* ink-muted */
+  --muted: #8a8f98;              /* ink-subtle */
+  --accent: #5e6ad2;             /* primary */
+  --accent-rgb: 94, 106, 210;
+  --accent-soft: rgba(94, 106, 210, .16);
+  --green: #27a644;              /* semantic-success */
+  --green-rgb: 39, 166, 68;
+  --radius: 12px;                /* rounded.lg：卡片 */
+  --shadow: none;                /* 该品牌在深色上几乎不用投影，层次靠表面阶梯 + 发丝线 */
+}
+
+/* 暖纸浅色 · 参考 anthropic：象牙纸底 + 燕麦卡片 + 墨色按钮，无投影 */
+[data-skin="anthropic"] {
+  color-scheme: light;
+  --bg: #faf9f5;                 /* ivory canvas */
+  --bg-rgb: 250, 249, 245;
+  --sidebar: #f5f4ed;            /* oat card */
+  --sidebar-rgb: 245, 244, 237;
+  --surface: #f5f4ed;            /* oat card */
+  --surface-rgb: 245, 244, 237;
+  --surface-2: #e8e6dc;          /* oat strong */
+  --surface-3: #dedcd1;          /* hairline（该品牌没有更深一档表面，用发丝线色兜底） */
+  --line: #dedcd1;               /* hairline */
+  --line-soft: rgba(194, 192, 182, .35);
+  --line-soft-rgb: 194, 192, 182;
+  --text: #141413;               /* ink */
+  --text-2: #5e5d59;             /* ink-muted */
+  --muted: #87867f;              /* ink-subtle */
+  --accent: #141413;             /* primary = ink fill：按钮与链接都是墨色 */
+  --accent-rgb: 20, 20, 19;
+  --accent-soft: rgba(20, 20, 19, .08);
+  --radius: 12px;                /* rounded.lg：卡片 */
+  --shadow: none;                /* 该品牌明确不用投影，层次靠色调阶梯 */
+}
+
+/* 数据终端 · 参考 palantir：近黑战术画布 + 银/石墨灰阶，克制的色彩 */
+[data-skin="palantir"] {
+  color-scheme: dark;
+  --bg: #1e2124;                 /* surface-dark（该品牌的暗色画布） */
+  --bg-rgb: 30, 33, 36;
+  --sidebar: #1e1f2b;            /* ink-soft */
+  --sidebar-rgb: 30, 31, 43;
+  --surface: #1e1f2b;            /* ink-soft */
+  --surface-rgb: 30, 31, 43;
+  --surface-2: #262833;          /* 由 ink-soft 提亮约 4% 派生（文档未给暗色表面阶梯） */
+  --surface-3: #2e303c;          /* 同上，再提亮一档 */
+  --line: #4f5153;               /* hairline #aaaaaa 与 surface-dark 按 35/65 混合（文档的 hairline 是亮底用的） */
+  --line-soft: rgba(170, 170, 170, .18);
+  --line-soft-rgb: 170, 170, 170;
+  --text: #ffffff;               /* on-dark */
+  --text-2: #aaaaaa;             /* silver */
+  --muted: #767676;              /* graphite */
+  --accent: #aaaaaa;             /* 该品牌「色彩配给」：暗底上用银灰做唯一强调，不用彩色按钮 */
+  --accent-rgb: 170, 170, 170;
+  --accent-soft: rgba(170, 170, 170, .12);
+  --red: #ff4136;                /* error */
+  --red-rgb: 255, 65, 54;
+  --radius: 4px;                 /* rounded.sm：按钮与输入框的默认圆角，面板几乎不圆 */
+  --shadow: 0 4px 12px rgba(0, 0, 0, .10);  /* 该品牌唯一定义的投影 */
+}

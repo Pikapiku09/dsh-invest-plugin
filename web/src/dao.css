@@ -890,9 +890,9 @@
   color: #f0f0f5;
 }
 
-.dao-dock .dao-kind-反思 { background: rgba(174, 148, 232, .26); color: #cdbbf5; }
-.dao-dock .dao-kind-复盘 { background: rgba(80, 200, 172, .24); color: #96e6cf; }
-.dao-dock .dao-kind-心得 { background: rgba(217, 174, 100, .24); color: #efcb90; }
+.dao-dock .dao-kind-反思 { background: rgba(var(--violet-rgb), .26); color: #cdbbf5; }
+.dao-dock .dao-kind-复盘 { background: rgba(var(--mint-rgb), .24); color: #96e6cf; }
+.dao-dock .dao-kind-心得 { background: rgba(var(--amber-rgb), .24); color: #efcb90; }
 
 .dao-dock .dao-list-foot {
   border-top-color: rgba(255, 255, 255, .1);

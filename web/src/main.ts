@@ -1,6 +1,7 @@
 import './style.css';
 import './page-updates.css';
 import './dao.css';
+import './skins.css';
 import { api } from './api';
 import { renderArchive } from './archive';
 import { ruleCompareModel } from './rule-compare';
@@ -93,48 +94,71 @@ function toast(message: string, tone: 'success' | 'error' | 'info' | 'warn' = 'i
 }
 
 const THEME_KEY = 'workbench-theme';
+const SKIN_KEY = 'workbench-skin';
 type ThemeMode = 'light' | 'dark';
 
-function storedTheme(): ThemeMode | null {
-  try {
-    const value = window.localStorage.getItem(THEME_KEY);
-    return value === 'light' || value === 'dark' ? value : null;
-  } catch { return null; }
-}
+/** 皮肤清单：前两套是基础深/浅（沿用 style.css 的 :root 与 .theme-light），后三套见 skins.css */
+const SKINS = [
+  { id: 'base-dark', label: '基础深色', light: false },
+  { id: 'base-light', label: '基础浅色', light: true },
+  { id: 'linear', label: '极简深色', light: false },
+  { id: 'anthropic', label: '暖纸浅色', light: true },
+  { id: 'palantir', label: '数据终端', light: false },
+] as const;
+type SkinId = (typeof SKINS)[number]['id'];
 
 function systemTheme(): ThemeMode {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 }
 
-function activeTheme(): ThemeMode {
-  return document.documentElement.classList.contains('theme-light') ? 'light' : 'dark';
+function storedSkin(): SkinId | null {
+  try {
+    const value = window.localStorage.getItem(SKIN_KEY);
+    if (SKINS.some((skin) => skin.id === value)) return value as SkinId;
+    // 旧版本只存过明暗：迁移成基础深/浅，不丢用户的选择
+    const legacy = window.localStorage.getItem(THEME_KEY);
+    if (legacy === 'light' || legacy === 'dark') return legacy === 'light' ? 'base-light' : 'base-dark';
+    return null;
+  } catch { return null; }
 }
 
-function applyTheme(mode: ThemeMode): void {
+function activeSkin(): SkinId {
+  const id = document.documentElement.getAttribute('data-skin');
+  return (SKINS.find((skin) => skin.id === id)?.id ?? (document.documentElement.classList.contains('theme-light') ? 'base-light' : 'base-dark')) as SkinId;
+}
+
+function applySkin(id: SkinId): void {
+  const skin = SKINS.find((item) => item.id === id) || SKINS[0];
   const root = document.documentElement;
-  root.classList.toggle('theme-light', mode === 'light');
-  root.classList.toggle('theme-dark', mode === 'dark');
+  root.classList.toggle('theme-light', skin.light);
+  root.classList.toggle('theme-dark', !skin.light);
+  // 基础两套不带 data-skin（走 :root / .theme-light），个性皮肤才挂属性
+  if (skin.id === 'base-dark' || skin.id === 'base-light') root.removeAttribute('data-skin');
+  else root.setAttribute('data-skin', skin.id);
   const button = document.getElementById('themeToggle');
   if (button) {
-    button.innerHTML = icon(mode === 'light' ? 'moon' : 'sun', 16);
-    const label = mode === 'light' ? '切换到深色主题' : '切换到浅色主题';
+    button.innerHTML = icon(skin.light ? 'moon' : 'sun', 16);
+    const label = `当前皮肤：${skin.label}（点击切换下一个）`;
     button.setAttribute('aria-label', label);
     button.setAttribute('title', label);
   }
 }
 
+/** 顶栏按钮：按清单循环切换皮肤（基础深 → 基础浅 → 极简深 → 暖纸浅 → 数据终端 → 基础深） */
 function toggleTheme(): void {
-  const next: ThemeMode = activeTheme() === 'light' ? 'dark' : 'light';
-  try { window.localStorage.setItem(THEME_KEY, next); } catch { /* 无法持久化时仅本次生效 */ }
-  applyTheme(next);
-  toast(next === 'light' ? '已切换到浅色主题。' : '已切换到深色主题。', 'info');
+  const index = SKINS.findIndex((skin) => skin.id === activeSkin());
+  const next = SKINS[(index + 1) % SKINS.length];
+  try { window.localStorage.setItem(SKIN_KEY, next.id); } catch { /* 无法持久化时仅本次生效 */ }
+  applySkin(next.id);
+  toast(`已切换到「${next.label}」皮肤。`, 'info');
 }
 
 function initialiseTheme(): void {
-  applyTheme(storedTheme() ?? systemTheme());
+  applySkin(storedSkin() ?? (systemTheme() === 'light' ? 'base-light' : 'base-dark'));
   if (typeof window.matchMedia === 'function') {
     const media = window.matchMedia('(prefers-color-scheme: light)');
-    media.addEventListener('change', () => { if (!storedTheme()) applyTheme(systemTheme()); });
+    // 只有用户没手动选过皮肤时才跟随系统
+    media.addEventListener('change', () => { if (!storedSkin()) applySkin(systemTheme() === 'light' ? 'base-light' : 'base-dark'); });
   }
 }
 
