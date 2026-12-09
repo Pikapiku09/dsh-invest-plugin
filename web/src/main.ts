@@ -171,6 +171,12 @@ function render(): void {
   // 输入法组合输入期间不重绘：重绘会替换正在输入的节点、打断候选窗并丢失未上屏内容；
   // compositionend 处理器会立即补一次重绘（与持仓草稿输入的处理策略一致）
   if (active?.dataset.imeComposing === 'true') return;
+  // 层叠卡过渡动画播放期间不重绘：整页 innerHTML 重绘会换掉正在播放的节点，动画被硬切
+  if (Date.now() < stackAnimatingUntil) {
+    deferredRender = true;
+    window.setTimeout(flushDeferredRender, stackAnimatingUntil - Date.now() + 40);
+    return;
+  }
   // 选择器要带上卡的身份：行动卡的理由框、悟道草稿框在每张卡里都叫同一个 data-field
   const focusSelector = active ? describeFocus(active) : null;
   const selectionStart = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active.selectionStart : null;
@@ -200,7 +206,7 @@ function render(): void {
   if (state.view === 'ask') void hydrateCharts(viewElement);
   const labels: Record<WorkbenchView, string> = {
     overview: '投研概览', archive: '标的档案', runs: '运行记录', tasks: '一键任务',
-    ask: '个股知识库', 'model-settings': '模型设置', holdings: '持仓工作区', backtest: '判断质量',
+    ask: '个股知识库', 'model-settings': '模型与数据源', holdings: '持仓工作区', backtest: '判断质量',
     'strategy-health': '量化策略（模拟盘）', dao: '悟道', wechat: '公众号日报',
   };
   document.getElementById('topbarContext')!.textContent = labels[state.view];
@@ -1416,6 +1422,41 @@ async function loadTemplates(): Promise<void> {
 }
 
 
+/** 外部数据源：读最近查询 + key 是否已配置（进页面时调一次） */
+async function loadMxHistory(): Promise<void> {
+  try {
+    const response = await api.mxHistory(5);
+    state.mxConfigured = response.configured;
+    state.mxHistory = response.items || [];
+  } catch (error) {
+    state.mxConfigured = false;
+    state.mxHistory = [];
+    state.mxError = errorMessage(error);
+  } finally {
+    state.mxHistoryLoaded = true;
+    render();
+  }
+}
+
+/** 外部数据源：发一次妙想查询；结果留痕由后端落盘 */
+async function runMxQuery(): Promise<void> {
+  if (state.mxLoading) return;
+  state.mxLoading = true; state.mxError = ''; state.mxReason = ''; state.mxResult = null;
+  render();
+  try {
+    const response = await api.mxQuery({ capability: state.mxCapability, query: state.mxQuery });
+    if (response.ok && response.result) state.mxResult = response.result;
+    else state.mxReason = response.reason || '妙想未返回结果';
+  } catch (error) {
+    state.mxError = errorMessage(error);
+    // 鉴权类失败要把「未配置」亮出来，别让人以为只是网络抖了一下
+    if (/MX_APIKEY/.test(state.mxError)) state.mxConfigured = false;
+  } finally {
+    state.mxLoading = false;
+    void loadMxHistory();
+  }
+}
+
 async function loadModelSettings(): Promise<void> {
   if (state.modelSettingsLoading) return;
   state.modelSettingsLoading = true;
@@ -2156,6 +2197,7 @@ function navigate(view: WorkbenchView): void {
     void loadJobs();
   }
   if (view === 'model-settings' && !state.modelSettings && !state.modelSettingsLoading) void loadModelSettings();
+  if (view === 'model-settings' && !state.mxHistoryLoaded) void loadMxHistory();
   if (view === 'ask' && !state.index && !state.indexLoading) void loadIndex();
   if (view === 'ask') void loadAskStocks();
   if (view === 'backtest' && !state.backtest && !state.backtestLoading) void loadBacktest(false);
@@ -3327,6 +3369,10 @@ function syncAfterJobDone(): Promise<void> {
 // 任务轮询期间不打断正在操作的表单：render() 是整页 innerHTML 重绘，会把打开着的下拉框/
 // 输入框整个换掉，选中的值还没触发 change 就被销毁——模型设置页因此表现为「改不了模型、
 // 页面一直在刷新」。焦点在表单控件上时只更新数据，等焦点离开再补一次重绘。
+/** 层叠卡过渡动画时长（毫秒）：与 CSS 的 900ms 一致，淡入 + 轻微上浮 */
+const STACK_ANIM_MS = 900;
+/** 动画播放窗口：期间不整页重绘，否则正在播放的节点被换掉、动画被硬切 */
+let stackAnimatingUntil = 0;
 let deferredRender = false;
 function editingFormControl(): boolean {
   return isEditingFormControl(document.activeElement, viewElement);
@@ -3363,13 +3409,14 @@ async function pollJob(id: string): Promise<void> {
 }
 
 // 焦点离开表单后补上被推迟的重绘（focusout 时 activeElement 可能仍是旧节点，等一拍再判断）
+function flushDeferredRender(): void {
+  if (!deferredRender || editingFormControl()) return;
+  deferredRender = false;
+  render();
+}
 document.addEventListener('focusout', () => {
   if (!deferredRender) return;
-  window.setTimeout(() => {
-    if (!deferredRender || editingFormControl()) return;
-    deferredRender = false;
-    render();
-  }, 0);
+  window.setTimeout(flushDeferredRender, 0);
 });
 
 /** 取消任务：排队中的摘出队列，运行中的立刻中断（当前阶段终止，结果不归档） */
@@ -3524,6 +3571,20 @@ document.addEventListener('click', (event) => {
   else if (action === 'cancel-job' && target.dataset.id) void cancelJob(target.dataset.id);
   else if (action === 'clear-run-filters') { state.runQuery = ''; state.runTaskType = 'all'; state.runStatus = 'all'; state.runHideBackfill = false; render(); }
   else if (action === 'save-model-settings') void saveModelSettings();
+  else if (action === 'mx-capability' && target.dataset.capability) {
+    state.mxCapability = target.dataset.capability;
+    state.mxError = ''; state.mxReason = '';
+    render();
+  }
+  else if (action === 'mx-run') void runMxQuery();
+  else if (action === 'model-stack-next') {
+    state.modelStackIndex = (state.modelStackIndex + 1) % 3;
+    stackAnimatingUntil = 0;   // 动画没播完就再点：立刻重播，不排队
+    state.modelStackCycling = true;
+    render();
+    state.modelStackCycling = false;
+    stackAnimatingUntil = Date.now() + STACK_ANIM_MS;
+  }
   else if (action === 'regen-recommendations') void regenerateRecommendations();
   else if (action === 'apply-role-rec' && target.dataset.code) applyRoleRecommendation(target.dataset.code);
   else if (action === 'apply-template-rec' && target.dataset.template) applyTemplateRecommendation(target.dataset.template);
@@ -3645,6 +3706,7 @@ document.addEventListener('input', (event) => {
   else if (target.dataset.field === 'run-query') { state.runQuery = target.value; render(); }
   else if (target.dataset.field === 'ask-query') { state.askQuery = target.value; render(); }
   else if (target.dataset.field === 'ask-input') { state.askDraft = target.value; }
+  else if (target.dataset.field === 'mx-query') { state.mxQuery = target.value; }
   else if (target.dataset.field === 'decision-reason' && target.dataset.code !== undefined && target.dataset.signature !== undefined) {
     // 只改状态不重绘：整页重绘会把光标顶掉，理由在下一次轮询重绘时按状态回填
     state.decisionReasons[target.dataset.code + '|' + target.dataset.signature] = target.value;

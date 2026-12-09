@@ -1,6 +1,7 @@
 import { errorState, pageHeader, sectionHeading, skeletonPage } from './components';
 import { escapeHtml } from './format';
 import { icon } from './icons';
+import { renderMxSources } from './mx-sources';
 import type { AppState } from './state';
 import type { ModelPresetDefinition, ModelRoleSetting, ModelSettingsResponse, ModelTemplateSetting, RecommendationSet } from './types';
 
@@ -112,8 +113,42 @@ function ordered<T>(items: T[], order: string[], key: (item: T) => string): T[] 
   });
 }
 
+/**
+ * 三选一的配置卡：只渲染当前这一张，另两张用两个等尺寸 ghost 层做层次
+ * （空壳卡片高度与激活卡差太多，会露出两条细边，看起来像 bug）。
+ * 切换只做淡入 + 轻微上浮，不旋转/缩放整张卡——旋转大卡片会明显抖动。
+ * 标题行不可点击，刻意不做成折叠手风琴。
+ */
+const MODEL_STACK_SIZE = 3;
+
+function modelStackCard(
+  card: string,
+  head: { icon: string; title: string; sub: string; summary: string; badge: string; badgeTone: string },
+  body: string,
+  active: boolean,
+  dirty = false,
+): string {
+  if (!active) return '';
+  return `<section class="panel host-model-card model-stack-card is-active${dirty ? ' is-dirty' : ''}" data-card="${card}">
+    <div class="model-card-head model-stack-head"><span class="model-role-icon">${icon(head.icon, 18)}</span>
+      <span class="model-stack-title"><strong>${head.title}</strong><span class="mono">${head.sub}</span></span>
+      <span class="model-stack-summary">${head.summary}</span>
+      <span class="config-badge ${head.badgeTone}">${head.badge}</span></div>
+    <div class="model-stack-body">${body}</div>
+  </section>`;
+}
+
+/** 堆叠容器：两个等尺寸 ghost 层 + 当前这一张真卡 */
+function modelStack(cards: string[], cycling: boolean): string {
+  return `<div class="model-stack${cycling ? ' is-cycling' : ''}">
+    <div class="model-stack-ghost ghost-2" aria-hidden="true"></div>
+    <div class="model-stack-ghost ghost-1" aria-hidden="true"></div>
+    ${cards.join('')}
+  </div>`;
+}
+
 /** 宿主模型卡片：展示当前宿主模型 + 更改入口（一键任务与「继承宿主」角色都吃这个值） */
-function hostModelCard(state: AppState): string {
+function hostModelCard(state: AppState, active: boolean): string {
   const settings = state.modelSettings!;
   const host = settings.hostModel;
   const session = settings.sessionModel;
@@ -134,15 +169,17 @@ function hostModelCard(state: AppState): string {
   const sessionLine = session && session.label !== (host?.label || '')
     ? `<p class="field-help">当前会话模型：<code>${escapeHtml(session.label)}</code>（仅作对照；选择「跟随会话宿主」时使用它）</p>`
     : '';
-  return `<section class="panel host-model-card ${dirty ? 'is-dirty' : ''}">
-    <div class="model-card-head"><span class="model-role-icon">${icon('database', 18)}</span>
-      <div><h3>宿主模型</h3><span class="mono">host model</span></div>
-      <span class="config-badge ${badgeTone}">${badge}</span></div>
-    <p class="host-model-current">当前宿主模型 <code>${escapeHtml(host?.label || '未识别')}</code></p>
-    <label class="model-route-label" for="host-model-select">更改宿主模型</label>${select}
+  const body = `<label class="model-route-label" for="host-model-select">更改宿主模型</label>${select}
     <p class="field-help">「继承宿主」的角色与一键任务都使用该模型；选择「跟随会话宿主」则始终跟随当前 DSH 会话的模型。</p>
-    ${sessionLine}
-  </section>`;
+    ${sessionLine}`;
+  return modelStackCard('host', {
+    icon: 'database',
+    title: '宿主模型',
+    sub: 'host model',
+    summary: `当前宿主模型 <code>${escapeHtml(host?.label || '未识别')}</code>`,
+    badge,
+    badgeTone,
+  }, body, active, dirty);
 }
 
 /** 推荐结论（尚未生成或接口没带该字段时返回 null） */
@@ -200,7 +237,7 @@ function roleCard(role: ModelRoleSetting, state: AppState): string {
     + '<div class="effective-config"><span>当前生效</span><code title="' + escapeHtml(effectiveDisplay) + '">' + escapeHtml(effectiveDisplay) + '</code></div></article>';
 }
 
-function stockKbCard(state: AppState): string {
+function stockKbCard(state: AppState, active: boolean): string {
   const settings = state.modelSettings!;
   const info = settings.stockKb;
   const current = info?.model || '';
@@ -217,19 +254,21 @@ function stockKbCard(state: AppState): string {
   options.unshift({ value: 'inherit', label: '继承宿主模型（默认）' });
   const modelSelect = `<select class="model-route-input" data-role-model="stockKb" aria-label="知识库整理模型">${options.map((option) => `<option value="${escapeHtml(option.value)}" ${parts.model === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}</select>`;
   const effortSelect = `<select class="model-effort-input" data-role-effort="stockKb" aria-label="知识库整理推理强度" ${parts.model === 'inherit' ? 'disabled' : ''}>${EFFORT_OPTIONS.map((option) => `<option value="${escapeHtml(option.value)}" ${parts.effort === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>`).join('')}</select>`;
-  return `<section class="panel host-model-card ${dirty ? 'is-dirty' : ''}">
-    <div class="model-card-head"><span class="model-role-icon">${icon('book', 18)}</span>
-      <div><h3>知识库整理</h3><span class="mono">stock kb curation</span></div>
-      <span class="config-badge ${dirty ? 'dirty' : 'custom'}">${dirty ? '未保存' : '已生效'}</span></div>
-    <p class="host-model-current">当前整理模型 <code>${escapeHtml(currentLabel)}</code></p>
-    <div class="model-route-row">
+  const body = `<div class="model-route-row">
       <label class="model-route-label" for="stockkb-model">模型${modelSelect}</label>
       <label class="model-route-label" for="stockkb-effort">推理强度${effortSelect}</label>
       <label class="model-route-label" for="stockkb-concurrency">并发数<select id="stockkb-concurrency" class="model-route-input" data-stockkb-concurrency aria-label="知识库整理并发数">${[1, 2, 3, 4, 6].map((n) => `<option value="${n}" ${concurrency === n ? 'selected' : ''}>${n} 只同时整理</option>`).join('')}</select></label>
     </div>
     <label class="field-check"><input type="checkbox" data-stockkb-auto ${auto ? 'checked' : ''} /> 后台自动整理（启动后自动把未整理的股票排队整理，无需逐只点开）</label>
-    <p class="field-help">${escapeHtml(info?.description || '把个股的历史分析节选整理成可读知识库时使用的模型')}；每只股票只在有新分析时整理一次，建议用便宜的 flash 低思考档。</p>
-  </section>`;
+    <p class="field-help">${escapeHtml(info?.description || '把个股的历史分析节选整理成可读知识库时使用的模型')}；每只股票只在有新分析时整理一次，建议用便宜的 flash 低思考档。</p>`;
+  return modelStackCard('stockkb', {
+    icon: 'book',
+    title: '知识库整理',
+    sub: 'stock kb curation',
+    summary: `当前整理模型 <code>${escapeHtml(currentLabel)}</code> · 并发 ${concurrency} · 自动整理${auto ? '开' : '关'}`,
+    badge: dirty ? '未保存' : '已生效',
+    badgeTone: dirty ? 'dirty' : 'custom',
+  }, body, active, dirty);
 }
 
 /** 悟道模型草稿：没改过就用服务器值 */
@@ -255,7 +294,7 @@ export function modelDaoTimeout(state: AppState): number {
   return state.modelSettings?.dao?.timeoutMs || 180000;
 }
 
-function daoCard(state: AppState): string {
+function daoCard(state: AppState, active: boolean): string {
   const settings = state.modelSettings!;
   const info = settings.dao;
   const currentModel = info?.model || 'inherit';
@@ -291,12 +330,7 @@ function daoCard(state: AppState): string {
   const fallbackNote = info?.fallbackActive
     ? `<p class="field-help">${icon('alert', 12)} 快档参数被宿主拒绝过一次，当前已退回继承宿主；改完这里会重新尝试。</p>`
     : '';
-  return `<section class="panel host-model-card ${dirty ? 'is-dirty' : ''}">
-    <div class="model-card-head"><span class="model-role-icon">${icon('sparkles', 18)}</span>
-      <div><h3>悟道对话</h3><span class="mono">dao chat &amp; distill</span></div>
-      <span class="config-badge ${dirty ? 'dirty' : 'custom'}">${dirty ? '未保存' : '已生效'}</span></div>
-    <p class="host-model-current">当前对话模型 <code>${escapeHtml(currentModel === 'inherit' ? '继承宿主' : currentModel)}</code>；思考程度 <code>${escapeHtml(info?.effort || 'default')}</code></p>
-    <div class="model-route-row">
+  const body = `<div class="model-route-row">
       <label class="model-route-label" for="dao-model">模型${modelSelect}</label>
       <label class="model-route-label" for="dao-effort">思考程度${effortSelect}</label>
       <label class="model-route-label" for="dao-max-tokens">输出上限<input id="dao-max-tokens" class="model-route-input" type="number" min="200" max="32000" step="100" data-dao-max-tokens value="${maxTokens}" aria-label="悟道输出上限 token" /></label>
@@ -305,8 +339,15 @@ function daoCard(state: AppState): string {
     ${fallbackNote}
     <p class="field-help">${escapeHtml(info?.description || '悟道对话与条目沉淀使用的模型')}。思考程度选「关闭/低」回答最快；选「跟随模型默认」则完全由模型决定。</p>
     <div class="effective-config"><span>固定提示词</span><code title="${escapeHtml(info?.promptPath || '')}">${escapeHtml(info?.promptPath || '未找到')}</code>${resetButton}</div>
-    <p class="field-help">${escapeHtml(sourceLabel)}。在工作区 <code>.dsh-invest/dao-coach.md</code> 放一份同名文件即可覆盖它，改完刷新页面生效。</p>
-  </section>`;
+    <p class="field-help">${escapeHtml(sourceLabel)}。在工作区 <code>.dsh-invest/dao-coach.md</code> 放一份同名文件即可覆盖它，改完刷新页面生效。</p>`;
+  return modelStackCard('dao', {
+    icon: 'sparkles',
+    title: '悟道对话',
+    sub: 'dao chat &amp; distill',
+    summary: `当前对话模型 <code>${escapeHtml(currentModel === 'inherit' ? '继承宿主' : currentModel)}</code> · 思考程度 <code>${escapeHtml(info?.effort || 'default')}</code>`,
+    badge: dirty ? '未保存' : '已生效',
+    badgeTone: dirty ? 'dirty' : 'custom',
+  }, body, active, dirty);
 }
 
 function templateCard(template: ModelTemplateSetting, presets: ModelPresetDefinition[], state: AppState): string {
@@ -372,10 +413,26 @@ function recommendationsPanel(state: AppState): string {
   </section>`;
 }
 
+/** 当前展开第几张卡（0 起）；越界自动回绕，保证「下一个」永远循环 */
+function stackIndex(state: AppState): number {
+  const raw = Number(state.modelStackIndex);
+  const base = Number.isFinite(raw) ? Math.trunc(raw) : 0;
+  return ((base % MODEL_STACK_SIZE) + MODEL_STACK_SIZE) % MODEL_STACK_SIZE;
+}
+
+/** 堆叠卡顶部的切换条：序号 + 三张卡的名称指示 + 「下一个」（循环） */
+function modelStackBar(state: AppState): string {
+  const index = stackIndex(state);
+  const names = ['宿主模型', '知识库整理', '悟道对话']
+    .map((name, i) => `<span class="model-stack-name${i === index ? ' is-active' : ''}">${name}</span>`)
+    .join('');
+  return `<div class="model-stack-bar"><span class="model-stack-count">${index + 1} / ${MODEL_STACK_SIZE}</span><span class="model-stack-names">${names}</span><button class="button button-secondary" data-action="model-stack-next">${icon('refresh', 14)}下一个</button></div>`;
+}
+
 export function renderModelSettings(state: AppState): string {
   const dirty = modelSettingsDirtyCount(state);
   const saveAction = `<button class="button button-primary" data-action="save-model-settings" ${!state.modelSettings || state.modelSettingsSaving || !dirty ? 'disabled' : ''}>${state.modelSettingsSaving ? '<span class="spinner"></span>正在保存' : `${icon('check', 15)}保存设置${dirty ? `（${dirty}）` : ''}`}</button>`;
-  const header = pageHeader('模型设置', '为不同分析师角色与任务模板配置模型路由；修改仅在点击保存后提交。', saveAction);
+  const header = pageHeader('模型与数据源', '为不同分析师角色与任务模板配置模型路由，并试跑外部数据源；模型修改仅在点击保存后提交。', saveAction);
   if (state.modelSettingsLoading && !state.modelSettings) return header + skeletonPage();
   if (!state.modelSettings) return header + errorState('模型设置读取失败', state.modelSettingsError || '模型设置接口尚未就绪，请稍后重试。');
 
@@ -391,14 +448,20 @@ export function renderModelSettings(state: AppState): string {
   return header
     + (state.modelSettingsError ? `<div class="inline-warning">${icon('alert', 15)}刷新失败，当前显示上次读取的配置：${escapeHtml(state.modelSettingsError)}</div>` : '')
     + incomplete
-    + hostModelCard(state)
-    + stockKbCard(state)
-    + daoCard(state)
+    + modelStackBar(state)
+    + modelStack([
+      hostModelCard(state, stackIndex(state) === 0),
+      stockKbCard(state, stackIndex(state) === 1),
+      daoCard(state, stackIndex(state) === 2),
+    ], state.modelStackCycling)
     + `<section class="settings-guide"><span>${icon('database', 19)}</span><div><strong>路由与预设分离管理</strong><p>宿主模型决定「继承宿主」与一键任务的默认执行模型；角色路由直接选择已注册模型与推理强度；推理强度默认 <code>default</code>（不下发，由模型自身决定）。模板预设提供继承宿主、经济快速、均衡、高质量、快速五档。</p></div></section>
      ${recommendationsPanel(state)}
      <section class="settings-section">${sectionHeading('分析师角色', '5 个角色均可独立设置，默认继承宿主；推理强度默认 default')}
        <div class="model-role-grid">${roles.map((role) => roleCard(role, state)).join('')}</div></section>
-     <section class="settings-section">${sectionHeading('任务模板', `${(state.templates || []).length ? (state.templates || []).length + ' 个' : ''}标准模板使用独立预设档`)}
-       <div class="model-template-grid">${templates.map((template) => templateCard(template, presets, state)).join('')}</div></section>
-     <div class="settings-save-bar"><span>${dirty ? `有 ${dirty} 项修改尚未保存` : '所有修改均已保存'}。</span><button class="button button-primary" data-action="save-model-settings" ${state.modelSettingsSaving || !dirty ? 'disabled' : ''}>${state.modelSettingsSaving ? '<span class="spinner"></span>正在保存' : `${icon('check', 15)}保存设置`}</button></div>`;
+     <details class="panel settings-fold" data-field="model-templates">
+        <summary class="settings-fold-head"><span class="settings-fold-title">任务模板</span><span class="settings-fold-meta">${templates.length} 个标准模板使用独立预设档</span><i class="settings-fold-caret" aria-hidden="true"></i></summary>
+        <div class="settings-fold-body"><div class="model-template-grid">${templates.map((template) => templateCard(template, presets, state)).join('')}</div></div>
+      </details>
+     ${renderMxSources(state)}
+      <div class="settings-save-bar"><span>${dirty ? `有 ${dirty} 项修改尚未保存` : '所有修改均已保存'}。</span><button class="button button-primary" data-action="save-model-settings" ${state.modelSettingsSaving || !dirty ? 'disabled' : ''}>${state.modelSettingsSaving ? '<span class="spinner"></span>正在保存' : `${icon('check', 15)}保存设置`}</button></div>`;
 }

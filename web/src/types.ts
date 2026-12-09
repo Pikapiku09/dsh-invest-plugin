@@ -1936,3 +1936,10 @@ export interface WechatSummaryResponse { ok: true; summary: WechatSummary }
 export interface WechatConfigResponse {
   ok: true; config: { summaryModel?: string }; status: WechatStatus;
 }
+
+export interface MxTable { title: string; columns: string[]; rows: Array<Record<string, string>> }
+export interface MxItem { title: string; date: string; type: string; org: string; rating: string; entity: string; content: string }
+export interface MxResult { ok: boolean; kind: 'table' | 'items'; tables?: MxTable[]; items?: MxItem[]; error?: string }
+export interface MxQueryResponse { ok: boolean; capability: string; query: string; at: string; file?: string; result?: MxResult; reason?: string }
+export interface MxHistoryItem { file: string; capability: string; query: string; at: string; ok: boolean; count: number; reason: string }
+export interface MxHistoryResponse { ok: boolean; configured: boolean; items: MxHistoryItem[] }

@@ -8,7 +8,7 @@ import type {
   StockNotesResponse, StockNoteDetail, StockAskResponse, StockChartsResponse, FundamentalsResponse, BacktestResponse, ConclusionAuditResponse, BackfillResponse, ImportResponse, UpdateCheckResponse, WhatsNewResponse, StrategyHealthResponse, SectorHeatmapResponse, TrialsResponse, RealPerformanceResponse,
   LiveWatchResponse, LiveTickResponse, CompareResponse, CompareLogItem,
   DaoPayload, DaoEntry, DaoChatResponse, DaoDistillResponse, DaoKind, DaoRole,
-  WechatDailyResponse, WechatIndexResponse, WechatCollectResponse, WechatSummaryResponse, WechatConfigResponse,
+  WechatDailyResponse, WechatIndexResponse, WechatCollectResponse, WechatSummaryResponse, WechatConfigResponse, MxQueryResponse, MxHistoryResponse,
 } from './types';
 
 const BASE = '/dsh-invest/api';
@@ -257,4 +257,7 @@ export const api = {
   /** 把一段对话沉淀成条目草稿（用户确认后再走 daoEntry 入库） */
   daoDistill: (input: { persona: string; messages: Array<{ role: 'user' | 'assistant'; text: string }> }) =>
     postSlow<DaoDistillResponse>(`${BASE}/dao/distill`, input, 120_000),
+  /** 外部数据源（妙想）试跑：业务级失败回 200 + reason，传输失败才抛错 */
+  mxQuery: (input: { capability: string; query: string }) => postSlow<MxQueryResponse>(`${BASE}/mx/query`, input, 60_000),
+  mxHistory: (limit = 5) => request<MxHistoryResponse>(`${BASE}/mx/history?limit=${limit}`),
 };

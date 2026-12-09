@@ -8,6 +8,7 @@ import type {
   StopReviewsResponse, OpportunityResponse, StopReviewDraft,
   DaoEntry, DaoStats, DaoDraft, DaoTurn, DaoKind, DaoRole, DaoDistillDraft,
   WechatDailyResponse, WechatIssueIndex,
+  MxResult, MxHistoryItem,
 } from './types';
 import type { WatchDistMode } from './watch-metrics';
 
@@ -327,6 +328,20 @@ export interface AppState {
   modelTemplatePresets: Record<string, string>;
   /** 宿主模型选择器草稿：'inherit' = 跟随会话宿主；其余为 provider/model（保存前） */
   modelHostDraft: string;
+  /** 外部数据源（妙想）：当前能力、问句草稿与上次结果 */
+  mxCapability: string;
+  mxQuery: string;
+  mxLoading: boolean;
+  mxError: string;
+  mxReason: string;
+  mxResult: MxResult | null;
+  mxHistory: MxHistoryItem[];
+  mxConfigured: boolean;
+  mxHistoryLoaded: boolean;
+  /** 三张模型卡竖向堆叠时当前展开第几张（0 起，「下一个」循环） */
+  modelStackIndex: number;
+  /** 层叠卡过渡动画：只在点「下一个」的那一次重绘里为 true */
+  modelStackCycling: boolean;
   /** 知识库整理模型草稿（保存前） */
   modelStockKbDraft: string;
   /** 知识库「后台自动整理」草稿（null = 未改过） */
@@ -475,7 +490,7 @@ export const state: AppState = {
   compareThread: [], compareFollowDraft: '', compareSending: false,
   taskDrafts: {}, templateOrder: readTemplateOrder(), startingTemplates: {}, sidebarOpen: false,
   modelSettings: null, modelSettingsLoading: false, modelSettingsSaving: false,
-  modelSettingsError: '', modelRecommendationsLoading: false, modelRoleRoutes: {}, modelTemplatePresets: {}, modelHostDraft: '', modelStockKbDraft: '', modelStockKbAutoDraft: null, modelStockKbConcurrencyDraft: null, modelDaoModelDraft: '', modelDaoEffortDraft: '', modelDaoMaxTokensDraft: null, modelDaoTimeoutDraft: null,
+  modelSettingsError: '', modelRecommendationsLoading: false, modelRoleRoutes: {}, modelTemplatePresets: {}, modelHostDraft: '', modelStockKbDraft: '', modelStockKbAutoDraft: null, modelStockKbConcurrencyDraft: null, modelDaoModelDraft: '', modelDaoEffortDraft: '', modelDaoMaxTokensDraft: null, modelDaoTimeoutDraft: null, mxCapability: 'data', mxQuery: '', mxLoading: false, mxError: '', mxReason: '', mxResult: null, mxHistory: [], mxConfigured: false, mxHistoryLoaded: false, modelStackIndex: 0, modelStackCycling: false,
   holdingsDraft: null, holdingsDraftLoading: false, holdingsImporting: '',
   holdingsConfirming: false, holdingsQuotesLoading: false, refreshing: false, lastRefreshAt: '', holdingsQuotesInfo: '', holdingsActionError: '',
   manualPosition: emptyManualPosition(),

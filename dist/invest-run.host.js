@@ -924,6 +924,179 @@ function buildTechAppendix(outputs, summaryText) {
   return ['## 技术面详版（深度分析师原文小节 1-8，未做二次总结）', '', picked.join('\n\n'), truncated ? '\n（技术详版已截断）' : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
 }
 
+// ---- 妙想（东方财富）外部数据源：请求构造与响应解析（工作台「外部数据源」区块用）----
+// 口径与官方 mx-data / mx-search / mx-xuangu / mx-zixuan 脚本一致，但只取展示需要的字段，
+// 不落 xlsx、不依赖 python：工作台直接由 Node 调同一批接口。
+const MX_API_BASE = "https://mkapi2.dfcfs.com/finskillshub/api/claw"
+const MX_CAPABILITIES = {
+  data: { path: "/query", body: (q) => ({ toolQuery: q }), needsQuery: true },
+  search: { path: "/news-search", body: (q) => ({ query: q }), needsQuery: true },
+  xuangu: { path: "/stock-screen", body: (q) => ({ keyword: q }), needsQuery: true },
+  zixuan: { path: "/self-select/get", body: () => ({}), needsQuery: false },
+}
+const MX_SEARCH_TYPES = { REPORT: "研报", NEWS: "新闻", ANNOUNCEMENT: "公告", NOTICE: "公告" }
+
+/** 能力 + 问句 → { url, body }；未知能力或需要问句却没给 → null */
+function mxRequestFor(capability, query) {
+  const cap = MX_CAPABILITIES[capability]
+  if (!cap) return null
+  const q = String(query === null || query === undefined ? "" : query).trim()
+  if (cap.needsQuery && !q) return null
+  return { url: MX_API_BASE + cap.path, body: cap.body(q) }
+}
+
+const mxText = (v) => {
+  if (v === null || v === undefined) return ""
+  if (typeof v === "object") return JSON.stringify(v)
+  return String(v)
+}
+
+/** 指标编码 → 中文列名：nameMap 优先，其次 returnCodeMap，纯数字编码无映射时丢弃 */
+const mxLabel = (key, nameMap, codeMap) => {
+  const k = String(key)
+  const mapped = (nameMap && (nameMap[k] !== undefined ? nameMap[k] : nameMap[Number(k)])) || (codeMap ? codeMap[k] : undefined)
+  if (mapped !== undefined && mapped !== null && mapped !== "") return mxText(mapped)
+  return /^\d+$/.test(k) ? "" : k
+}
+
+/** dataTableDTOList 单块 → { title, columns, rows }；headName 是日期列，一行一个日期 */
+function mxTableBlock(block) {
+  const table = block && block.table && typeof block.table === "object" && !Array.isArray(block.table) ? block.table : {}
+  const nameMap = block && block.nameMap && typeof block.nameMap === "object" && !Array.isArray(block.nameMap) ? block.nameMap : {}
+  const codeMap = block && block.returnCodeMap && typeof block.returnCodeMap === "object" ? block.returnCodeMap : {}
+  const order = []
+  const seen = new Set()
+  for (const key of (block && block.indicatorOrder) || []) {
+    const k = String(key)
+    if (k !== "headName" && k in table && !seen.has(k)) { order.push(k); seen.add(k) }
+  }
+  for (const key of Object.keys(table)) {
+    if (key !== "headName" && !seen.has(key)) { order.push(key); seen.add(key) }
+  }
+  const title = mxText((block && (block.title || block.entityName)) || "数据表")
+  const head = Array.isArray(table.headName) ? table.headName : []
+  if (head.length) {
+    const columns = ["date"]
+    for (const k of order) { const label = mxLabel(k, nameMap, codeMap); if (label) columns.push(label) }
+    const rows = head.map((h, i) => {
+      const row = { date: mxText(h) }
+      for (const k of order) {
+        const label = mxLabel(k, nameMap, codeMap)
+        if (!label) continue
+        const vals = table[k]
+        row[label] = mxText(Array.isArray(vals) ? vals[i] : "")
+      }
+      return row
+    })
+    return { title, columns, rows }
+  }
+  // 没有日期列（单值指标）：一行一个指标
+  const rows = []
+  for (const k of order) {
+    const label = mxLabel(k, nameMap, codeMap)
+    if (!label) continue
+    const vals = table[k]
+    rows.push({ 指标: label, 值: mxText(Array.isArray(vals) ? vals[0] : vals) })
+  }
+  return { title, columns: ["指标", "值"], rows }
+}
+
+/** columns[] + dataList[] → 中文表头行（选股 / 自选股） */
+function mxRowsFromDataList(columns, dataList, title) {
+  const nameMap = {}
+  const order = []
+  for (const col of Array.isArray(columns) ? columns : []) {
+    if (!col || typeof col !== "object") continue
+    const key = col.field || col.name || col.key
+    if (key === undefined || key === null) continue
+    const k = String(key)
+    order.push(k)
+    const cn = mxText(col.displayName || col.title || col.label || "")
+    nameMap[k] = col.dateMsg ? cn + " " + mxText(col.dateMsg) : cn
+  }
+  const first = (dataList[0] && typeof dataList[0] === "object") ? dataList[0] : {}
+  const header = order.concat(Object.keys(first).filter((k) => !order.includes(k)))
+  const rows = dataList.filter((r) => r && typeof r === "object").map((r) => {
+    const row = {}
+    for (const k of header) {
+      if (!(k in r)) continue
+      row[nameMap[k] || k] = mxText(r[k])
+    }
+    return row
+  })
+  const cols = header.filter((k) => rows.some((r) => (nameMap[k] || k) in r)).map((k) => nameMap[k] || k)
+  return { title, columns: cols, rows }
+}
+
+/** partialResults 的 Markdown 表格 → 行（选股接口的兜底数据源） */
+function mxRowsFromMarkdown(text) {
+  const lines = String(text || "").trim().split("\n").map((l) => l.trim()).filter(Boolean)
+  if (!lines.length) return null
+  const cells = (line) => line.split("|").map((c) => c.trim()).filter((c) => c !== "")
+  const head = cells(lines[0])
+  if (!head.length) return null
+  let start = 1
+  if (lines[start] && /^[\s|\-]+$/.test(lines[start])) start = 2
+  const rows = []
+  for (let i = start; i < lines.length; i++) {
+    const vals = cells(lines[i])
+    const row = {}
+    head.forEach((h, idx) => { row[h] = vals[idx] === undefined ? "" : vals[idx] })
+    rows.push(row)
+  }
+  return rows.length ? { title: "选股结果", columns: head, rows } : null
+}
+
+/** 妙想响应 → { ok, kind:'table'|'items', tables|items, error }；失败一律给可读原因，不返回空成功 */
+function mxParse(capability, payload) {
+  if (!payload || typeof payload !== "object") return { ok: false, error: "响应不是 JSON 对象" }
+  const status = payload.status
+  // 自选股接口用 code 判成功，其余用 status；两者都不是 0 才算失败
+  if (status !== 0 && payload.code !== 0) {
+    const msg = mxText(payload.message || payload.msg || "")
+    return { ok: false, error: "接口错误：状态码 " + mxText(status) + (msg ? " " + msg : "") }
+  }
+  if (capability === "data") {
+    const dto = payload.data && payload.data.data && payload.data.data.searchDataResultDTO
+    const list = dto && dto.dataTableDTOList
+    if (!Array.isArray(list) || !list.length) return { ok: false, error: "接口返回中无 dataTableDTOList" }
+    const tables = list.map(mxTableBlock).filter((t) => t.rows.length)
+    if (!tables.length) return { ok: false, error: "dataTableDTOList 中无有效表格数据" }
+    return { ok: true, kind: "table", tables }
+  }
+  if (capability === "search") {
+    const resp = payload.data && payload.data.data && payload.data.data.llmSearchResponse
+    const items = resp && resp.data
+    if (!Array.isArray(items) || !items.length) return { ok: false, error: "未找到相关资讯" }
+    return {
+      ok: true,
+      kind: "items",
+      items: items.map((it) => ({
+        title: mxText(it && it.title) || "无标题",
+        date: mxText(it && it.date).split(" ")[0],
+        type: MX_SEARCH_TYPES[it && it.informationType] || mxText(it && it.informationType),
+        org: mxText(it && it.insName),
+        rating: mxText(it && it.rating),
+        entity: mxText(it && it.entityFullName),
+        content: mxText(it && it.content),
+      })),
+    }
+  }
+  const root = capability === "zixuan" ? payload.data : payload.data && payload.data.data
+  const result = root && root.allResults && root.allResults.result
+  const dataList = result && result.dataList
+  if (Array.isArray(dataList) && dataList.length) {
+    const table = mxRowsFromDataList(result.columns, dataList, capability === "zixuan" ? "我的自选股" : "选股结果")
+    if (table.rows.length) return { ok: true, kind: "table", tables: [table] }
+  }
+  const fallback = root && root.partialResults
+  if (typeof fallback === "string" && fallback.trim()) {
+    const table = mxRowsFromMarkdown(fallback)
+    if (table) return { ok: true, kind: "table", tables: [table] }
+  }
+  return { ok: false, error: "返回中无有效数据" }
+}
+
 // dsh-invest 角色模型路由（纯数据 + 纯函数，无副作用、无外部依赖，可独立单测）
 // 双形态共享：dist 由 tools/build.js 内联；packages/dsh-invest/lib/routes.js 由 build.js 转换为 ESM 后 import
 // 修改后重新执行 `node tools/build.js` 同步到 dist 与 packages/lib

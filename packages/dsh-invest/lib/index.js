@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer, mxRequestFor, mxParse } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
@@ -7733,6 +7733,84 @@ function apply(ctx, config) {
           res.setHeader("Cache-Control", "private, max-age=86400")
           res.end(buf)
         } catch (e) { res.statusCode = 404; res.end("not found") }
+      },
+    },
+    {
+      // 外部数据源（妙想）：工作台「模型与数据源」页的试跑台。
+      // 只做展示与留痕——行情/财务数字仍以 Tushare pack 为准，妙想只当线索源。
+      kind: "exact",
+      path: "/dsh-invest/api/mx/query",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const body = await readRequestJson(req)
+          const capability = String((body && body.capability) || "")
+          const query = String((body && body.query) || "").trim()
+          const request = mxRequestFor(capability, query)
+          if (!request) { writeJson(res, 400, { error: "未知能力或缺少查询内容：" + capability.slice(0, 20) }); return }
+          const apikey = String(process.env.MX_APIKEY || "").trim()
+          if (!apikey) { writeJson(res, 400, { error: "未配置 MX_APIKEY（用户级环境变量），重启 DSH 后生效" }); return }
+          const upstream = await fetch(request.url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", apikey },
+            body: JSON.stringify(request.body),
+            signal: AbortSignal.timeout(30000),
+          })
+          const text = await upstream.text()
+          if (!upstream.ok) { writeJson(res, 502, { error: "妙想接口 HTTP " + upstream.status + "：" + text.slice(0, 200) }); return }
+          let payload
+          try { payload = JSON.parse(text) } catch (e) { writeJson(res, 502, { error: "妙想返回的不是 JSON：" + text.slice(0, 200) }); return }
+          const parsed = mxParse(capability, payload)
+          const at = new Date().toISOString()
+          // 文件名以时间开头：字典序 = 时间序，历史回看不必解析全部文件
+          const stamp = at.replace(/[-:]/g, "").replace("T", "_").replace(/\..+$/, "")
+          const file = stamp + "_" + capability + ".json"
+          try {
+            const dir = BASE_DIR + "/.dsh-invest/mx"
+            await fsp.mkdir(dir, { recursive: true })
+            await fsp.writeFile(dir + "/" + file, JSON.stringify({ capability, query, at, ok: parsed.ok, result: parsed }, null, 2))
+          } catch (e) { /* 留痕失败不影响本次结果 */ }
+          if (!parsed.ok) { writeJson(res, 200, { ok: false, capability, query, at, reason: parsed.error }); return }
+          writeJson(res, 200, { ok: true, capability, query, at, file, result: parsed })
+        } catch (e) {
+          writeJson(res, 502, { error: "妙想请求失败：" + String(e && e.message ? e.message : e).slice(0, 200) })
+        }
+      },
+    },
+    {
+      // 外部数据源历史：最近几次查询（回看用）+ key 是否已配置
+      kind: "exact",
+      path: "/dsh-invest/api/mx/history",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
+        const url = new URL(req.url ?? "/", "http://localhost")
+        const limit = Math.max(1, Math.min(20, Number(queryParam(url, "limit")) || 5))
+        const dir = BASE_DIR + "/.dsh-invest/mx"
+        const items = []
+        try {
+          const names = (await fsp.readdir(dir)).filter((n) => n.endsWith(".json")).sort().reverse().slice(0, limit)
+          for (const name of names) {
+            try {
+              const saved = JSON.parse(await fsp.readFile(dir + "/" + name, "utf8"))
+              const result = saved.result || {}
+              const count = result.kind === "items"
+                ? (result.items || []).length
+                : (result.tables || []).reduce((n, t) => n + ((t && t.rows) || []).length, 0)
+              items.push({
+                file: name,
+                capability: saved.capability,
+                query: saved.query,
+                at: saved.at,
+                ok: saved.ok !== false,
+                count,
+                reason: saved.ok === false ? String(result.error || "") : "",
+              })
+            } catch (e) { /* 坏文件跳过 */ }
+          }
+        } catch (e) { /* 目录不存在 = 还没查过 */ }
+        writeJson(res, 200, { ok: true, configured: !!String(process.env.MX_APIKEY || "").trim(), items })
       },
     },
   ]

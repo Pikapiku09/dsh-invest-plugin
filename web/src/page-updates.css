@@ -749,4 +749,52 @@
 @media (max-width: 760px) { .rule-compare-grid, .decision-holding-grid { grid-template-columns: 1fr; } }
 @media (max-width: 1180px) { .decision-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 760px) { .decision-grid { grid-template-columns: 1fr; } .decision-facts { grid-template-columns: 1fr; } }
-
+/* ── 模型与数据源：三选一配置卡（ghost 层叠）+ 任务模板折叠 + 外部数据源试跑台 ── */
+.model-stack-bar { display: flex; align-items: center; gap: 10px; margin: 4px 0 12px; }
+.model-stack-count { padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--text-2); font-size: 12px; }
+.model-stack-names { display: flex; flex: 1; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.model-stack-name { padding: 2px 8px; border: 1px solid var(--line-soft); border-radius: 999px; color: var(--text-2); font-size: 12px; }
+.model-stack-name.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+/* 容器留出右下偏移的空间；两个 ghost 层与真卡同尺寸，只做「还有两张」的暗示 */
+.model-stack { position: relative; padding: 0 16px 14px 0; }
+.model-stack-ghost { position: absolute; inset: 0; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); pointer-events: none; }
+.model-stack-ghost.ghost-1 { z-index: 2; transform: translate(6px, 6px); opacity: .5; }
+.model-stack-ghost.ghost-2 { z-index: 1; transform: translate(12px, 12px); opacity: .3; }
+.model-stack-card.is-active { position: relative; z-index: 3; margin: 0; }
+.model-stack-head { margin-bottom: 14px; }
+.model-stack-title { display: flex; flex-direction: column; min-width: 0; }
+.model-stack-title strong { color: #cdd8e4; font-size: 12px; font-weight: 600; }
+.model-stack-summary { flex: 1; min-width: 0; overflow: hidden; color: var(--text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.model-stack-summary code { padding: 1px 4px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); }
+.theme-light .model-stack-title strong { color: #2b3849; }
+/* 切换：只做淡入 + 轻微上浮（900ms，缓出收尾）。不旋转、不缩放整张卡——那会让长表单明显抖动 */
+.model-stack.is-cycling .model-stack-card.is-active { animation: model-stack-settle 900ms cubic-bezier(.22, .61, .36, 1) both; }
+@keyframes model-stack-settle {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) { .model-stack.is-cycling .model-stack-card.is-active { animation: none; } }
+.settings-fold { padding: 0; margin-bottom: 16px; }
+.settings-fold > summary { display: flex; align-items: center; gap: 10px; padding: 14px 18px; list-style: none; cursor: pointer; }
+.settings-fold > summary::-webkit-details-marker { display: none; }
+.settings-fold-title { color: #cdd8e4; font-size: 13px; font-weight: 600; }
+.settings-fold-meta { flex: 1; min-width: 0; color: var(--text-2); font-size: 12px; }
+.settings-fold-caret { width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid var(--text-2); transition: transform .15s ease; }
+.settings-fold[open] > summary .settings-fold-caret { transform: rotate(180deg); }
+.settings-fold-body { padding: 0 18px 16px; }
+.theme-light .settings-fold-title { color: #2b3849; }
+.mx-caps { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
+.mx-cap { padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text-2); font-size: 12px; cursor: pointer; }
+.mx-cap.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.mx-query { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; }
+.mx-query-input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); }
+.mx-table { margin: 12px 0; overflow-x: auto; }
+.mx-table h4, .mx-history h4 { margin: 0 0 6px; color: var(--text-2); font-size: 12px; }
+.mx-items { display: grid; gap: 10px; margin: 12px 0; }
+.mx-item { padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 10px; }
+.mx-item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.mx-item-meta { color: var(--text-2); font-size: 11px; }
+.mx-item p { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; }
+.mx-history { margin-top: 12px; }
+.mx-history ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.mx-history li { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
