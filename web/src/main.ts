@@ -5,7 +5,7 @@ import './skins.css';
 import { api } from './api';
 import { renderArchive } from './archive';
 import { ruleCompareModel } from './rule-compare';
-import { renderAsk, saveComparePair, stockThreadKey } from './ask';
+import { askEntryForReport, renderAsk, reportAskHtml, reportThreadKey, saveComparePair, stockThreadKey } from './ask';
 import { renderDao } from './dao';
 import { escapeHtml, formatBytes, formatDateTime } from './format';
 import { hydrateStaticIcons, icon } from './icons';
@@ -36,7 +36,7 @@ import { APP_VERSION } from './version';
 import { handbookIndexForView, renderHandbookPanel } from './handbook';
 import { lastPromptedVersion, lastSeenVersion, markVersionPrompted, markVersionSeen, renderUpdateDialog, renderWhatsNew, shouldPromptUpdate, unseenReleases } from './whats-new';
 import { compareStockName } from './stock-index';
-import type { ConclusionRecord, CompareResponse, HoldingPosition, HoldingsImportInput, Job, LiveWatchResponse, ModelSettingsSaveInput, SettlementRow, TaskTemplate, UpdateCheckResponse, WatchAlert, WorkbenchView, WatchlistUpdateInput, LedgerColKey, DaoRole } from './types';
+import type { ConclusionRecord, CompareResponse, HoldingPosition, HoldingsImportInput, Job, LiveWatchResponse, ModelSettingsSaveInput, ReportRecord, SettlementRow, TaskTemplate, UpdateCheckResponse, WatchAlert, WorkbenchView, WatchlistUpdateInput, LedgerColKey, DaoRole } from './types';
 
 const viewElement = document.getElementById('view')!;
 const pollingJobs = new Set<string>();
@@ -2462,16 +2462,96 @@ function scrollAskThreadToBottom(): void {
   });
 }
 
+// ===== 报告级追问（v0.90.1）：多标的报告的「追问」打开报告，就整份报告提问 =====
+
+/** 追问区在组合输入期间被跳过的那次重绘（答案到了），等 compositionend 补上 */
+let reportAskPendingRender = false;
+
+/** 只重绘阅读器里的追问区：报告正文与已加载的图表不动。返回是否真的重绘了 */
+function renderReportAsk(): boolean {
+  const node = document.getElementById('reportAsk');
+  if (!node) return false;
+  const active = document.activeElement;
+  // 输入法组合输入期间不重绘：会把正在输入的节点换掉、丢掉未上屏内容（与整页 render 同一策略）
+  if (active instanceof HTMLElement && node.contains(active) && active.dataset.imeComposing === 'true') {
+    reportAskPendingRender = true;
+    return false;
+  }
+  reportAskPendingRender = false;
+  node.innerHTML = reportAskHtml(state);
+  void hydrateCharts(node); // 回答里引用的 .svg 图表路径按需加载成图片
+  return true;
+}
+
+/** 把焦点放回追问输入框（不滚视野） */
+function focusReportAskInput(): void {
+  document.querySelector<HTMLTextAreaElement>('#reportAsk [data-field="report-ask-input"]')?.focus({ preventScroll: true });
+}
+
+/** 打开报告并在末尾挂上「就这份报告追问」；报告没渲染出来（已关闭 / 读取失败）就不挂 */
+async function openReportAsk(path: string, codes: string[], charts: string[]): Promise<void> {
+  state.reportAskPath = path;
+  state.reportAskCodes = codes;
+  state.reportAskDraft = '';
+  state.reportAskError = '';
+  if (!(await openReport(path, charts)) || state.reportAskPath !== path) return;
+  const content = document.getElementById('readerContent');
+  if (!content) return;
+  const section = document.createElement('section');
+  section.id = 'reportAsk';
+  section.className = 'report-ask';
+  section.innerHTML = reportAskHtml(state);
+  content.appendChild(section);
+  focusReportAskInput();
+}
+
+/** 报告级追问：把本轮问题追加进「按报告路径分组」的线程，带最近几轮历史请求后端（只依据报告全文回答） */
+async function askAboutReport(presetQuestion?: string): Promise<void> {
+  const path = state.reportAskPath;
+  const question = String(presetQuestion ?? state.reportAskDraft ?? '').trim();
+  if (!path || !question || state.reportAskLoading) return;
+  const key = reportThreadKey(path);
+  const history = (state.askThreads[key] || []).slice(-6).map((turn) => ({ role: turn.role, text: turn.text }));
+  state.askThreads[key] = [...(state.askThreads[key] || []), { role: 'user', text: question, ts: Date.now() }];
+  persistAskThreads(state.askThreads);
+  state.reportAskDraft = '';
+  state.reportAskLoading = true;
+  state.reportAskError = '';
+  renderReportAsk();
+  focusReportAskInput(); // 发送后输入框被换掉：焦点还回去，等待期间可以接着打字
+  let rendered = true;
+  try {
+    const response = await api.askReport({ path, question, history });
+    const answer = String(response.answer || '').trim() || '（模型没有返回内容，请重试）';
+    state.askThreads[key] = [...(state.askThreads[key] || []), { role: 'assistant', text: answer, ts: Date.now() }];
+    persistAskThreads(state.askThreads);
+  } catch (error) {
+    const message = `追问失败：${errorMessage(error)}`;
+    // 期间换了报告：错误不能写进当前这份的追问区，否则用户以为是这份报告失败
+    if (state.reportAskPath === path) state.reportAskError = message;
+    else toast(message, 'error');
+  } finally {
+    state.reportAskLoading = false;
+    const hadFocus = !!document.getElementById('reportAsk')?.contains(document.activeElement);
+    rendered = renderReportAsk();
+    if (rendered && hadFocus) focusReportAskInput(); // 用户正打字时答案到了：焦点不能丢；点去别处的不抢
+  }
+  // 换了报告：答案已按路径落线程，不再动视野；用户正在打字（未重绘）也不挪
+  if (state.reportAskPath !== path || !rendered || state.reportAskError) return;
+  // 只有回答真到了才定位到答案开头；发送中与失败都不挪视野
+  const turns = document.getElementById('reportAsk')?.querySelectorAll('.ask-turn.ask-assistant');
+  turns?.[turns.length - 1]?.scrollIntoView({ block: 'start' });
+}
+
 // ===== 个股知识库（按股票归集 + 二次整理，追问直接对着知识库）=====
 let askStocksAt = 0;
 let askNotePolling = 0;
 let askNotePollTimer = 0;
 
-/** 从索引里找某份报告的个股归属：运行记录/概览的「追问」按钮只带报告路径 */
-function codeForReportPath(reportPath: string): string {
+/** 索引里按路径找报告记录：运行记录/概览/任务卡的「追问」按钮只带报告路径 */
+function reportForPath(reportPath: string): ReportRecord | undefined {
   const key = String(reportPath || '').replace(/\\/g, '/').toLowerCase();
-  const report = (state.index?.reports || []).find((item) => String(item.path || '').replace(/\\/g, '/').toLowerCase() === key);
-  return String((report && report.codes && report.codes[0]) || '');
+  return (state.index?.reports || []).find((item) => String(item.path || '').replace(/\\/g, '/').toLowerCase() === key);
 }
 
 /** 知识库页：没有选中标的时自动选第一只（按名称排序），避免右侧空白。
@@ -3499,10 +3579,20 @@ document.addEventListener('click', (event) => {
     void selectAskStock(target.dataset.code, true);
   }
   else if (action === 'ask-report' && target.dataset.path) {
-    // 运行记录/概览/任务卡的「追问」只带报告路径：解析出个股后进知识库并展开全文
-    const code = codeForReportPath(target.dataset.path) || String(target.dataset.code || '');
-    if (!code) { toast('该报告没有个股归属，无法进入个股知识库。', 'info'); return; }
-    void selectAskStock(code, true);
+    // 追问入口分流：标的档案气泡带 data-code（进这只票的知识库）；报告恰好 1 只 → 知识库并展开全文；
+    // 多只 / 无标的 / 索引里查不到 → 打开报告，就整份报告追问
+    const path = target.dataset.path;
+    const report = reportForPath(path);
+    const entry = askEntryForReport(report?.codes || [], target.dataset.code);
+    if (entry.kind === 'stock') { void selectAskStock(entry.code, true); return; }
+    if (!/\.md$/i.test(path)) { toast('该报告没有个股归属，无法进入个股知识库。', 'info'); return; }
+    void openReportAsk(path, report?.codes || [], report?.charts || []);
+  }
+  else if (action === 'report-ask-send') void askAboutReport();
+  else if (action === 'report-ask-preset' && target.dataset.question) void askAboutReport(target.dataset.question);
+  else if (action === 'report-ask-open-stock' && target.dataset.code) {
+    closeReader();
+    void selectAskStock(target.dataset.code, true);
   }
   else if (action === 'ask-stock-select' && target.dataset.code) void selectAskStock(target.dataset.code);
   else if (action === 'ask-letter-toggle' && target.dataset.letter) toggleAskLetter(target.dataset.letter);
@@ -3730,6 +3820,7 @@ document.addEventListener('input', (event) => {
   else if (target.dataset.field === 'run-query') { state.runQuery = target.value; render(); }
   else if (target.dataset.field === 'ask-query') { state.askQuery = target.value; render(); }
   else if (target.dataset.field === 'ask-input') { state.askDraft = target.value; }
+  else if (target.dataset.field === 'report-ask-input') { state.reportAskDraft = target.value; }
   else if (target.dataset.field === 'mx-query') { state.mxQuery = target.value; }
   else if (target.dataset.field === 'decision-reason' && target.dataset.code !== undefined && target.dataset.signature !== undefined) {
     // 只改状态不重绘：整页重绘会把光标顶掉，理由在下一次轮询重绘时按状态回填
@@ -3811,6 +3902,8 @@ document.addEventListener('compositionend', (event) => {
   // 组合输入期间仅更新 state，结束后一次性重绘，避免中文候选被替换节点打断。
   // 必须保焦点：否则打完一段中文，输入框被替换，光标消失（用户实测的「要继续输入还得再点」）。
   renderPreservingFocus();
+  // 报告追问区在组合输入期间被跳过的那次重绘（答案到了），现在补上
+  if (reportAskPendingRender) { renderReportAsk(); focusReportAskInput(); }
 });
 
 document.addEventListener('change', (event) => {
@@ -4006,12 +4099,19 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeChartLightbox();
   // 报告追问：Ctrl/⌘ + Enter 发送
   // 知识库追问：Enter 直接发送，Shift+Enter 换行（Ctrl/⌘+Enter 一并保留）
-  if (event.key === 'Enter' && !event.shiftKey) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     const askInput = event.target instanceof HTMLElement ? event.target.closest<HTMLTextAreaElement>('[data-field="ask-input"]') : null;
     if (askInput) {
       event.preventDefault();
       state.askDraft = askInput.value;
       void askAboutStock(state.askStock);
+      return;
+    }
+    const reportAskInput = event.target instanceof HTMLElement ? event.target.closest<HTMLTextAreaElement>('[data-field="report-ask-input"]') : null;
+    if (reportAskInput) {
+      event.preventDefault();
+      state.reportAskDraft = reportAskInput.value;
+      void askAboutReport();
       return;
     }
     const followInput = event.target instanceof HTMLElement ? event.target.closest<HTMLTextAreaElement>('[data-field="compare-follow"]') : null;

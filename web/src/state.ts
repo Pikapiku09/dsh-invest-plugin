@@ -240,6 +240,12 @@ export interface AppState {
   askSuggestions: string[];
   /** 预设编辑面板是否展开 */
   askSuggestionsEditing: boolean;
+  /** 报告级追问（多标的报告的「追问」入口，v0.90.1）：当前报告路径、涉及标的、草稿与状态 */
+  reportAskPath: string;
+  reportAskCodes: string[];
+  reportAskDraft: string;
+  reportAskLoading: boolean;
+  reportAskError: string;
   // ===== 个股知识库：按股票归集 + 二次整理，追问直接对着知识库 =====
   /** 有归集内容的个股清单（含段数、整理状态、未并入段数） */
   askStocks: StockNoteMeta[];
@@ -483,6 +489,7 @@ export const state: AppState = {
   audit: null, auditLoading: false, auditError: '', backfillRunning: false, importRunning: false, updateInfo: null,
   askQuery: '', askThreads: readAskThreads(), askDraft: '', askLoading: false, askError: '',
   askSuggestions: readAskSuggestions(), askSuggestionsEditing: false,
+  reportAskPath: '', reportAskCodes: [], reportAskDraft: '', reportAskLoading: false, reportAskError: '',
   askStocks: [], askStocksBuiltAt: '', askStocksLoading: false, askStocksError: '',
   askStock: '', askNote: null, askNoteLoading: false, askNoteError: '', askLetterCollapsed: {}, askCharts: [],
   askMode: 'kb', compareA: readComparePair().a, compareB: readComparePair().b,

@@ -326,12 +326,12 @@ function archiveDetail(state: AppState): string {
   const sourceRecords = state.archiveRecords.length || state.archiveLoading || state.archiveError ? state.archiveRecords : recordsForCode(state.index, code);
   const records = sortConclusions(sourceRecords.filter((record) => record.code === code));
   const runs = runsForCode(state.index, code);
-  // 每次运行都带「追问该份报告」入口：气泡直接跳到报告追问页并选中对应报告，
-  // 与「运行记录」页行尾气泡同一套交互（行本身仍点开报告全文）
+  // 每次运行都带「个股知识库」入口：气泡带 data-code，固定进当前这只票的知识库
+  // （多标的报告也不会被带到别只）；行本身仍点开报告全文
   const runRows = runs.slice(0, 12).map((run) => {
     const reportPath = reportForRun(state.index, run)?.path || '';
     const askButton = reportPath
-      ? `<button class="icon-button small" data-action="ask-report" data-path="${escapeHtml(reportPath)}" title="查看该报告所属个股的知识库" aria-label="查看该报告所属个股的知识库">${icon('chat', 15)}</button>`
+      ? `<button class="icon-button small" data-action="ask-report" data-path="${escapeHtml(reportPath)}" data-code="${escapeHtml(code)}" title="查看这只标的的个股知识库" aria-label="查看这只标的的个股知识库">${icon('chat', 15)}</button>`
       : '<span class="muted" title="该次运行没有归档报告">—</span>';
     return `<tr data-action="open-run" data-id="${escapeHtml(run.id)}" tabindex="0" class="clickable-row"><td class="table-date">${formatDateTime(run.ts_local || run.created_at, true)}</td><td><span class="mode-tag">${escapeHtml(run.mode || '—')}</span></td><td>${escapeHtml(truncate(run.question || '—', 42))}</td><td>${formatDuration(run.elapsed_ms)}</td><td>${runStatusBadge(run)}</td><td class="table-action"><span class="row-actions">${askButton}<button class="icon-button small" data-action="open-run" data-id="${escapeHtml(run.id)}" title="打开报告全文" aria-label="打开报告全文">${icon('external', 14)}</button></span></td></tr>`;
   }).join('');

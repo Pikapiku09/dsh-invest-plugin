@@ -165,7 +165,8 @@ function activateStockTab(target: HTMLElement): void {
   });
 }
 
-export async function openReport(path: string, charts: string[] = []): Promise<void> {
+/** 打开归档报告全文；返回是否真的渲染出来了（被更新的请求顶掉 / 已关闭 / 读取失败都是 false） */
+export async function openReport(path: string, charts: string[] = []): Promise<boolean> {
   const serial = ++requestSerial;
   const reader = readerElement();
   const content = document.getElementById('readerContent')!;
@@ -179,7 +180,7 @@ export async function openReport(path: string, charts: string[] = []): Promise<v
 
   try {
     const report = await api.report(path);
-    if (serial !== requestSerial) return;
+    if (serial !== requestSerial) return false;
     const text = String(report.text || '');
     document.getElementById('readerTitle')!.textContent = fileName(report.path || path);
     document.getElementById('readerMeta')!.textContent = `${report.path || path} · ${formatBytes(new Blob([text]).size)}`;
@@ -194,9 +195,11 @@ export async function openReport(path: string, charts: string[] = []): Promise<v
     const chartSection = chartGallery(extraCharts, '相关图表');
     content.innerHTML = `${chartSection}<article class="markdown-body">${renderMarkdown(text) || '<p>报告内容为空。</p>'}</article>`;
     void hydrateCharts(content);
+    return true;
   } catch (error) {
-    if (serial !== requestSerial) return;
+    if (serial !== requestSerial) return false;
     content.innerHTML = errorState('报告读取失败', error instanceof Error ? error.message : String(error));
+    return false;
   }
 }
 
@@ -219,7 +222,7 @@ export function initialiseReader(): void {
       return;
     }
     if (event.key !== 'Tab') return;
-    const focusable = Array.from(reader.querySelectorAll<HTMLElement>('button, a[href], [tabindex]:not([tabindex="-1"])')).filter((element) => !element.hasAttribute('disabled') && !element.closest('[hidden]'));
+    const focusable = Array.from(reader.querySelectorAll<HTMLElement>('button, textarea, a[href], [tabindex]:not([tabindex="-1"])')).filter((element) => !element.hasAttribute('disabled') && !element.closest('[hidden]'));
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable[focusable.length - 1];

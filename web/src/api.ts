@@ -116,7 +116,8 @@ export const api = {
   reindex: () => post<{ ok: boolean; stats?: unknown }>(`${BASE}/reindex`),
   /** 针对已归档报告追问（多轮：history 传最近几轮） */
   askReport: (input: { path: string; question: string; history?: Array<{ role: 'user' | 'assistant'; text: string }> }) =>
-    post<{ ok: true; answer: string; elapsedMs: number }>(`${BASE}/report-ask`, input),
+    // 走 postSlow（180s）：这是一次模型调用，正常 30-120 秒；post 的 30 秒上限会在正常作答途中被判超时
+    postSlow<{ ok: true; answer: string; elapsedMs: number }>(`${BASE}/report-ask`, input),
   report: (path: string) => request<{ path: string; text: string }>(
     `${BASE}/report?path=${encodeURIComponent(path)}`,
   ),

@@ -207,6 +207,16 @@
 .theme-light .ask-user .ask-bubble { border-color: rgba(var(--accent-rgb), .28); }
 @media (max-width: 980px) { .ask-layout { grid-template-columns: 1fr; } .ask-list { position: static; } .ask-report-list { max-height: 30vh; } }
 
+/* ===== 报告阅读器：就整份报告追问（多标的报告的「追问」入口，v0.90.1）===== */
+/* section 自身不参与布局：吸底的 dock 必须是内容区的直接子节点，否则 sticky 只在 section 内部生效，
+   报告没滚到末尾就看不到输入框 */
+.report-ask { display: contents; }
+.report-ask-thread { display: flex; flex-direction: column; gap: 10px; max-width: 860px; margin: 30px auto 12px; padding-top: 18px; border-top: 1px solid var(--line); }
+/* 吸底：不透明底色与阅读器面板一致，报告正文不会从输入框下面透出来 */
+.report-ask-dock { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 8px; max-width: 860px; margin: 0 auto; padding: 10px 0 16px; background: #10171f; }
+.theme-light .report-ask-dock { background: #ffffff; }
+.report-ask-codes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
+
 /* ===== 全局回到顶部（v0.33）===== */
 .back-to-top { position: fixed; right: 22px; bottom: 26px; z-index: 40; display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--text-2); box-shadow: 0 8px 24px rgba(0, 0, 0, .28); cursor: pointer; transition: transform .15s ease, border-color .15s ease, color .15s ease; }
 .back-to-top:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-2px); }

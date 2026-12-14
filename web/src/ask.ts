@@ -10,6 +10,22 @@ import type { CompareDim, CompareGate, CompareResponse, CompareStock, StockNoteD
 /** 追问线程按股票代码分组存（localStorage）：换报告不影响，同一只股票的对话始终连续 */
 export const stockThreadKey = (code: string): string => 'stock:' + String(code || '').toUpperCase();
 
+/** 报告级追问线程按报告路径分组存：与个股线程（stock:代码）互不串台 */
+export const reportThreadKey = (path: string): string => 'report:' + String(path || '');
+
+/**
+ * 「追问」入口分流（纯函数）：
+ *   ① 显式指定标的（标的档案的气泡）→ 这只票的知识库；
+ *   ② 报告恰好涉及 1 只 → 这只票的知识库（它汇总了该股全部历史报告）；
+ *   ③ 多只 / 无标的 / 索引里查不到 → 就整份报告追问（模型读报告全文）。
+ */
+export function askEntryForReport(codes: string[], explicitCode = ''): { kind: 'stock'; code: string } | { kind: 'report' } {
+  const explicit = String(explicitCode || '').toUpperCase();
+  if (explicit) return { kind: 'stock', code: explicit };
+  const list = (codes || []).map((code) => String(code || '').toUpperCase()).filter(Boolean);
+  return list.length === 1 ? { kind: 'stock', code: list[0] } : { kind: 'report' };
+}
+
 /** 预设提问：普通态显示为可点气泡；编辑态可逐条改名/删除/新增/恢复默认（localStorage 持久化） */
 function suggestionsHtml(state: AppState): string {
   if (state.askSuggestionsEditing) {
@@ -41,7 +57,36 @@ function threadHtml(state: AppState, code: string, name: string): string {
         turn.role === 'user'
           ? `<span class="ask-turn-actions"><button class="ask-mini" type="button" data-action="ask-copy" data-turn="${index}" title="复制这条提问">${icon('file', 12)}复制</button><button class="ask-mini" type="button" data-action="ask-edit" data-turn="${index}" title="把这条提问放回输入框改写后重发">${icon('edit', 12)}修改</button></span>`
           : ''}</div>
-    </div>`).join('') + suggestionsHtml(state);
+      </div>`).join('') + suggestionsHtml(state);
+}
+
+/** 报告阅读器底部的「就这份报告追问」：线程 + 预设提问 + 吸底的标的入口与输入框（纯渲染） */
+export function reportAskHtml(state: AppState): string {
+  const thread = state.askThreads[reportThreadKey(state.reportAskPath || '')] || [];
+  const nameOf = (code: string): string =>
+    state.askStocks.find((item) => item.code === code)?.name || state.index?.codes?.[code]?.name || code;
+  const turns = thread.map((turn) => `<div class="ask-turn ask-${turn.role}">
+      <span class="ask-role">${turn.role === 'user' ? '你' : '助手'}</span>
+      <div class="ask-bubble${turn.role === 'assistant' ? ' ask-markdown' : ''}">${turn.role === 'assistant' ? renderMarkdown(turn.text) : escapeHtml(turn.text).replace(/\n/g, '<br/>')}</div>
+    </div>`).join('');
+  const presets = state.askSuggestions
+    .map((text) => `<button class="ask-chip" data-action="report-ask-preset" data-question="${escapeHtml(text)}">${escapeHtml(text)}</button>`)
+    .join('');
+  const stockChips = (state.reportAskCodes || [])
+    .map((code) => `<button class="ask-chip" data-action="report-ask-open-stock" data-code="${escapeHtml(code)}" title="进 ${escapeHtml(nameOf(code))} 的个股知识库">${escapeHtml(nameOf(code))}</button>`)
+    .join('');
+  const body = thread.length
+    ? turns
+    : `<div class="ask-hint">${icon('chat', 20)}<div><strong>就这份报告提问</strong><p>回答只依据上面这份报告的全文，报告里没写的会明说「报告未涉及」。支持连续追问，历史轮次会一起带上。</p></div></div>`;
+  return `<div class="report-ask-thread">${body}${presets ? `<div class="ask-suggestions">${presets}</div>` : ''}</div>
+    <div class="report-ask-dock">
+      ${stockChips ? `<div class="report-ask-codes"><span>涉及标的（点名称进个股知识库）：</span>${stockChips}</div>` : ''}
+      ${state.reportAskError ? `<div class="inline-warning">${icon('alert', 15)}${escapeHtml(state.reportAskError)}</div>` : ''}
+      <div class="ask-compose">
+        <textarea data-field="report-ask-input" rows="2" placeholder="就这份报告提问，例如：这几只里哪只最值得先动手？（Enter 发送，Shift + Enter 换行）">${escapeHtml(state.reportAskDraft || '')}</textarea>
+        <button class="button button-primary" data-action="report-ask-send" ${state.reportAskLoading ? 'disabled' : ''}>${state.reportAskLoading ? '<span class="spinner"></span>思考中' : `${icon('play', 15)}发送`}</button>
+      </div>
+    </div>`;
 }
 
 /**

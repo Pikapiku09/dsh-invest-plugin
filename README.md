@@ -3,7 +3,7 @@
 > DSH（DeepSeek Harness）插件。把「选股 → 消息 → 深度诊断 → 综合决策」做成一条可复用的多角色子代理流水线，
 > 并配一个本机网页工作台：一键任务、模型配置、持仓管理、结论记忆、标的档案、明暗主题。
 
-**当前版本：v0.90.0**
+**当前版本：v0.90.1**
 
 ---
 
@@ -359,6 +359,7 @@ http://127.0.0.1:<DSH端口>/dsh-invest/app
 | GET | `/dsh-invest/api/index` | 索引投影 |
 | GET | `/dsh-invest/api/holdings` | 持仓账本 |
 | GET | `/dsh-invest/api/report` | 报告原文（白名单路径） |
+| POST | `/dsh-invest/api/report-ask` | 就整份报告追问（多标的报告的「追问」入口；线程按报告路径保存） |
 | GET | `/dsh-invest/api/templates` | 7 模板（含生效预设） |
 | POST | `/dsh-invest/api/run` | 触发一键任务 |
 | GET | `/dsh-invest/api/job` | 单任务详情（进度/结果） |
