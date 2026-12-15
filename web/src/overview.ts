@@ -345,10 +345,11 @@ function liveSignalChip(sig: LiveSignalRef | null): string {
 
 function liveHoldingRow(h: LiveHoldingRow, asking: string): string {
   const stopTone = h.dist_stop_pct === null ? '' : (h.dist_stop_pct <= 0 ? 'live-bad' : h.dist_stop_pct <= 5 ? 'live-warn' : 'live-flat');
+  const riskClass = h.dist_stop_pct !== null && h.dist_stop_pct <= 0 ? ' is-risk' : '';
   const conflict = h.stop_conflict
     ? '<span class="live-flag" title="' + escapeHtml('档案/执行止损 ' + val(h.eff_stop) + '（' + h.eff_stop_src + '）与最新结论止损 ' + val(h.concl_stop) + ' 相差超过 3%，请决定以哪个为准') + '">⚠</span>'
     : '';
-  return '<tr class="clickable-row" data-action="select-code" data-code="' + escapeHtml(h.code) + '">'
+  return '<tr class="clickable-row' + riskClass + '" data-action="select-code" data-code="' + escapeHtml(h.code) + '">'
     + '<td><div class="stock-cell"><strong>' + escapeHtml(h.name) + '</strong><small>' + escapeHtml(h.code) + '</small></div></td>'
     + '<td><div class="watch-price"><b>' + escapeHtml(liveNumText(h.price, 3)) + '</b><small class="' + liveTone(h.change_pct) + '">' + escapeHtml(livePctText(h.change_pct)) + '</small></div></td>'
     + '<td><div class="watch-price"><b>' + escapeHtml(liveNumText(h.cost, 3)) + '</b><small>' + escapeHtml(liveNumText(h.shares, 0)) + '股</small></div></td>'
@@ -407,38 +408,43 @@ function livePanel(state: AppState): string {
   const sess = doc.session;
   const running = s.enabled && sess.inSession;
   const a = snap.account;
+  const presets = ['极简', '标准', '盯盘'].map((p) => '<button class="live-preset' + (s.preset === p ? ' active' : '') + '" data-action="live-preset" data-preset="' + p + '" aria-pressed="' + (s.preset === p ? 'true' : 'false') + '"' + (state.liveWatchSaving ? ' disabled' : '') + '>' + p + '</button>').join('');
   const head = '<div class="live-head">'
     + '<div class="live-head-main">'
-    + '<span class="' + (running ? 'live-indicator active' : 'live-indicator') + '"><i></i>' + escapeHtml(sess.label) + ' ' + escapeHtml(sess.hm) + (s.enabled ? '' : ' · 已暂停') + '</span>'
-    + '<div class="live-account">'
-    + '<span>总资产 <b>' + escapeHtml(liveMoney(a.total_asset)) + '</b></span>'
-    + '<span>现金 <b>' + escapeHtml(liveMoney(a.cash)) + '</b></span>'
-    + '<span>仓位 <b>' + escapeHtml(liveNumText(a.position_pct, 1)) + '%</b></span>'
-    + '<span>浮动 <b class="' + liveTone(a.float_pnl) + '">' + escapeHtml((a.float_pnl !== null && a.float_pnl > 0 ? '+' : '') + liveMoney(a.float_pnl)) + '</b></span>'
-    + '</div></div>'
-    + '<div class="live-actions">'
-    + ['极简', '标准', '盯盘'].map((p) => '<button class="live-preset' + (s.preset === p ? ' active' : '') + '" data-action="live-preset" data-preset="' + p + '"' + (state.liveWatchSaving ? ' disabled' : '') + '>' + p + '</button>').join('')
+    + '<div class="live-title-row"><h2>盘中盯盘</h2>'
+    + '<span class="' + (running ? 'live-indicator active' : 'live-indicator') + '"><i></i>' + escapeHtml(sess.label) + ' ' + escapeHtml(sess.hm) + (s.enabled ? '' : ' · 已暂停') + '</span></div>'
+    + '<p class="live-subtitle">规则层每 ' + s.intervalSec + ' 秒抓一次现价 · 只做事实对照，不给新建议</p>'
+    + '</div>'
+    + '<div class="live-actions"><div class="live-presets" role="group" aria-label="盯盘档位">' + presets + '</div>'
     + '<button class="button ' + (s.enabled ? 'button-secondary' : 'button-primary') + '" data-action="live-toggle"' + (state.liveWatchSaving ? ' disabled' : '') + '>'
     + icon(s.enabled ? 'close' : 'play', 14) + (s.enabled ? ' 暂停盯盘' : ' 开启盯盘') + '</button>'
     + '<button class="button button-secondary" data-action="live-tick"' + (state.liveWatchTicking ? ' disabled' : '') + '>'
     + icon('refresh', 14) + (state.liveWatchTicking ? ' 抓取中…' : ' 立即刷新') + '</button>'
     + '</div></div>';
+  const account = '<div class="live-account">'
+    + '<div class="live-metric"><span>总资产</span><b>' + escapeHtml(liveMoney(a.total_asset)) + '</b></div>'
+    + '<div class="live-metric"><span>可用现金</span><b>' + escapeHtml(liveMoney(a.cash)) + '</b></div>'
+    + '<div class="live-metric"><span>仓位</span><b>' + escapeHtml(liveNumText(a.position_pct, 1)) + '%</b></div>'
+    + '<div class="live-metric"><span>浮动盈亏</span><b class="' + liveTone(a.float_pnl) + '">' + escapeHtml((a.float_pnl !== null && a.float_pnl > 0 ? '+' : '') + liveMoney(a.float_pnl)) + '</b></div>'
+    + '</div>';
   const meta = '<p class="live-meta">每 ' + s.intervalSec + ' 秒判定 · 播报节奏 ' + (s.broadcastEveryMin > 0 ? s.broadcastEveryMin + ' 分钟' : '仅事件')
     + ' · 最近 tick ' + escapeHtml(s.lastTickAt ? formatDateTime(s.lastTickAt, true) : '—')
     + ' · 今日 ' + s.tickCount + ' 次判定 / ' + s.eventCount + ' 条事件 / 快问 ' + s.llmCount + '/' + s.llmDailyCap
     + (s.lastError ? ' · <span class="live-bad">上次失败：' + escapeHtml(truncate(s.lastError, 80)) + '</span>' : '')
     + '</p>';
   const conflictBar = snap.conflicts.length
-    ? '<div class="inline-note">' + icon('alert', 15) + '<span><b>' + snap.conflicts.length + ' 项止损建议偏离执行口径</b>（超过 5% 才提示）：'
+    ? '<div class="inline-note live-conflict">' + icon('alert', 15) + '<span><b>' + snap.conflicts.length + ' 项止损建议偏离执行口径</b>（超过 5% 才提示）：'
       + snap.conflicts.slice(0, 3).map((c) => escapeHtml(c)).join('；') + '。执行止损以档案为准，要不要上移由你决定。</span></div>'
     : '';
   const holdingsTable = snap.holdings.length
-    ? '<div class="table-scroll"><table class="data-table live-table"><thead><tr><th>标的</th><th>现价 / 今日</th><th>成本 / 股数</th>'
+    ? '<div class="live-table-head"><h3>持仓对照</h3><span>' + snap.holdings.length + ' 只 · 市值 ' + escapeHtml(liveMoney(a.market_value)) + '</span></div>'
+      + '<p class="table-scroll-hint live-scroll-hint">左右滑动查看全部列</p>'
+      + '<div class="table-scroll"><table class="data-table live-table"><thead><tr><th>标的</th><th>现价 / 今日</th><th>成本 / 股数</th>'
       + '<th title="浮动盈亏（元）与收益率">浮盈</th><th>权重</th><th>生效止损</th><th>距止损</th><th>今日信号</th><th></th></tr></thead><tbody>'
       + snap.holdings.map((h) => liveHoldingRow(h, state.liveAsking)).join('') + '</tbody></table></div>'
     : emptyState('账本里没有在持标的', '先在持仓工作区确认账本，盯盘会按账本逐只比对。', 'layers');
   const watchTable = snap.watch.length
-    ? '<details class="live-watch-details"><summary>观察池 ' + snap.watch.length + ' 只 · ' + snap.watch.filter((w) => w.in_buy_zone).length + ' 只已到价</summary>'
+    ? '<details class="live-watch-details" data-field="live-watch-pool"><summary>观察池 ' + snap.watch.length + ' 只 · ' + snap.watch.filter((w) => w.in_buy_zone).length + ' 只已到价</summary>'
       + '<div class="table-scroll"><table class="data-table live-table"><thead><tr><th>标的</th><th>现价 / 今日</th><th>买入区</th><th>距买区</th><th>今日信号</th></tr></thead><tbody>'
       + snap.watch.map(liveWatchRow).join('') + '</tbody></table></div></details>'
     : '';
@@ -449,11 +455,19 @@ function livePanel(state: AppState): string {
   const olderLog = log.filter((e) => logYmd(e) !== todayYmd);
   const logList = (items: LiveLogEntry[]): string => '<ul class="live-log">' + items.map(liveLogItem).join('') + '</ul>';
   // data-field 让 render() 记住展开状态，60 秒轮询重绘时不会被自动收起
+  const todayHead = todayLog.slice(0, 4);
+  const todayRest = todayLog.slice(4);
+  const todayBlock = todayLog.length
+    ? logList(todayHead)
+      + (todayRest.length
+        ? '<details class="live-more" data-field="live-log-today-more"><summary>今天还有 ' + todayRest.length + ' 条记录</summary>' + logList(todayRest) + '</details>'
+        : '')
+    : '';
   const olderBlock = olderLog.length
     ? '<details class="live-watch-details" data-field="live-log-older"><summary>更早的记录 ' + olderLog.length + ' 条</summary>' + logList(olderLog) + '</details>'
     : '';
-  const timeline = (todayLog.length
-    ? logList(todayLog)
+  const timeline = (todayBlock
+    ? todayBlock
     : '<p class="muted compact">' + (olderLog.length
       ? '今天还没有盘中记录，更早的 ' + olderLog.length + ' 条已折叠。'
       : '还没有播报记录。开启盯盘后，每 ' + s.broadcastEveryMin + ' 分钟会在这里留一条事实对照，触发规则时立即记一条事件。') + '</p>') + olderBlock;
@@ -462,9 +476,9 @@ function livePanel(state: AppState): string {
       + '<p>' + escapeHtml(state.liveAnswer.text || state.liveAnswer.error || '') + '</p></div>'
     : '';
   return '<section class="panel live-panel" id="overview-live">'
-    + sectionHeading('盘中盯盘', '规则层每 ' + s.intervalSec + ' 秒抓一次现价 · 只做事实对照，不给新建议', '')
-    + head + meta + conflictBar + holdingsTable + watchTable
-    + '<div class="live-log-wrap">' + '<h3 class="live-sub-head">盘中时间线</h3>' + timeline + '</div>'
+    + head + account + meta + conflictBar + holdingsTable + watchTable
+    + '<div class="live-log-wrap"><div class="live-log-head"><h3 class="live-sub-head">盘中时间线</h3>'
+    + '<span>今日 ' + todayLog.length + ' 条' + (olderLog.length ? ' · 更早 ' + olderLog.length + ' 条' : '') + '</span></div>' + timeline + '</div>'
     + answer
     + '</section>';
 }
@@ -485,7 +499,7 @@ export function renderOverview(state: AppState): string {
   const lastReport = lastRun ? reportForRun(index, lastRun) : null;
   const lastBackfilled = lastRun?.backfilled === true;
   const warning = state.indexError ? '<div class="inline-warning">' + icon('alert', 16) + '索引刷新失败，当前展示上次数据：' + escapeHtml(state.indexError) + '</div>' : '';
-  const header = pageHeader('投研概览', '先看最近判断，再追溯证据；每一次分析都能一键回到标的、报告，或直接追问。', '<button class="button button-primary" data-action="navigate" data-view="tasks">' + icon('sparkles', 16) + '发起新分析</button>');
+  const header = pageHeader('投研概览', '盘中持仓对照、上次分析与最近运行，一屏看清当前状态。', '<button class="button button-primary" data-action="navigate" data-view="tasks">' + icon('sparkles', 16) + '发起新分析</button>');
   // 顶部统计卡已移除（标的档案 / 待处理提醒 / 累计运行）：档案规模与待处理提醒在下方监控面板可见，
   // 累计运行改为左侧栏环形进度（含任务类型分类），概览只保留「上次分析 + 最近运行 + 档案监控」三段式。
 
@@ -493,7 +507,12 @@ export function renderOverview(state: AppState): string {
     ? '<button class="button button-primary" data-action="open-report-id" data-id="' + escapeHtml(lastRun?.report_id ?? '') + '">' + icon('file', 15) + '阅读报告</button>'
     : (lastReport ? '<button class="button button-primary" data-action="open-run" data-id="' + escapeHtml(lastRun?.id ?? '') + '">' + icon('file', 15) + '阅读报告</button>' : '');
   const askLast = lastReport ? '<button class="button button-secondary" data-action="ask-report" data-path="' + escapeHtml(lastReport.path) + '">' + icon('chat', 15) + '追问这份报告</button>' : '';
-  const lastAnalysis = lastRun ? '<section class="panel last-analysis"><div class="last-analysis-label"><span>' + icon('sparkles', 15) + '上次分析</span><time>' + formatDateTime(lastRun.ts_local || lastRun.created_at) + (lastBackfilled ? ' · 报告回填' : '') + '</time></div><div class="last-analysis-main"><div class="last-analysis-copy"><div class="last-stock"><strong>' + escapeHtml(stockName(index, lastCode)) + '</strong><span class="mono">' + escapeHtml(lastCode || '—') + '</span>' + (lastRecord ? stanceBadge(lastRecord.stance, lastRecord.stance_raw) : '<span class="stance-badge stance-neutral">未形成结构化结论</span>') + '</div><h2 title="' + escapeHtml(lastRun.question || '未命名研究任务') + '">' + escapeHtml(truncate(lastRun.question || '未命名研究任务', 64)) + '</h2><p>' + escapeHtml(truncate(lastRecord?.thesis || '本次运行没有提取到结论摘要，可直接打开报告查看完整分析。', 180)) + '</p><div class="last-levels"><span>目标 <b>' + escapeHtml(lastRecord?.target ?? '—') + '</b></span><span>止损 <b>' + escapeHtml(lastRecord?.stop ?? '—') + '</b></span><span>耗时 <b>' + formatDuration(lastRun.elapsed_ms) + '</b></span></div></div><div class="last-analysis-actions">' + openLast + askLast + (lastCode ? '<button class="button button-secondary" data-action="select-code" data-code="' + escapeHtml(lastCode) + '">' + icon('archive', 15) + '查看档案</button>' : '') + '</div></div></section>' : '';
+  const lastAnalysis = lastRun ? '<section class="panel last-analysis"><div class="last-analysis-label"><span>' + icon('sparkles', 15) + '上次分析</span><time>' + escapeHtml(formatDateTime(lastRun.ts_local || lastRun.created_at)) + (lastBackfilled ? ' · 报告回填' : '') + '</time></div>'
+    + '<div class="last-stock"><strong>' + escapeHtml(stockName(index, lastCode)) + '</strong><span class="mono">' + escapeHtml(lastCode || '—') + '</span>' + (lastRecord ? stanceBadge(lastRecord.stance, lastRecord.stance_raw) : '<span class="stance-badge stance-neutral">未形成结构化结论</span>') + '</div>'
+    + '<h2 title="' + escapeHtml(lastRun.question || '未命名研究任务') + '">' + escapeHtml(truncate(lastRun.question || '未命名研究任务', 64)) + '</h2>'
+    + '<p>' + escapeHtml(truncate(lastRecord?.thesis || '本次运行没有提取到结论摘要，可直接打开报告查看完整分析。', 180)) + '</p>'
+    + '<div class="last-levels"><div><span>目标</span><b>' + escapeHtml(lastRecord?.target ?? '—') + '</b></div><div><span>止损</span><b>' + escapeHtml(lastRecord?.stop ?? '—') + '</b></div><div><span>耗时</span><b>' + escapeHtml(formatDuration(lastRun.elapsed_ms)) + '</b></div></div>'
+    + '<div class="last-analysis-actions">' + openLast + askLast + (lastCode ? '<button class="button button-secondary" data-action="select-code" data-code="' + escapeHtml(lastCode) + '">' + icon('archive', 15) + '查看档案</button>' : '') + '</div></section>' : '';
 
   const runItems = rows.slice(0, 3).map((run) => {
     const code = runCode(run, records);
@@ -501,9 +520,9 @@ export function renderOverview(state: AppState): string {
     const hasReport = Boolean(reportForRun(index, run));
     const action = run.backfilled ? 'open-report-id' : 'open-run';
     const actionId = run.backfilled ? String(run.report_id ?? '') : String(run.id);
-    return '<button class="recent-run" data-action="' + action + '" data-id="' + escapeHtml(actionId) + '"><span class="recent-run-top"><span class="mode-tag">' + escapeHtml(run.mode || '未标模式') + '</span>' + (record ? stanceBadge(record.stance, record.stance_raw) : runStatusBadge(run)) + '</span><strong>' + escapeHtml(stockName(index, code)) + '</strong><span class="recent-run-code">' + escapeHtml(code || '组合/市场') + '</span><span class="recent-run-question">' + escapeHtml(truncate(run.question || '未命名研究任务', 48)) + '</span><span class="recent-run-meta"><span>' + formatDateTime(run.ts_local || run.created_at, true) + '</span><span>' + (hasReport ? '可读报告' : '无归档') + ' · ' + formatDuration(run.elapsed_ms) + '</span></span></button>';
+    return '<button class="recent-run" data-action="' + action + '" data-id="' + escapeHtml(actionId) + '"><span class="recent-run-top"><span class="mode-tag">' + escapeHtml(run.mode || '未标模式') + '</span><span class="recent-run-time">' + escapeHtml(formatDateTime(run.ts_local || run.created_at, true)) + '</span></span><span class="recent-run-main"><strong>' + escapeHtml(stockName(index, code)) + '</strong>' + (record ? stanceBadge(record.stance, record.stance_raw) : runStatusBadge(run)) + '</span><span class="recent-run-question">' + escapeHtml(truncate(run.question || '未命名研究任务', 48)) + '</span><span class="recent-run-meta"><span class="recent-run-code">' + escapeHtml(code || '组合/市场') + '</span><span>' + (hasReport ? '可读报告' : '无归档') + ' · ' + formatDuration(run.elapsed_ms) + '</span></span></button>';
   }).join('');
-  const recentRuns = '<section class="panel overview-runs">' + sectionHeading('最近运行', '最近 3 次流水线：标的、结论与报告入口', '<button class="text-button" data-action="goto-runs">全部记录' + icon('arrow', 14) + '</button>') + '<div class="recent-run-strip">' + (runItems || emptyState('暂无运行记录', '从一键任务开始第一次分析。', 'runs')) + '</div></section>';
+  const recentRuns = '<section class="panel overview-runs"><div class="rail-head"><div><h2>最近运行</h2><p>最近 3 次流水线：标的、结论与报告入口</p></div><button class="text-button" data-action="goto-runs">全部记录' + icon('arrow', 14) + '</button></div><div class="recent-run-list">' + (runItems || emptyState('暂无运行记录', '从一键任务开始第一次分析。', 'runs')) + '</div></section>';
 
   // 概览第一屏给「现在怎么样了」（盘中盯盘），其次才是「上次分析」。
   // 行业暴露面板已移除：热力快照从未生成过，且 4 只持仓里 2 只是 ETF 无行业分类，
@@ -511,5 +530,6 @@ export function renderOverview(state: AppState): string {
   // 第一屏：市场节奏（能不能加仓）→ 盘中盯盘（现在怎么样）→ 上次分析（最近判断）→ 最近运行（追溯）
   // 今日行动卡已按用户要求从概览移除（2026-12-04）：判定接口与 renderDecisionPanel 保留，
   // 标的档案的止损人工复核仍靠它给的计划签名（plan_signature）才能提交。
-  return header + warning + renderStopReviewDue(state.stopReviews) + renderMarketStrip(state.decisions?.market) + livePanel(state) + lastAnalysis + recentRuns;
+  return '<div class="overview-page">' + header + warning + renderStopReviewDue(state.stopReviews) + renderMarketStrip(state.decisions?.market)
+    + '<div class="overview-layout"><div class="overview-main">' + livePanel(state) + '</div><aside class="overview-rail">' + lastAnalysis + recentRuns + '</aside></div></div>';
 }

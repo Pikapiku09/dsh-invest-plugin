@@ -1081,3 +1081,435 @@
   .task-runs-caret { margin-left: auto; }
   .task-runs-body { padding: 0 12px 12px; }
 }
+
+/* ===== v0.93.0：概览页重排（左侧盘中主区 + 右侧最近判断轨道） ===== */
+.overview-page, .holdings-page { color: var(--text); }
+.overview-page .page-header, .holdings-page .page-header { align-items: center; margin-bottom: 16px; }
+.overview-page .page-header h1, .holdings-page .page-header h1 { margin: 2px 0 4px; color: var(--text); font-size: clamp(22px, 1.8vw, 27px); font-weight: 650; line-height: 1.25; letter-spacing: .01em; }
+.overview-page .page-header p, .holdings-page .page-header p { max-width: 760px; margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.overview-page .eyebrow, .holdings-page .eyebrow { color: var(--accent); font-size: 10px; letter-spacing: .12em; }
+.overview-page .inline-warning, .holdings-page .inline-warning { margin: 0 0 12px; font-size: 12px; line-height: 1.55; }
+
+/* 市场节奏条与到期提醒 */
+.overview-page .market-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 14px; padding: 8px 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface); color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.overview-page .market-strip-label { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 600; }
+.overview-page .market-strip-state { color: var(--text); font-weight: 650; }
+.overview-page .market-strip b { color: var(--text); font-weight: 600; }
+.overview-page .market-strip small { margin-left: auto; color: var(--muted); font-size: 11px; }
+.overview-page .market-strip.is-degraded { border-color: rgba(var(--amber-rgb), .32); background: rgba(var(--amber-rgb), .05); }
+.overview-page .market-strip.is-degraded .market-strip-label, .overview-page .market-strip .market-strip-state.is-degraded { color: var(--amber); }
+.overview-page .market-strip.is-degraded .market-strip-state { color: var(--text-2); }
+.overview-page .stop-due-panel { margin-bottom: 14px; padding: 14px 16px; }
+.overview-page .stop-due-panel .archive-section-title { margin-bottom: 8px; }
+.overview-page .stop-due-list { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+
+/* 主轨道双栏 */
+.overview-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.overview-main, .overview-rail { min-width: 0; }
+.overview-rail { display: flex; flex-direction: column; gap: 16px; }
+
+/* 盘中盯盘 */
+.overview-page .live-panel { padding: 18px 20px; }
+.overview-page .live-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 12px; }
+.overview-page .live-head-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.overview-page .live-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.overview-page .live-title-row h2 { margin: 0; color: var(--text); font-size: 16px; font-weight: 650; line-height: 1.4; }
+.overview-page .live-subtitle { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.overview-page .live-indicator { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--text-2); font-size: 11px; font-weight: 500; line-height: 1.5; white-space: nowrap; }
+.overview-page .live-indicator i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.overview-page .live-indicator.active { border-color: rgba(var(--mint-rgb), .28); background: rgba(var(--mint-rgb), .07); color: var(--mint); }
+.overview-page .live-indicator.active i { background: var(--mint); box-shadow: 0 0 0 3px rgba(var(--mint-rgb), .12); }
+.overview-page .live-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.overview-page .live-presets { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); }
+.overview-page .live-presets .live-preset { padding: 3px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.overview-page .live-presets .live-preset:hover:not(:disabled) { background: var(--surface-3); color: var(--text-2); }
+.overview-page .live-presets .live-preset.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.overview-page .live-actions > .button { min-height: 30px; padding: 0 10px; border-radius: 8px; font-size: 11px; gap: 5px; }
+.overview-page .live-account { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0 0 10px; overflow: hidden; border: 1px solid var(--line-soft); border-radius: 11px; background: var(--surface-2); }
+.overview-page .live-metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 9px 14px; }
+.overview-page .live-metric + .live-metric { border-left: 1px solid var(--line-soft); }
+.overview-page .live-metric span { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.overview-page .live-metric b { overflow: hidden; color: var(--text); font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 17px; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; text-overflow: ellipsis; }
+.overview-page .live-metric b.live-up { color: var(--red); }
+.overview-page .live-metric b.live-down { color: var(--green); }
+.overview-page .live-metric b.live-flat { color: var(--text-2); }
+.overview-page .live-meta { margin: 0 0 10px; color: var(--muted); font-size: 11px; line-height: 1.6; font-variant-numeric: tabular-nums; }
+.overview-page .live-conflict { margin: 0 0 12px; padding: 9px 11px; border-color: rgba(var(--amber-rgb), .24); border-radius: 9px; background: rgba(var(--amber-rgb), .06); color: var(--text-2); font-size: 11px; line-height: 1.55; }
+.overview-page .live-conflict .icon { margin-top: 1px; color: var(--amber); opacity: 1; }
+.overview-page .live-conflict b { color: var(--amber); font-weight: 600; }
+.overview-page .live-table-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 2px 0 4px; }
+.overview-page .live-table-head h3 { margin: 0; color: var(--text-2); font-size: 12px; font-weight: 600; }
+.overview-page .live-table-head span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.overview-page .live-scroll-hint { display: none; margin: 0 0 5px; color: var(--muted); font-size: 11px; }
+.overview-page .live-table { min-width: 700px; }
+.overview-page .live-table th { padding: 7px 9px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0; }
+.overview-page .live-table td { padding: 9px 9px; border-bottom: 1px solid var(--line-soft); color: var(--text-2); font-size: 12px; }
+.overview-page .live-table tbody tr:hover { background: var(--surface-2); }
+.overview-page .live-table tr.is-risk { background: rgba(var(--red-rgb), .035); }
+.overview-page .live-table tr.is-risk td:first-child { box-shadow: inset 2px 0 0 var(--red); }
+.overview-page .stock-cell strong { color: var(--text); font-size: 12px; font-weight: 600; }
+.overview-page .stock-cell small { color: var(--muted); font-size: 11px; }
+.overview-page .watch-price b { color: var(--text); font-family: "SFMono-Regular", Consolas, monospace; font-size: 12px; font-weight: 600; }
+.overview-page .watch-price small { font-size: 11px; }
+.overview-page .live-sub { color: var(--muted); font-size: 11px; line-height: 1.45; }
+.overview-page .live-sub.live-up { color: var(--red); }
+.overview-page .live-sub.live-down { color: var(--green); }
+.overview-page .live-why { color: var(--accent); font-size: 11px; font-weight: 500; }
+.overview-page .live-watch-details, .overview-page .live-more { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.overview-page .live-more { margin-top: 6px; }
+.overview-page .live-watch-details > summary, .overview-page .live-more > summary { display: inline-flex; align-items: center; gap: 6px; padding: 3px 0; color: var(--text-2); font-size: 12px; line-height: 1.5; list-style: none; cursor: pointer; user-select: none; }
+.overview-page .live-watch-details > summary::-webkit-details-marker, .overview-page .live-more > summary::-webkit-details-marker { display: none; }
+.overview-page .live-watch-details > summary::before, .overview-page .live-more > summary::before { content: "▸"; flex: none; color: var(--muted); font-size: 10px; }
+.overview-page .live-watch-details[open] > summary::before, .overview-page .live-more[open] > summary::before { content: "▾"; }
+.overview-page .live-watch-details > summary:hover, .overview-page .live-more > summary:hover { color: var(--accent); }
+.overview-page .live-log-wrap { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.overview-page .live-log-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.overview-page .live-sub-head { margin: 0; color: var(--text-2); font-size: 12px; font-weight: 600; letter-spacing: 0; }
+.overview-page .live-log-head > span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.overview-page .live-log { gap: 0; }
+.overview-page .live-log-item { display: grid; grid-template-columns: 72px 38px minmax(0, 1fr); align-items: start; gap: 8px; padding: 7px 2px; border: 0; border-bottom: 1px dashed var(--line-soft); border-radius: 0; background: transparent; font-size: 12px; }
+.overview-page .live-log-item:last-child { border-bottom: 0; }
+.overview-page .live-log-time { color: var(--muted); font-size: 11px; line-height: 1.7; white-space: nowrap; }
+.overview-page .live-log-tag { display: inline-flex; justify-content: center; padding: 1px 0; border-radius: 5px; background: var(--surface-2); color: var(--text-2); font-size: 11px; line-height: 1.7; }
+.overview-page .live-log-tag.live-bad { background: rgba(var(--red-rgb), .09); color: var(--red); }
+.overview-page .live-log-tag.live-good { background: rgba(var(--green-rgb), .09); color: var(--green); }
+.overview-page .live-log-tag.live-warn { background: rgba(var(--amber-rgb), .1); color: var(--amber); }
+.overview-page .live-log-text { color: var(--text-2); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.overview-page .live-answer { margin-top: 12px; }
+.overview-page .empty-state { min-height: 150px; }
+.overview-page .overview-conclusions { margin-top: 16px; }
+
+/* 右轨：上次分析 + 最近运行 */
+.overview-page .last-analysis { margin-bottom: 0; padding: 17px 18px 16px; border-color: var(--line-soft); border-top: 2px solid var(--accent); background: var(--surface); }
+.overview-page .last-analysis-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 11px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.overview-page .last-analysis-label > span { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: 11px; font-weight: 650; letter-spacing: 0; }
+.overview-page .last-analysis-label time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.overview-page .last-stock { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-bottom: 7px; }
+.overview-page .last-stock > strong { color: var(--text); font-size: 19px; font-weight: 650; line-height: 1.3; }
+.overview-page .last-stock > .mono { color: var(--muted); font-size: 11px; }
+.overview-page .last-analysis h2 { display: -webkit-box; margin: 0 0 7px; overflow: hidden; color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.overview-page .last-analysis p { display: -webkit-box; margin: 0 0 12px; overflow: hidden; color: var(--text-2); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.overview-page .last-levels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-bottom: 12px; color: var(--muted); font-size: 11px; }
+.overview-page .last-levels > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 9px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface-2); }
+.overview-page .last-levels span { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.overview-page .last-levels b { overflow: hidden; margin-left: 0; color: var(--text); font-family: "SFMono-Regular", Consolas, monospace; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; text-overflow: ellipsis; }
+.overview-page .last-analysis-actions { display: flex; flex-direction: row; flex-wrap: wrap; gap: 7px; }
+.overview-page .last-analysis-actions .button { min-height: 31px; padding: 0 10px; border-radius: 8px; font-size: 11px; gap: 5px; }
+.overview-page .overview-runs { padding: 17px 18px 16px; }
+.overview-page .rail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 11px; }
+.overview-page .rail-head h2 { margin: 0; color: var(--text); font-size: 14px; font-weight: 650; line-height: 1.4; }
+.overview-page .rail-head p { margin: 3px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.overview-page .rail-head .text-button { flex: none; padding-top: 2px; color: var(--accent); font-size: 11px; }
+.overview-page .recent-run-list { display: flex; flex-direction: column; gap: 8px; }
+.overview-page .recent-run { display: flex; width: 100%; flex-direction: column; gap: 5px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface-2); text-align: left; transition: border-color .15s ease, background .15s ease; }
+.overview-page .recent-run:hover { border-color: rgba(var(--accent-rgb), .42); background: var(--surface-3); }
+.overview-page .recent-run-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.overview-page .recent-run .mode-tag { font-size: 11px; }
+.overview-page .recent-run-time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.overview-page .recent-run-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.overview-page .recent-run-main > strong { overflow: hidden; color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.overview-page .recent-run .stance-badge { flex: none; padding: 1px 7px; font-size: 10px; line-height: 1.6; }
+.overview-page .recent-run-question { display: -webkit-box; margin: 0; overflow: hidden; color: var(--text-2); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.overview-page .recent-run-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.overview-page .recent-run-meta .recent-run-code { display: inline; margin: 0; color: var(--text-2); font-family: "SFMono-Regular", Consolas, monospace; font-size: 11px; }
+.overview-page .overview-runs .empty-state { min-height: 140px; padding: 18px 10px; }
+
+/* ===== v0.93.0：持仓工作区：统一账户概览、账本主表、下方双栏 ===== */
+.holdings-page .holdings-summary { display: grid; grid-template-columns: minmax(250px, 1.05fr) minmax(0, 2.4fr); gap: 0; margin: 0 0 16px; padding: 0; overflow: hidden; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+.holdings-page .holdings-summary article { min-width: 0; padding: 15px 17px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.holdings-page .holdings-summary .summary-total { display: flex; flex-direction: column; justify-content: center; border-right: 1px solid var(--line-soft); background: linear-gradient(135deg, var(--accent-soft), transparent 72%), var(--surface); }
+.holdings-page .holdings-summary .summary-total > span, .holdings-page .holdings-summary .summary-metrics article > span { display: block; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.holdings-page .holdings-summary .summary-total > strong { display: block; margin: 4px 0; color: var(--text); font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: clamp(25px, 2.2vw, 32px); font-weight: 650; line-height: 1.2; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.holdings-page .holdings-summary small { display: block; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.holdings-page .summary-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.holdings-page .summary-metrics article { display: flex; flex-direction: column; justify-content: center; padding: 14px 16px; }
+.holdings-page .summary-metrics article + article { border-left: 1px solid var(--line-soft); }
+.holdings-page .summary-metrics strong { display: block; margin: 4px 0 3px; color: var(--text); font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 18px; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.holdings-page .summary-metrics strong em { margin-left: 3px; color: var(--muted); font-family: inherit; font-size: 11px; font-style: normal; font-weight: 500; }
+.holdings-page .summary-metrics .pnl-up { color: var(--red); }
+.holdings-page .summary-metrics .pnl-down { color: var(--green); }
+.holdings-page .summary-metrics .pnl-flat { color: var(--text-2); }
+
+/* 当前账本 */
+.holdings-page .current-ledger { margin-bottom: 16px; padding: 18px 20px 10px; }
+.holdings-page .current-ledger .section-heading { align-items: flex-start; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 10px; }
+.holdings-page .section-heading h2 { margin: 0; color: var(--text); font-size: 16px; font-weight: 650; line-height: 1.4; }
+.holdings-page .section-heading p { max-width: 560px; margin: 3px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.holdings-page .ledger-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.holdings-page .ledger-actions .button { min-height: 32px; padding: 0 10px; border-radius: 8px; font-size: 11px; gap: 5px; }
+.holdings-page .ledger-updated { padding: 5px 9px; font-size: 11px; }
+.holdings-page .ledger-col-settings > summary { padding: 5px 9px; border-radius: 8px; font-size: 11px; }
+.holdings-page .ledger-sort-hint { margin: 0 0 8px; color: var(--muted); font-size: 11px; }
+.holdings-page .quotes-notice { margin: 0 0 8px; color: var(--green); font-size: 11px; }
+.holdings-page .table-scroll-hint { display: none; margin: 0 0 6px; color: var(--muted); font-size: 11px; }
+.holdings-page .holdings-table { width: 100%; min-width: 900px; }
+.holdings-page .holdings-table th { padding: 8px 7px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0; }
+.holdings-page .holdings-table th, .holdings-page .holdings-table td { white-space: nowrap; }
+.holdings-page .holdings-table th:first-child, .holdings-page .holdings-table td:first-child { padding-left: 10px; }
+.holdings-page .th-sort { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.holdings-page .sort-mark { color: var(--muted); font-size: 9px; }
+.holdings-page .sortable-th.sorted .th-sort { color: var(--accent); font-weight: 650; }
+.holdings-page .holdings-table td { padding: 10px 7px; border-bottom: 1px solid var(--line-soft); color: var(--text-2); font-size: 12px; vertical-align: middle; }
+.holdings-page .holdings-table tbody tr:last-child td { border-bottom: 0; }
+.holdings-page .holdings-table tbody tr:hover { background: var(--surface-2); }
+.holdings-page .holding-code { color: var(--accent); font-family: "SFMono-Regular", Consolas, monospace; font-size: 11px; white-space: nowrap; }
+.holdings-page .holding-name { color: var(--text); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.holdings-page .holding-status { display: inline-flex; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--text-2); font-size: 11px; line-height: 1.4; white-space: nowrap; }
+.holdings-page .holding-note { display: block; max-width: 120px; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.holdings-page .holdings-table td.numeric { color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.holdings-page .holdings-table .pnl-up { color: var(--red); font-weight: 600; }
+.holdings-page .holdings-table .pnl-down { color: var(--green); font-weight: 600; }
+.holdings-page .holdings-table .pnl-flat { color: var(--text-2); }
+.holdings-page .metric-empty { color: var(--muted); }
+.holdings-page .weight-cell { display: flex; flex-direction: column; gap: 3px; min-width: 72px; }
+.holdings-page .weight-cell strong { margin: 0; color: var(--text-2); font-family: inherit; font-size: 11px; font-weight: 600; line-height: 1.4; }
+.holdings-page .weight-bar { display: block; height: 4px; overflow: hidden; border-radius: 999px; background: var(--surface-3); }
+.holdings-page .weight-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.holdings-page .holdings-table .table-action { width: 32px; padding-right: 4px !important; }
+.holdings-page .icon-button.small { width: 26px; height: 26px; border-radius: 7px; color: var(--muted); }
+.holdings-page .icon-button.small:hover { background: var(--accent-soft); color: var(--accent); }
+.holdings-page .danger-icon { color: var(--red); }
+.holdings-page .danger-icon:hover { background: rgba(var(--red-rgb), .08); color: var(--red); }
+.holdings-page .holdings-ledger-skeleton { height: 200px; border-radius: 10px; }
+.holdings-page .ledger-loading-hint { display: flex; align-items: center; gap: 6px; margin: 12px 0 0; color: var(--muted); font-size: 12px; }
+
+/* 下方双栏：左导入、右主题集中度 + 实盘绩效 */
+.holdings-lower { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, .85fr); gap: 16px; align-items: start; }
+.holdings-lower-main, .holdings-lower-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.holdings-page .holdings-sources { padding: 18px 20px; }
+.holdings-page .holdings-sources .section-heading { margin-bottom: 12px; }
+.holdings-page .source-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
+.holdings-page .source-card { display: flex; min-width: 0; flex-direction: column; padding: 12px; border: 1px solid var(--line-soft); border-radius: 11px; background: var(--surface-2); box-shadow: none; }
+.holdings-page .source-card-head { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 10px; }
+.holdings-page .source-icon { display: grid; width: 30px; height: 30px; flex: none; place-items: center; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
+.holdings-page .source-card h3 { margin: 0; color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.4; }
+.holdings-page .source-card-head p { margin: 2px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.holdings-page .source-card > .button, .holdings-page .source-card > .source-upload { align-self: flex-start; min-height: 32px; margin-top: auto; padding: 0 10px; border-radius: 8px; font-size: 11px; gap: 5px; }
+.holdings-page .source-card > .field-help { margin: 8px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.holdings-page .source-card .inline-warning { margin: 0 0 8px; padding: 7px 8px; font-size: 11px; line-height: 1.5; }
+.holdings-page .manual-add-card { display: block; grid-column: 1 / -1; padding: 0; overflow: hidden; }
+.holdings-page .manual-add-summary { display: flex; align-items: center; gap: 9px; padding: 11px 12px; list-style: none; cursor: pointer; user-select: none; }
+.holdings-page .manual-add-summary::-webkit-details-marker { display: none; }
+.holdings-page .manual-add-title { display: flex; min-width: 0; flex: 1; flex-direction: column; }
+.holdings-page .manual-add-title strong { color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.4; }
+.holdings-page .manual-add-title small { margin-top: 2px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.holdings-page .manual-add-caret { width: 7px; height: 7px; flex: none; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); transition: transform .15s ease; }
+.holdings-page .manual-add-card[open] .manual-add-caret { transform: rotate(-135deg); }
+.holdings-page .manual-add-summary:hover .manual-add-title strong { color: var(--accent); }
+.holdings-page .manual-add-body { padding: 12px; border-top: 1px solid var(--line-soft); }
+.holdings-page .manual-position-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 10px; margin: 0 0 10px; }
+.holdings-page .manual-position-form label { display: grid; gap: 4px; color: var(--muted); font-size: 11px; }
+.holdings-page .manual-position-form input, .holdings-page .draft-account input { width: 100%; min-width: 0; height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; outline: 0; background: var(--bg); color: var(--text); font-size: 12px; }
+.holdings-page .manual-position-form input:focus, .holdings-page .draft-account input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .12); }
+.holdings-page .manual-add-body .button { min-height: 32px; padding: 0 11px; border-radius: 8px; font-size: 11px; }
+
+/* 主题集中度卡片 */
+.holdings-page .theme-exposure { padding: 18px 20px; }
+.holdings-page .theme-exposure .section-heading { margin-bottom: 10px; }
+.holdings-page .theme-list { display: flex; flex-direction: column; gap: 9px; }
+.holdings-page .theme-card { padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface-2); }
+.holdings-page .theme-card.theme-bad { border-color: rgba(var(--red-rgb), .35); background: linear-gradient(90deg, rgba(var(--red-rgb), .07), transparent 65%), var(--surface-2); }
+.holdings-page .theme-card.theme-warn { border-color: rgba(var(--amber-rgb), .35); }
+.holdings-page .theme-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.holdings-page .theme-card-head strong { color: var(--text); font-size: 12px; font-weight: 600; }
+.holdings-page .theme-level { flex: none; padding: 1px 7px; border-radius: 999px; background: var(--surface-3); color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.holdings-page .theme-bad .theme-level { background: rgba(var(--red-rgb), .1); color: var(--red); }
+.holdings-page .theme-warn .theme-level { background: rgba(var(--amber-rgb), .12); color: var(--amber); }
+.holdings-page .theme-ok .theme-level { background: rgba(var(--green-rgb), .1); color: var(--green); }
+.holdings-page .theme-card-figures { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+.holdings-page .theme-card-figures b { color: var(--text); font-family: "SFMono-Regular", Consolas, monospace; font-size: 16px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.holdings-page .theme-bad .theme-card-figures b { color: var(--red); }
+.holdings-page .theme-card-figures span { color: var(--muted); font-size: 11px; line-height: 1.5; font-variant-numeric: tabular-nums; text-align: right; }
+.holdings-page .theme-bar { position: relative; height: 5px; margin-bottom: 7px; border-radius: 999px; background: var(--surface-3); }
+.holdings-page .theme-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); opacity: .85; }
+.holdings-page .theme-bad .theme-bar i { background: var(--red); }
+.holdings-page .theme-warn .theme-bar i { background: var(--amber); }
+.holdings-page .theme-bar em { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; border-radius: 2px; background: var(--text); opacity: .5; }
+.holdings-page .theme-codes { margin: 0; color: var(--muted); font-family: "SFMono-Regular", Consolas, monospace; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.holdings-page .theme-unclassified { margin: 10px 0 0; padding: 8px 10px; border: 1px dashed rgba(var(--amber-rgb), .42); border-radius: 8px; color: var(--amber); font-size: 11px; line-height: 1.55; }
+
+/* 实盘绩效：默认折叠，圆点箭头与摘要对齐 */
+.holdings-page .real-performance { padding: 0; overflow: hidden; }
+.holdings-page .real-performance > .section-heading { margin: 0; padding: 17px 18px 9px; }
+.holdings-page .real-performance > .muted { margin: 0; padding: 0 18px 16px; font-size: 12px; line-height: 1.6; }
+.holdings-page .real-perf-fold { margin: 0; }
+.holdings-page .real-perf-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 8px; padding: 14px 18px; list-style: none; cursor: pointer; user-select: none; }
+.holdings-page .real-perf-summary::-webkit-details-marker { display: none; }
+.holdings-page .real-perf-caret { grid-column: 1; grid-row: 1; width: 0; height: 0; flex: none; border-top: 5px solid var(--muted); border-right: 4px solid transparent; border-left: 4px solid transparent; transition: transform .15s ease; }
+.holdings-page .real-perf-fold[open] .real-perf-caret { transform: rotate(180deg); }
+.holdings-page .real-perf-title { grid-column: 2; grid-row: 1; display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.holdings-page .real-perf-title strong { color: var(--text); font-size: 14px; font-weight: 650; line-height: 1.4; }
+.holdings-page .real-perf-title small { color: var(--muted); font-size: 11px; line-height: 1.45; }
+.holdings-page .real-perf-summary:hover .real-perf-title strong { color: var(--accent); }
+.holdings-page .real-perf-key { grid-column: 2; grid-row: 2; display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 4px 12px; color: var(--muted); font-size: 11px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.holdings-page .real-perf-key b { margin-left: 3px; color: var(--text); font-weight: 600; }
+.holdings-page .real-perf-key b.is-risk { color: var(--red); }
+.holdings-page .real-perf-body { padding: 4px 18px 16px; border-top: 1px solid var(--line-soft); }
+.holdings-page .real-perf-body .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.holdings-page .real-perf-body .metric-cell { display: flex; flex-direction: column; gap: 3px; padding: 10px 11px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--surface-2); }
+.holdings-page .real-perf-body .metric-cell span, .holdings-page .real-perf-body .metric-cell small { color: var(--muted); font-size: 11px; line-height: 1.45; }
+.holdings-page .real-perf-body .metric-cell strong { color: var(--text); font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.holdings-page .real-perf-body .metric-cell strong.neg { color: var(--red); }
+.holdings-page .real-perf-body .inline-warning { margin: 10px 0 0; padding: 9px 11px; color: var(--text-2); font-size: 11px; line-height: 1.6; }
+.holdings-page .real-perf-body .inline-warning b { color: var(--amber); }
+.holdings-page .real-perf-body .muted { color: var(--muted); font-size: 11px; line-height: 1.65; }
+.holdings-page .real-perf-body svg { display: block; width: 100%; height: auto; margin-top: 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--bg); }
+.holdings-page .real-perf-body .sub-heading { margin: 14px 0 6px; color: var(--text-2); font-size: 12px; font-weight: 600; }
+.holdings-page .real-perf-body .swing-table { width: 100%; margin: 0; border-collapse: collapse; font-size: 11px; }
+.holdings-page .real-perf-body .swing-table th { padding: 6px 7px; border-bottom: 1px solid var(--line); color: var(--muted); font-weight: 600; white-space: nowrap; }
+.holdings-page .real-perf-body .swing-table td { padding: 6px 7px; border-bottom: 1px solid var(--line-soft); color: var(--text-2); }
+.holdings-page .real-perf-body .swing-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.holdings-page .real-perf-body .swing-table .pos { color: var(--red); }
+.holdings-page .real-perf-body .swing-table .neg { color: var(--green); }
+.holdings-page .real-perf-limits { margin-top: 12px; color: var(--muted); font-size: 11px; }
+.holdings-page .real-perf-limits summary { color: var(--accent); font-size: 11px; cursor: pointer; }
+.holdings-page .real-perf-limits ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.65; }
+
+/* 草稿/差异确认页：沿用同一套主题与字号 */
+.holdings-page .draft-panel { padding: 20px; }
+.holdings-page .draft-topline { align-items: flex-start; gap: 16px; }
+.holdings-page .draft-topline h2 { margin: 3px 0 5px; color: var(--text); font-size: 19px; font-weight: 650; line-height: 1.35; letter-spacing: .01em; }
+.holdings-page .draft-topline p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.holdings-page .draft-actions { gap: 10px; }
+.holdings-page .draft-actions .button { min-height: 32px; padding: 0 10px; border-radius: 8px; font-size: 11px; }
+.holdings-page .draft-actions .text-button { font-size: 11px; }
+.holdings-page .holdings-steps { gap: 8px; margin: 16px 0 14px; }
+.holdings-page .holdings-steps li { padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 9px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.holdings-page .holdings-steps li i { width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 50%; color: var(--muted); font-size: 10px; }
+.holdings-page .holdings-steps li.done { color: var(--green); }
+.holdings-page .holdings-steps li.done i { border-color: rgba(var(--green-rgb), .35); color: var(--green); }
+.holdings-page .holdings-steps li.active { border-color: rgba(var(--accent-rgb), .32); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.holdings-page .holdings-steps li.active i { border-color: var(--accent); color: var(--accent); }
+.holdings-page .diff-summary { gap: 9px; margin-bottom: 12px; }
+.holdings-page .diff-summary article { padding: 11px 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface-2); }
+.holdings-page .diff-summary span { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.holdings-page .diff-summary strong { display: block; margin: 2px 0 1px; color: var(--text); font-family: "SFMono-Regular", Consolas, monospace; font-size: 22px; font-weight: 650; line-height: 1.25; }
+.holdings-page .diff-summary small { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.holdings-page .diff-summary .added strong { color: var(--green); }
+.holdings-page .diff-summary .modified strong { color: var(--accent); }
+.holdings-page .diff-summary .removed strong { color: var(--red); }
+.holdings-page .draft-warnings, .holdings-page .draft-errors { margin-bottom: 12px; padding: 10px 12px; border: 1px solid rgba(var(--amber-rgb), .24); border-radius: 10px; background: rgba(var(--amber-rgb), .06); }
+.holdings-page .draft-errors { border-color: rgba(var(--red-rgb), .26); background: rgba(var(--red-rgb), .05); }
+.holdings-page .draft-warnings strong, .holdings-page .draft-errors strong { display: flex; align-items: center; gap: 6px; color: var(--amber); font-size: 12px; font-weight: 600; }
+.holdings-page .draft-errors strong { color: var(--red); }
+.holdings-page .draft-warnings ul, .holdings-page .draft-errors ul { margin: 5px 0 0; padding-left: 20px; color: var(--text-2); font-size: 11px; line-height: 1.6; }
+.holdings-page .inline-error { margin-bottom: 12px; padding: 10px 12px; border: 1px solid rgba(var(--red-rgb), .26); border-radius: 10px; background: rgba(var(--red-rgb), .05); color: var(--red); }
+.holdings-page .inline-error strong { color: var(--red); font-size: 12px; }
+.holdings-page .inline-error p { color: var(--text-2); font-size: 11px; line-height: 1.55; }
+.holdings-page .draft-account { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(150px, .45fr) minmax(150px, .45fr); align-items: end; gap: 12px; margin: 12px 0; padding: 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface-2); }
+.holdings-page .draft-account h3 { margin: 0; color: var(--text); font-size: 12px; font-weight: 600; }
+.holdings-page .draft-account p { margin: 2px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.holdings-page .draft-account label { display: grid; gap: 4px; color: var(--muted); font-size: 11px; }
+.holdings-page .draft-table-heading { align-items: flex-start; gap: 12px; margin: 14px 0 8px; }
+.holdings-page .draft-table-heading h3 { margin: 0; color: var(--text); font-size: 13px; font-weight: 600; }
+.holdings-page .draft-table-heading p { margin: 2px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.holdings-page .draft-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.holdings-page .draft-heading-actions .button { min-height: 32px; padding: 0 10px; border-radius: 8px; font-size: 11px; }
+.holdings-page .draft-table-scroll { border: 1px solid var(--line-soft); border-radius: 10px; }
+.holdings-page .draft-table { width: 100%; min-width: 1220px; }
+.holdings-page .draft-table th { padding: 8px 5px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0; white-space: nowrap; }
+.holdings-page .draft-table td { padding: 7px 5px; border-bottom: 1px solid var(--line-soft); color: var(--text-2); font-size: 11px; }
+.holdings-page .draft-table tbody tr:last-child td { border-bottom: 0; }
+.holdings-page .draft-table tr.draft-modified > td { background: rgba(var(--accent-rgb), .025); }
+.holdings-page .draft-table tr.draft-added > td { background: rgba(var(--green-rgb), .025); }
+.holdings-page .draft-cell { display: block; min-width: 0; }
+.holdings-page .draft-cell input { width: 100%; min-width: 70px; height: 32px; padding: 0 7px; border: 1px solid var(--line); border-radius: 7px; outline: 0; background: var(--bg); color: var(--text); font-size: 12px; }
+.holdings-page .draft-cell input:focus { border-color: var(--accent); background: var(--bg); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .12); }
+.holdings-page .draft-table td:nth-child(2) .draft-cell input { min-width: 105px; font-family: "SFMono-Regular", Consolas, monospace; }
+.holdings-page .draft-table td:nth-child(3) .draft-cell input { min-width: 78px; }
+.holdings-page .draft-table td:nth-child(4) .draft-cell input, .holdings-page .draft-table td:nth-child(5) .draft-cell input, .holdings-page .draft-table td:nth-child(6) .draft-cell input, .holdings-page .draft-table td:nth-child(7) .draft-cell input { min-width: 70px; font-variant-numeric: tabular-nums; }
+.holdings-page .draft-table td:nth-child(13) .draft-cell input { min-width: 110px; }
+.holdings-page .mobile-cell-label { display: none; }
+.holdings-page .draft-computed { color: var(--text-2); font-size: 11px; white-space: nowrap; }
+.holdings-page .draft-computed .pnl-up { color: var(--red); }
+.holdings-page .draft-computed .pnl-down { color: var(--green); }
+.holdings-page .diff-tag { display: inline-flex; padding: 1px 6px; border-radius: 999px; background: var(--surface-3); color: var(--muted); font-size: 10px; font-weight: 600; white-space: nowrap; }
+.holdings-page .diff-tag.added { background: rgba(var(--green-rgb), .1); color: var(--green); }
+.holdings-page .diff-tag.modified { background: var(--accent-soft); color: var(--accent); }
+.holdings-page .diff-tag.removed { background: rgba(var(--red-rgb), .1); color: var(--red); }
+.holdings-page .removed-positions { margin-top: 12px; padding: 11px 12px; border: 1px solid rgba(var(--red-rgb), .25); border-radius: 10px; background: rgba(var(--red-rgb), .04); }
+.holdings-page .removed-positions h3 { margin: 0; color: var(--text); font-size: 12px; font-weight: 600; }
+.holdings-page .removed-positions p { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+.holdings-page .removed-list > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); font-size: 12px; }
+.holdings-page .removed-list span { display: flex; min-width: 0; flex-direction: column; }
+.holdings-page .removed-list strong { color: var(--text); font-weight: 600; }
+.holdings-page .removed-list small { color: var(--muted); font-size: 11px; }
+.holdings-page .confirm-bar { position: sticky; bottom: 10px; z-index: 9; display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); backdrop-filter: none; }
+.holdings-page .confirm-bar > div { display: flex; flex-direction: column; }
+.holdings-page .confirm-bar strong { color: var(--text); font-size: 12px; font-weight: 600; }
+.holdings-page .confirm-bar span { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.holdings-page .confirm-bar .button { min-height: 34px; font-size: 12px; }
+
+/* 响应式 */
+@media (max-width: 1320px) {
+  .overview-layout { grid-template-columns: minmax(0, 1fr); }
+  .overview-rail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+@media (max-width: 1100px), (min-width: 1321px) and (max-width: 1392px) {
+  .overview-page .live-scroll-hint { display: block; }
+}
+@media (max-width: 1560px) {
+  .holdings-page .table-scroll-hint { display: block; }
+}
+@media (min-width: 1261px) {
+  .holdings-page .current-ledger .table-scroll-hint { display: none; }
+}
+@media (max-width: 1180px) {
+  .holdings-lower { grid-template-columns: minmax(0, 1fr); }
+  .holdings-page .holdings-summary { grid-template-columns: minmax(0, 1fr); }
+  .holdings-page .holdings-summary .summary-total { border-right: 0; border-bottom: 1px solid var(--line-soft); }
+}
+@media (max-width: 860px) {
+  .overview-rail { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 680px) {
+  .overview-page .page-header, .holdings-page .page-header { align-items: flex-start; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+  .overview-page .page-header h1, .holdings-page .page-header h1 { font-size: 22px; }
+  .overview-page .page-actions, .holdings-page .page-actions { width: 100%; }
+  .overview-page .page-actions .button, .holdings-page .page-actions .button { width: 100%; }
+  .overview-page .market-strip small { flex-basis: 100%; margin-left: 0; }
+  .overview-page .live-panel, .overview-page .overview-runs, .overview-page .last-analysis { padding: 15px; }
+  .overview-page .live-head { flex-direction: column; gap: 10px; }
+  .overview-page .live-actions { width: 100%; justify-content: flex-start; }
+  .overview-page .live-presets { flex: 1 1 100%; }
+  .overview-page .live-presets .live-preset { flex: 1; padding: 4px 9px; }
+  .overview-page .live-actions > .button { flex: 1 1 auto; min-height: 32px; }
+  .overview-page .live-account { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-page .live-metric { padding: 8px 12px; }
+  .overview-page .live-metric:nth-child(odd) { border-left: 0; }
+  .overview-page .live-metric:nth-child(n+3) { border-top: 1px solid var(--line-soft); }
+  .overview-page .live-metric b { font-size: 15px; }
+  .overview-page .live-table-head { flex-direction: column; align-items: flex-start; gap: 1px; }
+  .overview-page .live-table { min-width: 670px; }
+  .overview-page .last-analysis-actions .button { flex: 1 1 auto; min-height: 32px; }
+  .overview-page .recent-run-list { gap: 7px; }
+  .holdings-page .holdings-summary { margin-bottom: 14px; }
+  .holdings-page .holdings-summary .summary-total { padding: 14px 15px; }
+  .holdings-page .holdings-summary .summary-total > strong { font-size: 27px; }
+  .holdings-page .summary-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .holdings-page .summary-metrics article { padding: 12px 14px; }
+  .holdings-page .summary-metrics article:nth-child(odd) { border-left: 0; }
+  .holdings-page .summary-metrics article:nth-child(n+3) { border-top: 1px solid var(--line-soft); }
+  .holdings-page .summary-metrics strong { font-size: 16px; }
+  .holdings-page .current-ledger { padding: 15px 14px 8px; }
+  .holdings-page .current-ledger .section-heading { flex-direction: column; }
+  .holdings-page .ledger-actions { justify-content: flex-start; width: 100%; }
+  .holdings-page .holdings-table { min-width: 880px; }
+  .holdings-page .holdings-sources, .holdings-page .theme-exposure { padding: 15px; }
+  .holdings-page .source-grid { grid-template-columns: minmax(0, 1fr); }
+  .holdings-page .source-card > .button, .holdings-page .source-card > .source-upload { align-self: stretch; }
+  .holdings-page .manual-position-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .holdings-page .theme-card-figures { flex-wrap: wrap; }
+  .holdings-page .theme-card-figures span { text-align: left; }
+  .holdings-page .real-perf-summary { padding: 13px 15px; }
+  .holdings-page .real-perf-body { padding: 4px 15px 14px; }
+  .holdings-page .draft-panel { padding: 15px; }
+  .holdings-page .draft-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .holdings-page .draft-account { grid-template-columns: 1fr 1fr; }
+  .holdings-page .draft-account > div { grid-column: 1 / -1; }
+  .holdings-page .draft-table-heading { flex-direction: column; align-items: stretch; }
+  .holdings-page .draft-heading-actions { justify-content: flex-start; width: 100%; }
+  .holdings-page .draft-heading-actions .button { flex: 1 1 auto; }
+  .holdings-page .confirm-bar { align-items: stretch; flex-direction: column; gap: 8px; }
+  .holdings-page .confirm-bar .button { width: 100%; }
+}

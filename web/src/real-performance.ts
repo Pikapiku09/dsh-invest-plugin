@@ -24,14 +24,15 @@ function pct(v: number | null | undefined, digits = 2): string {
 
 export function renderRealPerformance(state: AppState): string {
   const head = sectionHeading('实盘绩效', '由真实交割单重建 · 不是回测、不是模拟盘');
+  const shell = (inner: string): string => `<section class="panel real-performance">${inner}</section>`;
   const p = state.realPerformance;
-  if (state.realPerformanceLoading && !p) return `<section class="panel">${head}${loadingBlock('正在读取实盘绩效')}</section>`;
-  if (state.realPerformanceError && !p) return `<section class="panel">${head}${errorState('读取失败', state.realPerformanceError)}</section>`;
+  if (state.realPerformanceLoading && !p) return shell(`${head}${loadingBlock('正在读取实盘绩效')}`);
+  if (state.realPerformanceError && !p) return shell(`${head}${errorState('读取失败', state.realPerformanceError)}`);
   if (!p || !p.ok || !p.totals) {
     const desc = p?.reason === 'missing'
       ? '还没有实盘绩效数据。在 LihuQuantify 跑：python scripts/monthly_perf.py'
       : (p?.hint || '实盘绩效不可用');
-    return `<section class="panel">${head}<p class="muted">${escapeHtml(desc)}</p></section>`;
+    return shell(`${head}<p class="muted">${escapeHtml(desc)}</p>`);
   }
 
   const tt = p.totals;
@@ -47,9 +48,6 @@ export function renderRealPerformance(state: AppState): string {
   // 两者实测差 1.3 万，不能让它们并列却不解释。
   const reconcile = (cur && cur.total_asset !== null && tt.equity_end)
     ? cur.total_asset - tt.equity_end : null;
-  // 折叠摘要常驻两个决策数字：当前总资产（持仓账本口径）与最大回撤（未修复会在展开区标注）
-  const keyFigures = `<span class="muted">当前总资产 <b>${escapeHtml(money(cur?.total_asset))}</b> · 最大回撤 <b>${escapeHtml(md ? pct(md.pct) : '—')}</b></span>`;
-  const headWithKey = sectionHeading('实盘绩效', '由真实交割单重建 · 不是回测、不是模拟盘', keyFigures);
   const cards: [string, string, string, string][] = cur && cur.total_asset !== null
     ? [
         ['当前总资产', money(cur.total_asset), `持仓账本 · ${String(cur.updated_at || '').slice(0, 10)}`,
@@ -121,20 +119,26 @@ export function renderRealPerformance(state: AppState): string {
       }</p>` : '';
 
   const limits = (p.limitations || []).length
-    ? `<details class="swing-details"><summary>口径限制（${p.limitations!.length} 条，读数字前请先看）</summary>
+    ? `<details class="swing-details real-perf-limits" data-field="holdings-real-perf-limits"><summary>口径限制（${p.limitations!.length} 条，读数字前请先看）</summary>
         <ul>${p.limitations!.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></details>`
     : '';
 
   // 默认折叠（不写 open）：摘要行常驻标题与两个决策数字，展开后内容与旧版一致
-  return `<section class="panel"><details class="swing-details"><summary>${headWithKey}</summary>
-    <div class="metric-grid">${grid}</div>
-    ${reconcileNote}
-    ${ddNote}
-    ${chart}${truncated}
-    ${benchLine}
-    <h3 class="sub-heading">最近 12 个月</h3>
-    ${monthTable}
-    ${jumps}
-    ${limits}
-  </details></section>`;
+  const summary = `<summary class="real-perf-summary"><span class="real-perf-caret" aria-hidden="true"></span>
+    <span class="real-perf-title"><strong>实盘绩效</strong><small>由真实交割单重建 · 不是回测、不是模拟盘</small></span>
+    <span class="real-perf-key"><span>当前总资产 <b>${escapeHtml(money(cur?.total_asset))}</b></span><span>最大回撤 <b${unrecovered ? ' class="is-risk"' : ''}>${escapeHtml(md ? pct(md.pct) : '—')}${unrecovered ? ' · 未修复' : ''}</b></span></span>
+  </summary>`;
+  return shell(`<details class="real-perf-fold" data-field="holdings-real-performance">${summary}
+    <div class="real-perf-body">
+      <div class="metric-grid">${grid}</div>
+      ${reconcileNote}
+      ${ddNote}
+      ${chart}${truncated}
+      ${benchLine}
+      <h3 class="sub-heading">最近 12 个月</h3>
+      ${monthTable}
+      ${jumps}
+      ${limits}
+    </div>
+  </details>`);
 }

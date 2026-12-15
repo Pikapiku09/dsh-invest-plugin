@@ -30,7 +30,7 @@ const ledgerStr = (v: unknown): string => (v === null || v === undefined || v ==
 
 const LEDGER_COLS: Record<LedgerColKey, LedgerCol> = {
   code: { key: 'code', label: '代码', numeric: false, html: (p) => `<span class="holding-code">${escapeHtml(p.code)}</span>`, sortValue: (p) => ledgerStr(p.code) },
-  name: { key: 'name', label: '名称', numeric: false, html: (p) => escapeHtml(p.name || '—'), sortValue: (p) => ledgerStr(p.name) },
+  name: { key: 'name', label: '名称', numeric: false, html: (p) => `<span class="holding-name">${escapeHtml(p.name || '—')}</span>`, sortValue: (p) => ledgerStr(p.name) },
   pool: { key: 'pool', label: '池', numeric: false, html: (p) => escapeHtml(p.pool || '—'), sortValue: (p) => ledgerStr(p.pool) },
   shares: { key: 'shares', label: '股数', numeric: true, html: (p) => cellNumber(p.shares), sortValue: (p) => ledgerNum(p.shares) },
   available_shares: { key: 'available_shares', label: '可用', numeric: true, html: (p) => cellNumber(p.available_shares), sortValue: (p) => ledgerNum(p.available_shares) },
@@ -333,12 +333,14 @@ function currentSummary(state: AppState): string {
     if (Math.abs(gap) < Math.max(1, totalAsset * 0.005)) return '可用资金 + 持仓市值，随「一键刷新现价」实时变化';
     return `实时口径；账本记录 ${formatNumber(recorded)}（差 ${formatNumber(Math.round(gap * 100) / 100)}），已在原持仓页按新价重算`;
   })();
-  return `<section class="holdings-summary">
-    <article><span>账户总资产</span><strong>${escapeHtml(accountValue(totalAsset))}</strong><small>${escapeHtml(totalNote)}</small></article>
-    <article><span>可用资金</span><strong>${escapeHtml(accountValue(account.available_cash ?? account.cash ?? account.availableCash))}</strong><small>确认草稿后随账户更新</small></article>
-    <article><span>当前持仓</span><strong>${formatNumber(positions.length)}<em>只</em></strong><small>账本中实时生效的持仓，更新时间见「当前账本」</small></article>
-    <article><span>持仓市值</span><strong>${hasMetrics ? escapeHtml(MONEY_FMT.format(marketSum)) : '—'}</strong><small>Σ 股数 × 现价</small></article>
-    <article><span>累计持仓盈亏</span><strong>${hasMetrics ? signedCell(pnlSum) : '—'}</strong><small>Σ 股数 × (现价 − 成本)</small></article>
+  return `<section class="holdings-summary" aria-label="账户概览">
+    <article class="summary-total"><span>账户总资产</span><strong>${escapeHtml(accountValue(totalAsset))}</strong><small>${escapeHtml(totalNote)}</small></article>
+    <div class="summary-metrics">
+      <article><span>可用资金</span><strong>${escapeHtml(accountValue(account.available_cash ?? account.cash ?? account.availableCash))}</strong><small>确认草稿后随账户更新</small></article>
+      <article><span>持仓市值</span><strong>${hasMetrics ? escapeHtml(MONEY_FMT.format(marketSum)) : '—'}</strong><small>Σ 股数 × 现价</small></article>
+      <article class="summary-pnl"><span>累计持仓盈亏</span><strong>${hasMetrics ? signedCell(pnlSum) : '—'}</strong><small>Σ 股数 × (现价 − 成本)</small></article>
+      <article><span>当前持仓</span><strong>${formatNumber(positions.length)}<em>只</em></strong><small>账本中实时生效的持仓，更新时间见「当前账本」</small></article>
+    </div>
   </section>`;
 }
 
@@ -385,10 +387,10 @@ function currentLedger(state: AppState): string {
       <button class="text-button" data-action="ledger-col-reset">${icon('refresh', 13)}恢复默认顺序</button></div></details>`;
   const headingActions = `<div class="ledger-actions">${ledgerUpdatedBadge(state)}${colSettings}${quotesButton(state, positions.length > 0)}<button class="button button-secondary" data-action="edit-holdings" ${state.holdingsImporting ? 'disabled' : ''}>${icon('edit', 14)}编辑现有表格</button></div>`;
   const sortHint = sort ? `<div class="ledger-sort-hint">当前排序：${escapeHtml(LEDGER_COLS[sort.key]?.label || sort.key)} ${sort.dir === 'asc' ? '从小到大 ↑' : '从大到小 ↓'} · 再点一次表头切换方向，第三次恢复账本原顺序</div>` : '';
-  return `<section class="panel current-ledger">${sectionHeading('当前账本', '已生效数据；列顺序与排序可自定义，市值／盈亏／权重按 成本·股数·现价 自动重算', headingActions)}
+  return `<section class="panel current-ledger">${sectionHeading('当前账本', '已生效数据；市值／盈亏／权重按 成本·股数·现价 重算，表头可排序，列顺序可自定义', headingActions)}
      ${state.holdingsError ? `<div class="inline-warning">${icon('alert', 15)}刷新失败，当前为上次读取的数据：${escapeHtml(state.holdingsError)}</div>` : ''}
      ${quotesNotice(state)}
-     ${positions.length ? `${sortHint}<div class="table-scroll"><table class="data-table holdings-table"><thead><tr>${head}<th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('账本暂无持仓', '可从下方四种来源生成第一份草稿，确认后写入账本。', 'wallet')}
+     ${positions.length ? `${sortHint}<p class="table-scroll-hint">左右滑动查看全部列</p><div class="table-scroll"><table class="data-table holdings-table"><thead><tr>${head}<th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('账本暂无持仓', '可从下方四种来源生成第一份草稿，确认后写入账本。', 'wallet')}
    </section>`;
 }
 
@@ -396,20 +398,23 @@ function manualPositionCard(state: AppState): string {
   const draft = state.manualPosition;
   const disabled = Boolean(state.holdingsImporting) || !state.holdings;
   const field = (key: keyof typeof draft, label: string, placeholder: string, inputmode = '') => `<label><span>${label}</span><input data-field="manual-${key}" data-manual-field="${key}" value="${escapeHtml(draft[key])}" placeholder="${escapeHtml(placeholder)}" ${inputmode ? `inputmode="${inputmode}"` : ''} ${disabled ? 'disabled' : ''} data-ime-input="true" lang="zh-CN" autocomplete="off" /></label>`;
-  return `<article class="source-card manual-add-card"><div class="source-card-head"><span class="source-icon">${icon('plus', 19)}</span><div><h3>手动新增单条</h3><p>追加到当前账本后生成草稿，不会直接写入。</p></div></div>
-     <div class="manual-position-form">
-       ${field('code', '代码 *', '如 600519.SH')}
-       ${field('name', '名称', '如 贵州茅台')}
-       ${field('shares', '股数', '如 100', 'decimal')}
-       ${field('available_shares', '可用数量', '如 100', 'decimal')}
-       ${field('cost', '成本', '如 1680.50', 'decimal')}
-       ${field('current_price', '现价', '如 1700.00', 'decimal')}
-       ${field('status', '状态', '如 持有')}
-       ${field('note', '备注', '选填，如 场内基金')}
+  return `<details class="source-card manual-add-card" data-field="manual-add-fold"${state.holdingsImporting === 'manual' ? ' open' : ''}>
+     <summary class="manual-add-summary"><span class="source-icon">${icon('plus', 19)}</span><span class="manual-add-title"><strong>手动新增单条</strong><small>追加到当前账本后生成草稿，不会直接写入。</small></span><span class="manual-add-caret" aria-hidden="true"></span></summary>
+     <div class="manual-add-body">
+       <div class="manual-position-form">
+         ${field('code', '代码 *', '如 600519.SH')}
+         ${field('name', '名称', '如 贵州茅台')}
+         ${field('shares', '股数', '如 100', 'decimal')}
+         ${field('available_shares', '可用数量', '如 100', 'decimal')}
+         ${field('cost', '成本', '如 1680.50', 'decimal')}
+         ${field('current_price', '现价', '如 1700.00', 'decimal')}
+         ${field('status', '状态', '如 持有')}
+         ${field('note', '备注', '选填，如 场内基金')}
+       </div>
+       <button class="button button-secondary" data-action="add-manual-position" ${disabled ? 'disabled' : ''}>${state.holdingsImporting === 'manual' ? '<span class="spinner"></span>正在生成草稿' : `${icon('arrow', 14)}生成差异草稿`}</button>
+       ${!state.holdings ? '<p class="field-help">需先读取当前账本，避免误删已有持仓。</p>' : ''}
      </div>
-     <button class="button button-secondary" data-action="add-manual-position" ${disabled ? 'disabled' : ''}>${state.holdingsImporting === 'manual' ? '<span class="spinner"></span>正在生成草稿' : `${icon('arrow', 14)}生成差异草稿`}</button>
-     ${!state.holdings ? '<p class="field-help">需先读取当前账本，避免误删已有持仓。</p>' : ''}
-   </article>`;
+   </details>`;
 }
 
 function analysisJobsActive(state: AppState): boolean {
@@ -419,7 +424,7 @@ function analysisJobsActive(state: AppState): boolean {
 function importSources(state: AppState): string {
   const busy = Boolean(state.holdingsImporting) || state.holdingsDraftLoading;
   const analysisBusy = analysisJobsActive(state);
-  return `<section class="settings-section holdings-sources">${sectionHeading('生成持仓草稿', '四种来源统一经过差异预览与人工确认；没有“直接导入并覆盖”入口')}
+  return `<section class="panel holdings-sources">${sectionHeading('生成持仓草稿', '四种来源统一经过差异预览与人工确认；没有“直接导入并覆盖”入口')}
      ${state.holdingsActionError ? `<div class="inline-error">${icon('alert', 16)}<div><strong>草稿操作失败</strong><p>${escapeHtml(state.holdingsActionError)}</p></div></div>` : ''}
      <div class="source-grid">
        <article class="source-card"><div class="source-card-head"><span class="source-icon">${icon('image', 19)}</span><div><h3>截图上传</h3><p>支持 PNG / JPEG / WebP，提交后由后端识别。</p></div></div>
@@ -502,7 +507,7 @@ function draftReview(state: AppState): string {
      ${accountEditor(draft.account, state.holdingsConfirming)}
      <div class="draft-table-heading"><div><h3>确认后的持仓明细</h3><p>成本／股数／现价可编辑；市值、盈亏、权重随之自动重算。</p>${quotesNotice(state)}</div>
        <div class="draft-heading-actions">${quotesButton(state, hasRows)}<button class="button button-secondary" data-action="add-draft-row" ${state.holdingsConfirming ? 'disabled' : ''}>${icon('plus', 14)}新增一行</button></div></div>
-     ${rows ? `<div class="table-scroll draft-table-scroll"><table class="data-table draft-table"><thead><tr><th>差异</th><th>代码 *</th><th>名称</th><th>股数</th><th>可用</th><th>成本</th><th>现价</th><th>市值</th><th>持仓盈亏</th><th>盈亏率</th><th>权重</th><th>状态</th><th>备注</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('草稿中没有持仓', '可新增一行，或确认空草稿以删除当前账本中的全部持仓。', 'empty')}
+     ${rows ? `<p class="table-scroll-hint">表格较宽，可左右滑动编辑全部字段</p><div class="table-scroll draft-table-scroll"><table class="data-table draft-table"><thead><tr><th>差异</th><th>代码 *</th><th>名称</th><th>股数</th><th>可用</th><th>成本</th><th>现价</th><th>市值</th><th>持仓盈亏</th><th>盈亏率</th><th>权重</th><th>状态</th><th>备注</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : emptyState('草稿中没有持仓', '可新增一行，或确认空草稿以删除当前账本中的全部持仓。', 'empty')}
      ${removedPositions(diff)}
      <div class="confirm-bar"><div><strong>${errors.length ? '修正错误后才能确认' : '请再次核对代码、股数与成本'}</strong><span>仅在点击“确认并写入账本”后提交；原账本仍保持不变。</span></div>
        <button class="button button-primary" data-action="confirm-holdings" ${errors.length || state.holdingsConfirming ? 'disabled' : ''}>${state.holdingsConfirming ? '<span class="spinner"></span>正在写入' : `${icon('check', 15)}确认并写入账本`}</button></div>
@@ -512,32 +517,47 @@ function draftReview(state: AppState): string {
 function themeExposurePanel(state: AppState): string {
   const exp = state.holdingsThemes;
   const note = '仅作展示：不参与选股、深度、总判断与任何买入闸门；改 themes.json 只影响这块显示。';
+  const head = sectionHeading('主题集中度', note);
   if (!exp) {
-    return `<section class="panel theme-exposure">${sectionHeading('主题集中度', note)}
+    return `<section class="panel theme-exposure">${head}
       <p class="field-help">集中度未获取（接口未响应或账本为空），刷新账本后重试。</p></section>`;
   }
   if (!exp.checked) {
-    return `<section class="panel theme-exposure">${sectionHeading('主题集中度', note)}
+    return `<section class="panel theme-exposure">${head}
       <p class="field-help">主题表缺失或为空（<span class="mono">${escapeHtml(exp.themes_file || '.dsh-invest/store/themes.json')}</span>），本次未校验——不要假定集中度合规。</p></section>`;
   }
   const rows = (exp.themes || []).filter((t) => t.codes.length);
   const levelText = (level: string) => level === 'bad' ? '⚠ 超上限' : level === 'warn' ? '接近上限' : level === 'unknown' ? '未知' : '正常';
+  const clampPct = (value: number | null): number | null => value === null || !Number.isFinite(value) ? null : Math.max(0, Math.min(100, value));
   const body = rows.length
-    ? `<div class="table-scroll"><table class="data-table"><thead><tr><th>主题</th><th class="numeric">市值</th><th class="numeric">权重</th><th class="numeric">上限</th><th>状态</th><th>成分</th></tr></thead><tbody>${
-      rows.map((t) => `<tr><td>${escapeHtml(t.name)}</td><td class="numeric">${formatNumber(Math.round(t.mv))}</td><td class="numeric">${t.weight_pct === null ? '—' : escapeHtml(String(t.weight_pct) + '%')}</td><td class="numeric">${t.cap_pct === null ? '—' : escapeHtml(String(t.cap_pct) + '%')}</td><td>${levelText(t.level)}</td><td>${escapeHtml(t.codes.join(' / '))}</td></tr>`).join('')
-    }</tbody></table></div>`
+    ? `<div class="theme-list">${rows.map((t) => {
+      const weight = t.weight_pct === null || t.weight_pct === undefined ? null : Number(t.weight_pct);
+      const cap = t.cap_pct === null || t.cap_pct === undefined ? null : Number(t.cap_pct);
+      const barWidth = clampPct(weight);
+      const capLeft = clampPct(cap);
+      const tone = t.level === 'bad' || t.level === 'warn' || t.level === 'unknown' ? t.level : 'ok';
+      return `<article class="theme-card theme-${tone}">
+        <div class="theme-card-head"><strong>${escapeHtml(t.name)}</strong><span class="theme-level">${escapeHtml(levelText(t.level))}</span></div>
+        <div class="theme-card-figures"><b>${weight === null || !Number.isFinite(weight) ? '—' : escapeHtml(weight + '%')}</b><span>上限 ${cap === null || !Number.isFinite(cap) ? '—' : escapeHtml(cap + '%')} · 市值 ${escapeHtml(formatNumber(Math.round(t.mv)))}</span></div>
+        <div class="theme-bar" aria-hidden="true"><i style="width:${barWidth ?? 0}%"></i>${capLeft === null ? '' : `<em style="left:${capLeft}%"></em>`}</div>
+        <p class="theme-codes">成分 ${escapeHtml(t.codes.join(' / '))}</p>
+      </article>`;
+    }).join('')}</div>`
     : '<p class="field-help">当前没有归入主题的持仓。</p>';
   const unclassified = (exp.unclassified || []).length
-    ? `<p class="field-help">未归入主题表 ${exp.unclassified.length} 只：${escapeHtml(exp.unclassified.join(' / '))}——实际集中度可能被低估。</p>`
+    ? `<p class="field-help theme-unclassified">未归入主题表 ${exp.unclassified.length} 只：${escapeHtml(exp.unclassified.join(' / '))}——实际集中度可能被低估。</p>`
     : '';
-  return `<section class="panel theme-exposure">${sectionHeading('主题集中度', note)}${body}${unclassified}</section>`;
+  return `<section class="panel theme-exposure">${head}${body}${unclassified}</section>`;
 }
 
 export function renderHoldings(state: AppState): string {
   // 加载中不再禁用：万一某次请求没回（服务重启中、连接半开），用户还能再点一次重试，
   // 而不是对着一个灰按钮无路可走（v0.55.1 死锁修复的一部分）
-  const header = pageHeader('持仓工作区', '集中维护账户与持仓；市值／盈亏／权重按 成本·股数·现价 自动重算，权重＝市值÷账户总资产。所有来源都经过草稿、差异预览、人工确认后才写入。', `<button class="button button-secondary" data-action="refresh-holdings" ${state.holdingsConfirming ? 'disabled' : ''} title="${state.holdingsLoading ? '正在读取账本，点击可立即重试' : '重新读取账本（不改动任何数据）'}">${state.holdingsLoading ? '<span class="spinner"></span>刷新中…' : `${icon('refresh', 14)}刷新账本`}</button>`);
-  if (state.holdingsDraftLoading && !state.holdingsDraft) return header + skeletonPage();
-  if (state.holdingsDraft) return header + draftReview(state);
-  return header + renderRealPerformance(state) + currentSummary(state) + currentLedger(state) + themeExposurePanel(state) + importSources(state);
+  const header = pageHeader('持仓工作区', '账户与持仓账本集中在这里；市值、盈亏、权重按最新价重算，所有更新先预览差异、确认后写入。', `<button class="button button-secondary" data-action="refresh-holdings" ${state.holdingsConfirming ? 'disabled' : ''} title="${state.holdingsLoading ? '正在读取账本，点击可立即重试' : '重新读取账本（不改动任何数据）'}">${state.holdingsLoading ? '<span class="spinner"></span>刷新中…' : `${icon('refresh', 14)}刷新账本`}</button>`);
+  const page = (content: string): string => `<div class="holdings-page">${content}</div>`;
+  if (state.holdingsDraftLoading && !state.holdingsDraft) return page(header + skeletonPage());
+  if (state.holdingsDraft) return page(header + draftReview(state));
+  return page(header + currentSummary(state) + currentLedger(state)
+    + `<div class="holdings-lower"><div class="holdings-lower-main">${importSources(state)}${renderRealPerformance(state)}</div>`
+    + `<aside class="holdings-lower-side">${themeExposurePanel(state)}</aside></div>`);
 }

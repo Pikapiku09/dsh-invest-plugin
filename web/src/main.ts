@@ -271,6 +271,11 @@ function render(): void {
 
   // 先回填编辑表单未保存的值，再恢复焦点与光标（focus 恢复会把光标放回原处）
   applyWatchEditSnapshot(watchEditSnapshot);
+  // 先还原展开的折叠块，再恢复焦点：否则折叠块里的输入框（如手动新增持仓）聚焦时仍不可见，轮询重绘会丢焦点
+  openDetails.forEach((field) => {
+    const el = Array.from(viewElement.querySelectorAll<HTMLDetailsElement>('details[data-field]')).find((d) => d.dataset.field === field);
+    if (el) el.open = true;
+  });
   if (focusSelector) {
     const replacement = viewElement.querySelector<HTMLElement>(focusSelector);
     if (replacement) {
@@ -280,10 +285,6 @@ function render(): void {
       }
     }
   }
-  openDetails.forEach((field) => {
-    const el = Array.from(viewElement.querySelectorAll<HTMLDetailsElement>('details[data-field]')).find((d) => d.dataset.field === field);
-    if (el) el.open = true;
-  });
   // 滚动位置保持：点击观察仓/标的索引选择标的后无需重新下滑，可直接继续点击下一只
   // 但显式跳转（顶栏运行徽标 / 最近任务 / 运行记录）优先——否则任务轮询每 1.2s 一次的重绘
   // 会把平滑滚动打断，落点被拉回页面顶部（表现为「跳到模板卡片上」）
@@ -3140,6 +3141,9 @@ async function beginHoldingsImport(
     const input = await loadInput();
     acceptHoldingsDraft(await api.importHoldings(input));
     accepted = true;
+    // 切到差异确认页时先回到顶部；手动新增随后用 focusCode 定位到新行（保留原有逐行核对习惯）
+    pendingWindowScroll = null;
+    setWindowScroll(0);
     toast('草稿已生成，请核对差异并人工确认；当前账本尚未修改。', 'success');
   } catch (error) {
     state.holdingsActionError = `草稿生成失败：${errorMessage(error)}`;
@@ -3229,6 +3233,8 @@ function discardHoldingsDraft(): void {
   state.holdingsDraft = null;
   state.holdingsActionError = '';
   clearRememberedHoldingsDraft();
+  pendingWindowScroll = null;
+  setWindowScroll(0);
   render();
   toast('已放弃整单草稿，账本未发生任何修改。', 'info');
 }
@@ -3350,6 +3356,8 @@ async function confirmHoldingsDraft(): Promise<void> {
     state.holdingsDraft = null;
     state.holdingsQuotesInfo = '';
     clearRememberedHoldingsDraft();
+    pendingWindowScroll = null;
+    setWindowScroll(0);
     // 账本 → 标的档案同步结果提示（股数/成本已随账本回写，状态机变化在此说明）
     const synced = Array.isArray(response.watchSync) ? response.watchSync : [];
     const syncNote = synced.length
