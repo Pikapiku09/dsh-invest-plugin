@@ -21,7 +21,7 @@ import { allRunRows } from './run-history';
 import { emptyManualPosition, daoDraftFromEntry, emptyDaoDraft, DEFAULT_ASK_SUGGESTIONS, persistAskSuggestions, persistAskThreads, persistDaoThread, state, TEMPLATE_ORDER_STORE, DAO_KINDS } from './state';
 import { normalizeDistillPayload } from './dao-distill';
 import type { TaskDraft } from './state';
-import { NAME_INPUT_TEMPLATES, orderedTemplates, primaryJobReport, renderTasks } from './tasks';
+import { NAME_INPUT_TEMPLATES, movedTemplateIds, primaryJobReport, renderTasks, visibleTaskTemplates } from './tasks';
 import { renderRuns } from './runs';
 import { renderBacktest } from './backtest';
 import { renderStrategyHealth } from './strategy-health';
@@ -54,7 +54,7 @@ let lastRenderedView: WorkbenchView | null = null;
 /** 页面暂时变矮（如档案详情先显示加载态）没恢复成功的窗口滚动位置，留到下一次渲染再试 */
 let pendingWindowScroll: number | null = null;
 /** 显式跳转意图：有效期内 render() 一律回到该锚点，而不是恢复旧滚动位置 */
-let scrollIntent: { targetId: string; block: ScrollLogicalPosition; until: number } | null = null;
+let scrollIntent: { targetId: string; block: ScrollLogicalPosition; until: number; applied?: boolean } | null = null;
 /** 用户最近一次主动滚动的时间：期间的重绘不再「恢复旧位置」，否则会与任务轮询的重绘来回拉扯 */
 let lastUserScrollAt = 0;
 /** 程序化滚动标记：避免自己触发的 scroll 事件被当成用户滚动 */
@@ -72,7 +72,12 @@ function scrollToIntentTarget(): void {
   const intent = scrollIntent;
   if (!intent) return;
   const element = document.getElementById(intent.targetId);
-  if (element) element.scrollIntoView({ behavior: 'auto', block: intent.block });
+  if (!element || intent.applied) return;
+  // 收起的运行记录等折叠区只在跳转那一次展开；之后用户手动收起，轮询重绘不能再次弹开
+  const fold = element.closest('details');
+  if (fold) fold.open = true;
+  element.scrollIntoView({ behavior: 'auto', block: intent.block });
+  intent.applied = true;
 }
 
 /** 跳到页面锚点：用跳转意图压住重绘的滚动恢复，保证落点稳定（1.6s 内有效） */
@@ -2425,13 +2430,12 @@ async function resolveTemplateCode(template: TaskTemplate, draft: TaskDraft): Pr
 /** 一键任务模板排序：↑↓ 调整并存到本机；后端新增的模板自动排在末尾 */
 function moveTemplate(id: string, dir: number): void {
   if (!dir) return;
-  const ordered = orderedTemplates(state.templates, state.templateOrder).map((template) => template.id);
-  const from = ordered.indexOf(id);
-  const to = from + dir;
-  if (from < 0 || to < 0 || to >= ordered.length) return;
-  [ordered[from], ordered[to]] = [ordered[to], ordered[from]];
-  state.templateOrder = ordered;
-  try { window.localStorage.setItem(TEMPLATE_ORDER_STORE, JSON.stringify(ordered)); }
+  // 只在可见模板里换邻居：日检/深度对比等隐藏项不能吃掉一次移动
+  const ordered = visibleTaskTemplates(state.templates, state.templateOrder).map((template) => template.id);
+  const next = movedTemplateIds(ordered, id, dir);
+  if (next === ordered) return;
+  state.templateOrder = next;
+  try { window.localStorage.setItem(TEMPLATE_ORDER_STORE, JSON.stringify(next)); }
   catch { /* 无法持久化时仅本次生效 */ }
   render();
 }
@@ -3690,6 +3694,9 @@ document.addEventListener('click', (event) => {
   }
   else if (action === 'goto-runs') gotoTaskSection('runs-panel');
   else if (action === 'goto-jobs') gotoTaskSection('jobs-panel');
+  else if (action === 'select-template' && target.dataset.id) {
+    if (state.taskTemplateId !== target.dataset.id) { state.taskTemplateId = target.dataset.id; render(); }
+  }
   else if (action === 'wechat-collect') void collectWechat();
   else if (action === 'wechat-day' && target.dataset.date) void loadWechat(true, target.dataset.date);
   else if (action === 'wechat-summary') void generateWechatSummary(true);
@@ -4235,6 +4242,8 @@ state.lastRefreshAt = readLastRefreshAt();
 })();
 render();
 if (state.view === 'dao' && !state.daoStats && !state.daoLoading) void loadDao();
+// 刷新后直接停在一键任务页时走不到 navigate()，模板需要在这里补拉，否则只剩「暂无可用模板」
+if (state.view === 'tasks' && !state.templates.length && !state.templatesLoading) void loadTemplates();
 const bootLoaded = Promise.all([loadIndex(), loadHoldings(), loadJobs(), loadWatchlist(), loadWatchDaily(), loadAskStocks(), loadLiveWatch(true), loadDecisions(), loadStopReviews(true)]);
 // 更新检测（v0.51.0）：启动时静默查一次，有新版只在左上角挂红点；
 // 首次见到某个新版本会弹一次询问，之后交给用户自己点「检测更新」。

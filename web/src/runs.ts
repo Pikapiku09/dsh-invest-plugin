@@ -43,8 +43,8 @@ function runRowsTable(runs: RunRow[]): string {
   return `<div class="table-scroll"><table class="data-table runs-table"><thead><tr><th>ID</th><th>时间</th><th>任务类型</th><th>研究问题</th><th>标的</th><th>执行阶段</th><th>耗时</th><th>状态</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>${runs.length > 150 ? '<div class="table-footer">为保持页面流畅，仅显示前 150 条，请使用过滤器缩小范围。</div>' : ''}`;
 }
 
-/** 运行记录区（可独立成页，也可嵌入一键任务页） */
-export function runsSection(state: AppState, embedded = false): string {
+/** 运行记录筛选与表格本体；一键任务页把它收进折叠区，不再重复标题和锚点 */
+function runsContent(state: AppState): { content: string; matchedCount: number; totalCount: number } {
   const backfilled = backfilledRuns(state.index);
   const allRuns = allRunRows(state.index);
   const typeCounts = new Map<string, number>();
@@ -62,8 +62,19 @@ export function runsSection(state: AppState, embedded = false): string {
   const backfillNote = backfilled.length && !state.runHideBackfill
     ? `<div class="inline-warning">${icon('alert', 15)}另有 ${backfilled.length} 次任务只有报告、没有运行日志（旧版本写入缺陷，已在 v0.31 修复），已按报告回填为「报告归档」条目——报告本身完整可读。可勾选「隐藏报告回填」只看真实运行记录。</div>`
     : '';
-  const heading = sectionHeading('运行记录', '每次流水线的阶段、耗时与报告入口；点右侧气泡可针对报告追问', `<span class="record-count">${runs.length} / ${allRuns.length} 条</span>`);
   const content = `${backfillNote}${filterPanel(state, types, query, backfilled.length, typeCounts)}<section class="panel runs-panel">${runRowsTable(runs)}</section>`;
+  return { content, matchedCount: runs.length, totalCount: allRuns.length };
+}
+
+/** 嵌入一键任务页折叠区的运行记录内容（外层 details#runs-panel 由任务页提供） */
+export function runsBody(state: AppState): string {
+  return runsContent(state).content;
+}
+
+/** 运行记录区（可独立成页，也可嵌入一键任务页） */
+export function runsSection(state: AppState, embedded = false): string {
+  const { content, matchedCount, totalCount } = runsContent(state);
+  const heading = sectionHeading('运行记录', '每次流水线的阶段、耗时与报告入口；点右侧气泡可针对报告追问', `<span class="record-count">${matchedCount} / ${totalCount} 条</span>`);
   return embedded
     ? `<section class="runs-embed" id="runs-panel">${heading}${content}</section>`
     : `<section class="runs-standalone" id="runs-panel">${heading}${content}</section>`;

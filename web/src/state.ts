@@ -320,6 +320,8 @@ export interface AppState {
   /** v0.50.0：更新检查结果（null = 尚未检查/检查失败静默） */
   updateInfo: UpdateCheckResponse | null;
   taskDrafts: Record<string, TaskDraft>;
+  /** 一键任务当前选中的模板 id；空或失效时由渲染层回退到第一个可见模板 */
+  taskTemplateId: string;
   /** 一键任务模板的自定义排序（模板 id 数组；localStorage 持久化） */
   templateOrder: string[];
   startingTemplates: Record<string, boolean>;
@@ -495,7 +497,7 @@ export const state: AppState = {
   askMode: 'kb', compareA: readComparePair().a, compareB: readComparePair().b,
   compareQuestion: '', compareResult: null, compareLoading: false, compareError: '',
   compareThread: [], compareFollowDraft: '', compareSending: false,
-  taskDrafts: {}, templateOrder: readTemplateOrder(), startingTemplates: {}, sidebarOpen: false,
+  taskDrafts: {}, taskTemplateId: '', templateOrder: readTemplateOrder(), startingTemplates: {}, sidebarOpen: false,
   modelSettings: null, modelSettingsLoading: false, modelSettingsSaving: false,
   modelSettingsError: '', modelRecommendationsLoading: false, modelRoleRoutes: {}, modelTemplatePresets: {}, modelHostDraft: '', modelStockKbDraft: '', modelStockKbAutoDraft: null, modelStockKbConcurrencyDraft: null, modelDaoModelDraft: '', modelDaoEffortDraft: '', modelDaoMaxTokensDraft: null, modelDaoTimeoutDraft: null, mxCapability: 'data', mxQuery: '', mxLoading: false, mxError: '', mxReason: '', mxResult: null, mxHistory: [], mxConfigured: false, mxHistoryLoaded: false, modelStackIndex: 0, modelStackCycling: false,
   holdingsDraft: null, holdingsDraftLoading: false, holdingsImporting: '',
