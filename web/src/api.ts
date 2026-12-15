@@ -23,7 +23,7 @@ const CHART_BASE = '/api/dsh-invest/chart';
  */
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-async function request<T>(url: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+async function request<T>(url: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS, allowErrorField = false): Promise<T> {
   const controller = new AbortController();
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
   let response: Response;
@@ -49,7 +49,7 @@ async function request<T>(url: string, init?: RequestInit, timeoutMs = DEFAULT_T
   }
   const error = payload && typeof payload === 'object' && 'error' in payload
     ? String((payload as { error: unknown }).error) : '';
-  if (!response.ok || error) throw new Error(error || `请求失败（HTTP ${response.status}）`);
+  if (!response.ok || (error && !allowErrorField)) throw new Error(error || `请求失败（HTTP ${response.status}）`);
   return payload as T;
 }
 
@@ -123,7 +123,8 @@ export const api = {
   ),
   // ===== 个股分析知识库（报告按个股切段归集 + 二次整理）=====
   stockNotes: () => request<StockNotesResponse>(`${BASE}/stock-notes`),
-  stockNote: (code: string) => request<StockNoteDetail>(`${BASE}/stock-note?code=${encodeURIComponent(code)}`),
+  // 整理失败时详情接口仍以 200 返回上一次整理稿，error 只是整理状态说明，不能当整份读取失败丢掉旧稿
+  stockNote: (code: string) => request<StockNoteDetail>(`${BASE}/stock-note?code=${encodeURIComponent(code)}`, undefined, DEFAULT_TIMEOUT_MS, true),
   stockNotesRebuild: () => postSlow<StockNotesResponse & { ok: true }>(`${BASE}/stock-notes/rebuild`, {}, 180_000),
   /** 触发某只股票的二次整理（异步，完成后轮询 stockNote 取结果） */
   stockCurate: (input: { code: string; full?: boolean }) =>

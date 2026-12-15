@@ -1,8 +1,9 @@
 import { emptyState, pageHeader } from './components';
-import { escapeHtml } from './format';
+import { escapeHtml, fileName, formatDateTime } from './format';
 import { icon } from './icons';
 import { renderMarkdown } from './markdown';
-import { groupStocks } from './stock-index';
+import { isSplitStockNote, parseStockNote } from './reader';
+import { compareStockName, groupStocks } from './stock-index';
 import { COMPARE_PAIR_STORE } from './state';
 import type { AppState } from './state';
 import type { CompareDim, CompareGate, CompareResponse, CompareStock, StockNoteDetail, StockNoteMeta } from './types';
@@ -48,16 +49,17 @@ function threadHtml(state: AppState, code: string, name: string): string {
   const thread = state.askThreads[key] || [];
   const updated = state.askNote && state.askNote.updated_at ? state.askNote.updated_at : '';
   if (!thread.length) {
-    return `<div class="ask-hint">${icon('chat', 20)}<div><strong>就 ${escapeHtml(name || code)} 的知识库提问</strong><p>回答只依据这份知识库${updated ? `（更新于 ${escapeHtml(updated)}）` : ''}；知识库没写的会明确说「未涉及」，涉及更晚的行情会提示你跑任务更新。支持连续追问，历史轮次会一起带上。</p><p class="ask-hint-kb">整理后的知识库${(state.askCharts || []).length ? ` 与 ${(state.askCharts || []).length} 张相关图表` : ''}已收起，点右上角「知识库」可放大查看。</p></div></div>
+    return `<div class="ask-hint">${icon('chat', 18)}<div><strong>就 ${escapeHtml(name || code)} 的整理稿提问</strong><p>回答只依据这份知识库${updated ? `（更新于 ${escapeHtml(formatDateTime(updated, true))}）` : ''}；没写到的会明确说「未涉及」，涉及更晚行情会提示更新。支持连续追问，历史轮次会一起带上。</p></div></div>
       ${suggestionsHtml(state)}`;
   }
+  const suggestions = `<details class="kb-suggest-fold" data-field="kb-suggest-${escapeHtml(code)}"><summary><span>${icon('sparkles', 13)}推荐提问<small>${state.askSuggestions.length} 条</small></span></summary>${suggestionsHtml(state)}</details>`;
   return thread.map((turn, index) => `<div class="ask-turn ask-${turn.role}">
       <span class="ask-role">${turn.role === 'user' ? '你' : '助手'}</span>
       <div class="ask-bubble${turn.role === 'assistant' ? ' ask-markdown' : ''}">${turn.role === 'assistant' ? renderMarkdown(turn.text) : escapeHtml(turn.text).replace(/\n/g, '<br/>')}${
         turn.role === 'user'
           ? `<span class="ask-turn-actions"><button class="ask-mini" type="button" data-action="ask-copy" data-turn="${index}" title="复制这条提问">${icon('file', 12)}复制</button><button class="ask-mini" type="button" data-action="ask-edit" data-turn="${index}" title="把这条提问放回输入框改写后重发">${icon('edit', 12)}修改</button></span>`
           : ''}</div>
-      </div>`).join('') + suggestionsHtml(state);
+      </div>`).join('') + suggestions;
 }
 
 /** 报告阅读器底部的「就这份报告追问」：线程 + 预设提问 + 吸底的标的入口与输入框（纯渲染） */
@@ -140,7 +142,7 @@ function stockRow(state: AppState, stock: StockNoteMeta): string {
   const stateText = mark.cls === 'held' ? ' · 持仓中' : mark.cls === 'watching' ? ' · 观察中' : '';
   const action = compareMode ? 'compare-pick' : 'ask-stock-select';
   const hint = compareMode ? ' · 点一下放入对比槽' : '';
-  return `<button class="ask-stock-row${selected ? ' selected' : ''}${mark.cls ? ' ask-stock-row-' + mark.cls : ''}" data-action="${action}" data-code="${escapeHtml(stock.code)}" title="${escapeHtml(stock.name || stock.code)} · ${stock.count} 段分析${stock.curated_at ? ' · 更新于 ' + escapeHtml(stock.curated_at) : ' · 尚未整理'}${stateText}${hint}">
+  return `<button class="ask-stock-row${selected ? ' selected' : ''}${mark.cls ? ' ask-stock-row-' + mark.cls : ''}" data-action="${action}" data-code="${escapeHtml(stock.code)}" aria-pressed="${selected ? 'true' : 'false'}" title="${escapeHtml(stock.name || stock.code)} · ${stock.count} 段分析${stock.curated_at ? ' · 更新于 ' + escapeHtml(formatDateTime(stock.curated_at)) : ' · 尚未整理'}${stateText}${hint}">
     <span class="ask-stock-name">${escapeHtml(stock.name || stock.code)}</span>
     ${mark.label ? `<span class="ask-watch-tag ${mark.cls}">${mark.label}</span>` : ''}
     <span class="ask-stock-code">${escapeHtml(stock.code)}</span>
@@ -150,7 +152,7 @@ function stockRow(state: AppState, stock: StockNoteMeta): string {
 }
 
 function groupHead(letter: string, count: number, collapsed: boolean): string {
-  return `<button class="ask-group-head${collapsed ? ' collapsed' : ''}" data-action="ask-letter-toggle" data-letter="${escapeHtml(letter)}">
+  return `<button class="ask-group-head${collapsed ? ' collapsed' : ''}" data-action="ask-letter-toggle" data-letter="${escapeHtml(letter)}" aria-expanded="${collapsed ? 'false' : 'true'}">
     <span class="ask-group-letter">${escapeHtml(letter)}</span>
     <span class="ask-group-count">${count}</span>
     <span class="ask-group-caret">${icon('chevron', 13)}</span>
@@ -187,7 +189,7 @@ function stockListHtml(state: AppState): string {
     <div class="ask-report-list">${body}</div>
     <nav class="ask-letter-rail" aria-label="按首字母跳转">${rail}</nav>
   </div>
-  <p class="ask-list-foot">${total} 只标的 · ${segments} 段分析${activeCount ? ` · <span class="ask-foot-active">在管 ${activeCount} 只</span>` : ''}${state.askStocksBuiltAt ? ` · 归集于 ${escapeHtml(state.askStocksBuiltAt)}` : ''} · <button class="text-button inline" data-action="ask-stocks-rebuild">重建索引</button></p>`;
+  <p class="ask-list-foot"><span>${total} 只标的 · ${segments} 段分析${activeCount ? ` · <span class="ask-foot-active">在管 ${activeCount} 只</span>` : ''}</span><span>${state.askStocksBuiltAt ? `归集于 ${escapeHtml(formatDateTime(state.askStocksBuiltAt))}` : '尚未归集'} · <button class="text-button inline" data-action="ask-stocks-rebuild">重建索引</button></span></p>`;
 }
 
 function kbStateBanner(note: StockNoteDetail): string {
@@ -201,67 +203,257 @@ function kbStateBanner(note: StockNoteDetail): string {
   if (note.status === 'error') {
     return `<div class="ask-kb-state error">${icon('alert', 14)}<span>整理失败：${escapeHtml(note.error || '未知错误')}（当前展示上一次结果）</span><button class="text-button" data-action="ask-curate" data-code="${escapeHtml(code)}">重试</button></div>`;
   }
+  if (note.status === 'raw') {
+    return `<div class="ask-kb-state info">${icon('clock', 14)}<span>尚未二次整理，当前显示由原始记录拼接的初稿。</span><button class="text-button" data-action="ask-curate" data-code="${escapeHtml(code)}">立即整理</button></div>`;
+  }
   if ((note.new_entries || 0) > 0) {
     return `<div class="ask-kb-state info">${icon('clock', 14)}<span>有 ${note.new_entries} 段新分析待并入知识库。</span><button class="text-button" data-action="ask-curate" data-code="${escapeHtml(code)}">立即整理</button></div>`;
   }
   if (note.updated_at && daysSince(note.updated_at) >= 3) {
-    return `<div class="ask-kb-state info">${icon('clock', 14)}<span>知识库更新于 ${escapeHtml(note.updated_at)}，行情可能已变化。</span><button class="text-button" data-action="ask-run" data-code="${escapeHtml(code)}">跑一次个股快检</button></div>`;
+    return `<div class="ask-kb-state info">${icon('clock', 14)}<span>知识库更新于 ${escapeHtml(formatDateTime(note.updated_at))}，行情可能已变化。</span><button class="text-button" data-action="ask-run" data-code="${escapeHtml(code)}">跑一次个股快检</button></div>`;
   }
   return '';
 }
 
+type KbTabKey = 'fundamental' | 'technical' | 'timeline';
+const KB_TABS: ReadonlyArray<{ key: KbTabKey; label: string }> = [
+  { key: 'fundamental', label: '基本面' },
+  { key: 'technical', label: '技术面' },
+  { key: 'timeline', label: '时间线' },
+];
+const KB_SUMMARY_TITLES = new Set(['一句话定性', '一句话结论']);
+
+/** 把摘要从正文中提出：新稿是基本面末尾的 H3，旧稿是开头的 H2，展示统一提前。 */
+function extractKbSummary(markdown: string): { title: string; summary: string; body: string } {
+  const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+  let start = -1;
+  let title = '';
+  for (let i = 0; i < lines.length; i += 1) {
+    const hit = lines[i].match(/^(#{2,3})\s+(.+?)\s*$/);
+    if (hit && KB_SUMMARY_TITLES.has(hit[2].trim())) { start = i; title = hit[2].trim(); break; }
+  }
+  if (start < 0) return { title: '', summary: '', body: markdown };
+  let end = start + 1;
+  while (end < lines.length && !/^#{1,6}\s+/.test(lines[end])) end += 1;
+  const summary = lines.slice(start + 1, end).join('\n').trim();
+  if (!summary) return { title: '', summary: '', body: markdown };
+  const body = [...lines.slice(0, start), ...lines.slice(end)].join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return { title, summary, body };
+}
+
+/** 旧稿 / 原始时间线：只剥掉文首 H1 与引用元信息（界面另有标题与来源行），正文一行不丢。 */
+function splitKbEnvelope(markdown: string): { scope: string; body: string } {
+  const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+  const scope: string[] = [];
+  const body: string[] = [];
+  let titleRemoved = false;
+  let inLead = true;
+  for (const line of lines) {
+    if (inLead) {
+      if (!titleRemoved && /^#\s+\S/.test(line)) { titleRemoved = true; continue; }
+      if (/^#{2,6}\s+/.test(line)) { inLead = false; body.push(line); continue; }
+      const quote = line.match(/^>\s?(.*)$/);
+      if (quote) { if (quote[1].trim()) scope.push(quote[1].trim()); continue; }
+      if (!line.trim()) continue;
+      inLead = false;
+    }
+    body.push(line);
+  }
+  return { scope: scope.join(' ').trim(), body: body.join('\n').trim() };
+}
+
+function countSubsections(markdown: string): number {
+  return (String(markdown || '').match(/^###\s+\S/gm) || []).length;
+}
+
+function countListUnderHeading(markdown: string, title: string): number {
+  const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+  let inside = false;
+  let count = 0;
+  for (const line of lines) {
+    const heading = line.match(/^#{2,4}\s+(.+?)\s*$/);
+    if (heading) {
+      if (inside) break;
+      inside = heading[1].trim() === title;
+      continue;
+    }
+    if (inside && /^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) count += 1;
+  }
+  return count;
+}
+
+function kbChartGallery(charts: string[]): string {
+  if (!charts.length) return '';
+  const limit = 12;
+  const items = charts.slice(0, limit).map((chart) => `<figure class="kb-chart"><img class="report-chart" data-chart-path="${escapeHtml(chart)}" alt="${escapeHtml(fileName(chart))}" title="点击放大" loading="lazy" /><figcaption>${escapeHtml(fileName(chart))}</figcaption></figure>`).join('');
+  const count = charts.length > limit ? `最近 ${limit} / 共 ${charts.length} 张` : `${charts.length} 张`;
+  return `<section class="kb-charts" aria-label="相关图表"><div class="kb-charts-head"><strong>${icon('chart', 14)}相关图表</strong><small>${escapeHtml(count)} · 点图放大</small></div><div class="kb-chart-grid">${items}</div></section>`;
+}
+
+function kbSummaryHtml(title: string, summary: string): string {
+  if (!summary) return '';
+  return `<section class="kb-summary" aria-label="${escapeHtml(title)}"><div class="kb-summary-label">${icon('sparkles', 14)}<span>${escapeHtml(title)}</span><small>摘自整理稿</small></div><div class="kb-summary-text">${renderMarkdown(summary)}</div></section>`;
+}
+
+/** 整理稿正文：沿用 renderMarkdown，只给表格加键盘/窄屏滚动提示，并区分「风险点 / 待核实」标题。 */
+function kbArticleHtml(markdown: string): string {
+  return renderMarkdown(markdown)
+    .replace(/<div class="table-scroll">/g, '<p class="kb-table-hint">左右滑动查看完整表格</p><div class="table-scroll" tabindex="0" role="region" aria-label="可横向滚动的数据表格">')
+    .replace(/<h4>风险点<\/h4>/g, '<h4 class="kb-heading-risk">风险点</h4>')
+    .replace(/<h3>待核实<\/h3>/g, '<h3 class="kb-heading-verify">待核实</h3>')
+    .replace(/<h4>待核实<\/h4>/g, '<h4 class="kb-heading-verify">待核实</h4>');
+}
+
+function kbReading(state: AppState, note: StockNoteDetail): string {
+  const raw = String(note.markdown || '');
+  const charts = state.askCharts || [];
+  const emptyPanel = '<p class="kb-panel-empty">这一段暂无内容，可在「重新整理」后补上。</p>';
+  if (isSplitStockNote(raw)) {
+    const view = parseStockNote(raw);
+    const activeKey: KbTabKey = KB_TABS.some((tab) => tab.key === state.askKbTab) ? state.askKbTab : 'fundamental';
+    const rawTabs = Object.fromEntries(view.tabs.map((tab) => [tab.key, tab.markdown])) as Record<KbTabKey, string>;
+    const fundamental = extractKbSummary(rawTabs.fundamental || '');
+    const hintOf = (key: KbTabKey): string => {
+      const text = rawTabs[key] || '';
+      if (key === 'fundamental') {
+        const count = countSubsections(extractKbSummary(text).body);
+        return count ? `${count} 个小节` : '核心判断';
+      }
+      if (key === 'technical') {
+        const parts: string[] = [];
+        const count = countSubsections(text);
+        if (count) parts.push(`${count} 个小节`);
+        if (charts.length) parts.push(`${charts.length} 张图`);
+        return parts.join(' · ') || '走势与纪律';
+      }
+      const pending = countListUnderHeading(text, '待核实');
+      if (pending > 0) return `待核实 ${pending} 项`;
+      if (/^###\s*待核实\s*$/m.test(text)) return '含待核实';
+      return '按时间回看';
+    };
+    const tabsHtml = KB_TABS.map((tab) => {
+      const on = tab.key === activeKey;
+      return `<button type="button" class="kb-tab${on ? ' is-active' : ''}" role="tab" id="kb-tab-${tab.key}" aria-selected="${on ? 'true' : 'false'}" aria-controls="kb-panel-${tab.key}" tabindex="${on ? '0' : '-1'}" data-action="ask-kb-tab" data-tab="${tab.key}" data-field="ask-kb-tab-${tab.key}"><span class="kb-tab-label">${escapeHtml(tab.label)}</span><span class="kb-tab-hint">${escapeHtml(hintOf(tab.key))}</span></button>`;
+    }).join('');
+    const panelsHtml = KB_TABS.map((tab) => {
+      const on = tab.key === activeKey;
+      let html = '';
+      if (tab.key === 'fundamental') {
+        const bodyHtml = kbArticleHtml(fundamental.body);
+        html = kbSummaryHtml(fundamental.title, fundamental.summary)
+          + (bodyHtml ? `<div class="markdown-body kb-article">${bodyHtml}</div>` : (!fundamental.summary ? emptyPanel : ''));
+      } else if (tab.key === 'technical') {
+        const bodyHtml = kbArticleHtml(rawTabs.technical || '');
+        html = kbChartGallery(charts) + (bodyHtml ? `<div class="markdown-body kb-article">${bodyHtml}</div>` : (charts.length ? '' : emptyPanel));
+      } else {
+        const bodyHtml = kbArticleHtml(rawTabs.timeline || '');
+        html = bodyHtml ? `<div class="markdown-body kb-article">${bodyHtml}</div>` : emptyPanel;
+      }
+      return `<section class="kb-panel" id="kb-panel-${tab.key}" role="tabpanel" aria-labelledby="kb-tab-${tab.key}" data-kb-panel="${tab.key}"${on ? '' : ' hidden'}>${html}</section>`;
+    }).join('');
+    const scope = view.scope ? `<p class="kb-doc-scope">${icon('file', 13)}<span>${escapeHtml(view.scope)}</span></p>` : '';
+    return `<article class="panel kb-reading" id="kb-doc" aria-label="整理稿">
+      <header class="kb-doc-head"><div class="kb-doc-title">${icon('book', 16)}<span>整理稿</span><span class="kb-doc-kind">结构化整理稿</span></div>${scope}</header>
+      <div class="kb-tabs" role="tablist" aria-label="整理稿分栏">${tabsHtml}</div>
+      <div class="kb-doc-body">${panelsHtml}</div>
+    </article>`;
+  }
+  const envelope = splitKbEnvelope(raw);
+  const extracted = extractKbSummary(envelope.body);
+  const bodyHtml = kbArticleHtml(extracted.body);
+  const kind = note.status === 'raw' ? '原始时间线' : '完整稿';
+  const scope = envelope.scope ? `<p class="kb-doc-scope">${icon('file', 13)}<span>${escapeHtml(envelope.scope)}</span></p>` : '';
+  const content = kbSummaryHtml(extracted.title, extracted.summary)
+    + (bodyHtml ? `<div class="markdown-body kb-article">${bodyHtml}</div>` : (!extracted.summary && !charts.length ? emptyPanel : ''))
+    + kbChartGallery(charts);
+  return `<article class="panel kb-reading" id="kb-doc" aria-label="整理稿">
+    <header class="kb-doc-head"><div class="kb-doc-title">${icon('book', 16)}<span>整理稿</span><span class="kb-doc-kind">${kind}</span></div>${scope}</header>
+    <div class="kb-doc-body">${content}</div>
+  </article>`;
+}
+
+function kbPicker(state: AppState, selected: string): string {
+  const sorted = state.askStocks.slice().sort((a, b) => compareStockName(a.name || a.code, b.name || b.code));
+  const known = sorted.some((stock) => String(stock.code).toUpperCase() === selected);
+  const options = sorted.map((stock) => {
+    const mark = watchMark(state, stock.code);
+    return `<option value="${escapeHtml(stock.code)}"${String(stock.code).toUpperCase() === selected ? ' selected' : ''}>${escapeHtml(stock.name || stock.code)} · ${escapeHtml(stock.code)}${mark.label ? ' · ' + mark.label : ''}</option>`;
+  }).join('');
+  const extra = selected && !known ? `<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)}</option>` : '';
+  return `<label class="kb-mobile-picker"><span>切换标的</span><select data-kb-picker aria-label="切换标的">${options}${extra}</select></label>`;
+}
+
+function kbStatusChip(note: StockNoteDetail, stale: boolean): string {
+  if (note.status === 'running') return `<span class="kb-chip is-busy"><span class="spinner"></span>整理中</span>`;
+  if (note.status === 'queued') return `<span class="kb-chip is-busy">${icon('clock', 12)}排队整理中</span>`;
+  if (note.status === 'error') return `<span class="kb-chip is-bad">${icon('alert', 12)}整理失败</span>`;
+  if (note.status === 'raw') return `<span class="kb-chip is-neutral">${icon('file', 12)}原始初稿</span>`;
+  if ((note.new_entries || 0) > 0) return `<span class="kb-chip is-warn">${icon('clock', 12)}${note.new_entries} 段待并入</span>`;
+  if (!note.updated_at) return `<span class="kb-chip is-neutral">尚未整理</span>`;
+  if (stale) return `<span class="kb-chip is-warn">${icon('clock', 12)}可能滞后</span>`;
+  return `<span class="kb-chip is-good">${icon('check', 12)}已整理</span>`;
+}
+
+function kbHero(state: AppState, note: StockNoteDetail, code: string, name: string): string {
+  const mark = watchMark(state, code);
+  const stale = Boolean(note.updated_at) && daysSince(note.updated_at) >= 3;
+  const count = Number.isFinite(Number(note.count)) ? Number(note.count) : (note.entries?.length || 0);
+  const charts = state.askCharts || [];
+  const focusTitle = `全屏专注阅读整理稿${charts.length ? `与 ${charts.length} 张相关图表` : ''}`;
+  return `<section class="panel kb-hero">
+    <div class="kb-hero-head">
+      <div class="kb-identity">
+        <div class="kb-title-row"><h2 class="kb-name">${escapeHtml(name)}</h2><span class="kb-code-pill">${escapeHtml(code)}</span>${mark.label ? `<span class="kb-watch-tag ${mark.cls}">${escapeHtml(mark.label)}</span>` : ''}${kbStatusChip(note, stale)}</div>
+        <p class="kb-meta"><span>${icon('clock', 13)}${note.updated_at ? `更新于 ${escapeHtml(formatDateTime(note.updated_at))}` : '尚未整理'}</span><span>${count} 段分析</span><span>整理模型 ${escapeHtml(shortModel(note.model))}</span></p>
+      </div>
+      <div class="kb-actions">
+        <button type="button" class="button button-primary kb-ask-jump" data-action="kb-ask-jump" title="定位到追问区并把光标放进输入框">${icon('chat', 15)}追问知识库</button>
+        <button class="button button-secondary" data-action="ask-kb-expand" title="${escapeHtml(focusTitle)}">${icon('book', 15)}专注阅读</button>
+        <button class="button button-secondary" data-action="ask-curate" data-code="${escapeHtml(code)}" title="重新生成这份整理稿">${icon('refresh', 15)}重新整理</button>
+        <button class="button button-secondary" data-action="ask-run" data-code="${escapeHtml(code)}" title="跑一次个股快检，完成后并入知识库">${icon('sparkles', 15)}更新数据</button>
+      </div>
+    </div>
+    ${kbStateBanner(note)}
+  </section>`;
+}
+
+function kbAskRail(state: AppState, code: string, name: string): string {
+  return `<aside class="panel kb-ask-rail" id="kb-ask-panel" aria-label="追问知识库">
+    <header class="kb-ask-head"><div class="kb-ask-heading">${icon('chat', 16)}<h3>追问知识库</h3></div><p>回答只依据当前整理稿；没覆盖的会明说「未涉及」。</p></header>
+    <div class="ask-thread kb-ask-thread" id="ask-thread">${threadHtml(state, code, name)}</div>
+    ${state.askError ? `<div class="inline-warning">${icon('alert', 15)}${escapeHtml(state.askError)}</div>` : ''}
+    <div class="kb-ask-compose">
+      <div class="ask-compose">
+        <textarea data-field="ask-input" rows="2" aria-label="就这只股票的知识库提问" placeholder="就这只股票的知识库提问…">${escapeHtml(state.askDraft || '')}</textarea>
+        <button class="button button-primary" data-action="ask-send" ${state.askLoading ? 'disabled' : ''}>${state.askLoading ? '<span class="spinner"></span>思考中' : `${icon('play', 15)}发送`}</button>
+      </div>
+      <p class="kb-compose-hint">Enter 发送 · Shift+Enter 换行</p>
+    </div>
+  </aside>`;
+}
+
 function mainPane(state: AppState): string {
-  const code = state.askStock;
-  const stock = state.askStocks.find((item) => item.code === String(code).toUpperCase());
+  const code = String(state.askStock || '').toUpperCase();
+  const stock = state.askStocks.find((item) => String(item.code).toUpperCase() === code);
   const note = state.askNote;
   if (!code) {
-    return `<section class="panel ask-main">${emptyState('选择一只股票', '左侧按名称或首字母索引找到标的，这里就可以直接就它的知识库追问。持仓/观察中的标的在左侧已高亮。', 'chat')}</section>`;
+    return `<div class="kb-detail"><section class="panel kb-placeholder">${emptyState('选择一只股票', '从左侧按名称或首字母索引找到标的，先读整理稿，再就这份知识库追问。', 'chat')}</section></div>`;
   }
   if (state.askNoteLoading && !note) {
-    return `<section class="panel ask-main"><div class="ask-kb-loading"><span class="spinner"></span><span>正在读取 ${escapeHtml(stock?.name || code)} 的知识库…</span></div></section>`;
+    return `<div class="kb-detail"><section class="panel kb-placeholder"><div class="ask-kb-loading"><span class="spinner"></span><span>正在读取 ${escapeHtml(stock?.name || code)} 的知识库…</span></div></section></div>`;
   }
   if (state.askNoteError && !note) {
-    return `<section class="panel ask-main">${emptyState('知识库读取失败', state.askNoteError, 'alert')}</section>`;
+    return `<div class="kb-detail">${state.askStocks.length ? kbPicker(state, code) : ''}<section class="panel kb-placeholder">${emptyState('知识库读取失败', state.askNoteError, 'alert')}<button class="button button-secondary" data-action="ask-stock-select" data-code="${escapeHtml(code)}">${icon('refresh', 15)}重新读取</button></section></div>`;
   }
   if (!note) {
-    return `<section class="panel ask-main">${emptyState('暂无内容', '该标的还没有可展示的知识库。', 'chat')}</section>`;
+    return `<div class="kb-detail">${state.askStocks.length ? kbPicker(state, code) : ''}<section class="panel kb-placeholder">${emptyState('暂无内容', '该标的还没有可展示的知识库。', 'chat')}</section></div>`;
   }
-
-  const name = note.name || (stock && stock.name) || code;
-  const meta = [
-    note.updated_at ? `知识库更新于 ${escapeHtml(note.updated_at)}` : '尚未整理',
-    `${note.count} 段分析`,
-    `整理模型 ${escapeHtml(shortModel(note.model))}`,
-    daysSince(note.updated_at) >= 3 ? '可能滞后' : '',
-  ].filter(Boolean).join(' · ');
-
-  const charts = state.askCharts || [];
-  const chartsHint = charts.length ? ` 与 ${charts.length} 张相关图表` : '';
-  const body = `<section class="panel ask-main">
-    <header class="ask-head">
-      <div>
-        <div class="ask-title">${escapeHtml(name)}<span class="ask-code">${escapeHtml(code)}</span></div>
-        <div class="ask-meta">${meta}</div>
-      </div>
-      <div class="ask-head-actions">
-        <button class="button button-secondary" data-action="ask-kb-expand" title="放大查看整理后的个股知识库（基本面 / 技术面 / 时间线分页）与图表">${icon('book', 15)}知识库${charts.length ? ` · ${charts.length} 图` : ''}</button>
-        <button class="button button-secondary" data-action="ask-curate" data-code="${escapeHtml(code)}">${icon('refresh', 15)}重新整理</button>
-        <button class="button button-secondary" data-action="ask-run" data-code="${escapeHtml(code)}">${icon('sparkles', 15)}更新数据</button>
-      </div>
-    </header>
-    ${kbStateBanner(note)}
-    <div class="ask-kb-collapsed">
-      ${icon('book', 15)}<span>整理后的知识库${chartsHint}已收起。这里是追问工作区；要读全文（放大后按「基本面 / 技术面 / 时间线」分页）或看图，点右上角「知识库」。</span>
-      <button class="text-button" data-action="ask-kb-expand">查看知识库${chartsHint ? '与图表' : ''} ${icon('arrow', 13)}</button>
-    </div>
-    <div class="ask-thread" id="ask-thread">${threadHtml(state, code, name)}</div>
-    ${state.askError ? `<div class="inline-warning">${icon('alert', 15)}${escapeHtml(state.askError)}</div>` : ''}
-    <div class="ask-compose">
-      <textarea data-field="ask-input" rows="2" placeholder="就这只股票的知识库提问，例如：这个结论在什么情况下会失效？（Enter 发送，Shift + Enter 换行）">${escapeHtml(state.askDraft || '')}</textarea>
-      <button class="button button-primary" data-action="ask-send" ${state.askLoading ? 'disabled' : ''}>${state.askLoading ? '<span class="spinner"></span>思考中' : `${icon('play', 15)}发送`}</button>
-    </div>
-  </section>`;
-  return body;
+  const name = note.name || stock?.name || code;
+  return `<div class="kb-detail">
+    ${state.askStocks.length ? kbPicker(state, code) : ''}
+    ${kbHero(state, note, code, name)}
+    <div class="kb-workspace">${kbReading(state, note)}${kbAskRail(state, code, name)}</div>
+  </div>`;
 }
 
 function shortModel(model: string): string {
@@ -475,7 +667,7 @@ function modeTabs(state: AppState): string {
   const tab = (mode: 'kb' | 'compare', label: string, hint: string): string => `<button class="ask-mode-tab${state.askMode === mode ? ' active' : ''}" data-action="ask-mode" data-mode="${mode}" title="${escapeHtml(hint)}">${label}</button>`;
   const hint = state.askMode === 'compare'
     ? '点左侧标的填 A 槽，再点一只填 B 槽'
-    : '左侧选标的，就它的知识库追问';
+    : '先读整理稿，再就这份知识库追问';
   return `<div class="ask-modes"><div class="ask-mode-group">${tab('kb', '知识库', '按股票归档的知识库答疑')}${tab('compare', '对比', '两只票同口径对比')}</div><span class="ask-mode-hint">${escapeHtml(hint)}</span></div>`;
 }
 
@@ -489,9 +681,9 @@ export function renderAsk(state: AppState): string {
   </aside>`;
   const head = state.askMode === 'compare'
     ? pageHeader('同口径对比', '两只票拉齐到同一交易日、同一价格口径再比：价格位置、趋势动量、资金、估值、质量、计划与赔率。数字来自 Tushare，胜负按规则判——模型只解读，不许改数。')
-    : pageHeader('个股知识库', '按股票归档：左侧索引里持仓/观察中的标的会高亮；中间是追问工作区，整理后的知识库与该股图表一起收在右上角，点开即放大查看。');
+    : pageHeader('个股知识库', '按股票归档的整理稿、时间线与待核实事项：先读原文，再就这份知识库追问。持仓/观察标的在索引里高亮。');
   const main = state.askMode === 'compare' ? comparePane(state) : mainPane(state);
-  return head + modeTabs(state) + `<div class="ask-layout">${list}${main}</div>`;
+  return `<div class="kb-page ${state.askMode === 'compare' ? 'kb-compare-mode' : 'kb-knowledge-mode'}">${head}${modeTabs(state)}<div class="ask-layout">${list}${main}</div></div>`;
 }
 
 /** 配对写入 localStorage（main.ts 填槽/清槽后调用） */

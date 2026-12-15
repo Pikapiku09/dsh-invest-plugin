@@ -260,6 +260,8 @@ export interface AppState {
   askNoteError: string;
   /** v0.53.0：当前个股归集到的图表路径（放进知识库放大层的画廊） */
   askCharts: string[];
+  /** 内联整理稿当前分页：基本面 / 技术面 / 时间线（旧稿与原始时间线为单篇，不读它） */
+  askKbTab: 'fundamental' | 'technical' | 'timeline';
   /** 折叠的首字母分组（默认全展开） */
   askLetterCollapsed: Record<string, boolean>;
   // ===== 同口径对比（v0.77.0）：挂在个股知识库页里的第二模式，不新开导航 =====
@@ -493,7 +495,7 @@ export const state: AppState = {
   askSuggestions: readAskSuggestions(), askSuggestionsEditing: false,
   reportAskPath: '', reportAskCodes: [], reportAskDraft: '', reportAskLoading: false, reportAskError: '',
   askStocks: [], askStocksBuiltAt: '', askStocksLoading: false, askStocksError: '',
-  askStock: '', askNote: null, askNoteLoading: false, askNoteError: '', askLetterCollapsed: {}, askCharts: [],
+  askStock: '', askNote: null, askNoteLoading: false, askNoteError: '', askLetterCollapsed: {}, askCharts: [], askKbTab: 'fundamental',
   askMode: 'kb', compareA: readComparePair().a, compareB: readComparePair().b,
   compareQuestion: '', compareResult: null, compareLoading: false, compareError: '',
   compareThread: [], compareFollowDraft: '', compareSending: false,

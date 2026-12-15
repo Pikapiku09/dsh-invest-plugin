@@ -2605,7 +2605,8 @@ function ensureAskSelection(): void {
     ? state.askStocks.find((x) => String(x.code).toUpperCase() === remembered)
     : undefined;
   const first = resumed || [...state.askStocks].sort((a, b) => compareStockName(a.name || a.code, b.name || b.code))[0];
-  if (first) void selectAskStock(first.code);
+  // 只为知识库补默认选中；不要吞掉「加入对比」刚切到的对比模式
+  if (first) void selectAskStock(first.code, false);
 }
 
 async function loadAskStocks(force = false): Promise<void> {
@@ -2707,17 +2708,20 @@ function openAskKb(): void {
   const note = state.askNote;
   if (!note) return;
   openMarkdown(`${note.name || note.code} · 知识库`, note.markdown,
-    `更新于 ${note.updated_at || '尚未整理'} ｜ ${note.count} 段分析 ｜ 相关图表 ${state.askCharts.length} 张 ｜ 整理模型 ${note.model || '继承宿主'}`,
+    `更新于 ${note.updated_at ? formatDateTime(note.updated_at) : '尚未整理'} ｜ ${note.count} 段分析 ｜ 相关图表 ${state.askCharts.length} 张 ｜ 整理模型 ${note.model || '继承宿主'}`,
     state.askCharts);
 }
 
-/** openKb=true：从标的档案 / 运行记录点「个股知识库」时直接展开全文，省掉第二次点击 */
-async function selectAskStock(code: string, openKb = false): Promise<void> {
+/** 从索引 / 档案 / 运行记录进入某只股票：整理稿与追问工作台同页呈现，不再自动叠一层全文弹窗。 */
+async function selectAskStock(code: string, toKb = true): Promise<void> {
   const target = String(code || '').toUpperCase();
   if (!target) return;
   askNotePolling = 0;
   if (askNotePollTimer) { window.clearTimeout(askNotePollTimer); askNotePollTimer = 0; }
   state.askStock = target;
+  state.askKbTab = 'fundamental';
+  // 从档案 / 报告 / 索引进入总是看知识库；仅后台补默认选中（toKb=false）时不抢模式
+  if (toKb) state.askMode = 'kb';
   writeLastAskCode(target);
   state.askNote = null;
   state.askCharts = [];
@@ -2729,7 +2733,6 @@ async function selectAskStock(code: string, openKb = false): Promise<void> {
   else render();
   await Promise.all([loadAskCharts(target), loadAskNote(target)]);
   scrollAskThreadToBottom();
-  if (openKb && state.askNote && String(state.askStock || '').toUpperCase() === target) openAskKb();
 }
 
 /** 手动触发二次整理（后端异步跑，前端轮询状态） */
@@ -3623,8 +3626,8 @@ document.addEventListener('click', (event) => {
   else if (action === 'update-copy') void copyUpdateCommand();
   else if (action === 'back-to-top') window.scrollTo({ top: 0, behavior: 'smooth' });
   else if (action === 'ask-latest-report' && target.dataset.code) {
-    // 标的档案的「个股知识库」：进这只股票并直接展开知识库全文 + 图表（v0.53.0 免二次点击）
-    void selectAskStock(target.dataset.code, true);
+    // 标的档案的「个股知识库」：进这只股票；整理稿直接在主栏展开，不再二次点击或叠弹窗
+    void selectAskStock(target.dataset.code);
   }
   else if (action === 'ask-report' && target.dataset.path) {
     // 追问入口分流：标的档案气泡带 data-code（进这只票的知识库）；报告恰好 1 只 → 知识库并展开全文；
@@ -3632,7 +3635,7 @@ document.addEventListener('click', (event) => {
     const path = target.dataset.path;
     const report = reportForPath(path);
     const entry = askEntryForReport(report?.codes || [], target.dataset.code);
-    if (entry.kind === 'stock') { void selectAskStock(entry.code, true); return; }
+    if (entry.kind === 'stock') { void selectAskStock(entry.code); return; }
     if (!/\.md$/i.test(path)) { toast('该报告没有个股归属，无法进入个股知识库。', 'info'); return; }
     void openReportAsk(path, report?.codes || [], report?.charts || []);
   }
@@ -3640,7 +3643,7 @@ document.addEventListener('click', (event) => {
   else if (action === 'report-ask-preset' && target.dataset.question) void askAboutReport(target.dataset.question);
   else if (action === 'report-ask-open-stock' && target.dataset.code) {
     closeReader();
-    void selectAskStock(target.dataset.code, true);
+    void selectAskStock(target.dataset.code);
   }
   else if (action === 'ask-stock-select' && target.dataset.code) void selectAskStock(target.dataset.code);
   else if (action === 'ask-letter-toggle' && target.dataset.letter) toggleAskLetter(target.dataset.letter);
@@ -3649,6 +3652,14 @@ document.addEventListener('click', (event) => {
   else if (action === 'ask-curate' && target.dataset.code) void curateAskStock(target.dataset.code);
   else if (action === 'ask-run' && target.dataset.code) void updateAskStock(target.dataset.code);
   else if (action === 'ask-kb-expand') openAskKb();
+  else if (action === 'kb-ask-jump') {
+    document.getElementById('kb-ask-panel')?.scrollIntoView({ block: 'start' });
+    document.querySelector<HTMLTextAreaElement>('.kb-ask-compose [data-field="ask-input"]')?.focus({ preventScroll: true });
+  }
+  else if (action === 'ask-kb-tab' && (target.dataset.tab === 'fundamental' || target.dataset.tab === 'technical' || target.dataset.tab === 'timeline')) {
+    state.askKbTab = target.dataset.tab;
+    render();
+  }
   else if (action === 'ask-ask' && target.dataset.question) void askAboutStock(state.askStock, target.dataset.question);
   else if (action === 'ask-send') void askAboutStock(state.askStock);
   else if (action === 'ask-mode' && (target.dataset.mode === 'kb' || target.dataset.mode === 'compare')) setAskMode(target.dataset.mode);
@@ -4060,6 +4071,10 @@ document.addEventListener('change', (event) => {
     if (target.value) void selectCode(target.value);
     return;
   }
+  if (target.hasAttribute('data-kb-picker')) {
+    if (target.value) void selectAskStock(target.value);
+    return;
+  }
   if (target.hasAttribute('data-watch-state') && target.dataset.code) {
     void changeWatchState(target.dataset.code, target.value);
     return;
@@ -4173,6 +4188,22 @@ document.addEventListener('keydown', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeChartLightbox();
+  if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && state.view === 'ask') {
+    const tab = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-action="ask-kb-tab"]') : null;
+    if (tab) {
+      const tabs = Array.from(viewElement.querySelectorAll<HTMLElement>('[data-action="ask-kb-tab"]'));
+      const index = tabs.indexOf(tab);
+      const next = tabs[(index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      const key = next?.dataset.tab;
+      if (next && (key === 'fundamental' || key === 'technical' || key === 'timeline')) {
+        event.preventDefault();
+        state.askKbTab = key;
+        render();
+        document.getElementById(`kb-tab-${key}`)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+  }
   // 报告追问：Ctrl/⌘ + Enter 发送
   // 知识库追问：Enter 直接发送，Shift+Enter 换行（Ctrl/⌘+Enter 一并保留）
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
