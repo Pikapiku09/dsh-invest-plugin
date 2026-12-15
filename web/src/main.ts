@@ -51,6 +51,8 @@ let fundamentalsSerial = 0;
 const SCROLL_KEEP_SELECTOR = '.archive-browser, .code-list, .ledger-col-list, .ask-thread, .ask-report-list, .dao-thread, .dao-list-body';
 /** 上一次渲染的视图：同视图重绘保持滚动位置，切换视图回到顶部 */
 let lastRenderedView: WorkbenchView | null = null;
+/** 档案页带 data-field 的折叠块展开态：同标的重新加载结论链的短暂缺失期间不清空；其余页面沿用即时快照 */
+let retainedOpenFields: { view: WorkbenchView | null; code: string | null; fields: Set<string> } = { view: null, code: null, fields: new Set() };
 /** 页面暂时变矮（如档案详情先显示加载态）没恢复成功的窗口滚动位置，留到下一次渲染再试 */
 let pendingWindowScroll: number | null = null;
 /** 显式跳转意图：有效期内 render() 一律回到该锚点，而不是恢复旧滚动位置 */
@@ -212,7 +214,21 @@ function render(): void {
   const selectionStart = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active.selectionStart : null;
   const selectionEnd = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active.selectionEnd : null;
 
-  const openDetails = Array.from(viewElement.querySelectorAll<HTMLDetailsElement>('details[data-field]')).filter((d) => d.open).map((d) => d.dataset.field!);
+  let openDetails: string[];
+  if (state.view === 'archive') {
+    const openFieldsSameContext = retainedOpenFields.view === state.view && retainedOpenFields.code === state.selectedCode;
+    if (!openFieldsSameContext) retainedOpenFields = { view: state.view, code: state.selectedCode, fields: new Set() };
+    else {
+      viewElement.querySelectorAll<HTMLDetailsElement>('details[data-field]').forEach((d) => {
+        const field = d.dataset.field!;
+        if (d.open) retainedOpenFields.fields.add(field); else retainedOpenFields.fields.delete(field);
+      });
+    }
+    openDetails = Array.from(retainedOpenFields.fields);
+  } else {
+    retainedOpenFields = { view: null, code: null, fields: new Set() };
+    openDetails = Array.from(viewElement.querySelectorAll<HTMLDetailsElement>('details[data-field]')).filter((d) => d.open).map((d) => d.dataset.field!);
+  }
   const watchEditSnapshot = captureWatchEditSnapshot();
   // 同视图重绘保持滚动位置；切换视图回到顶部
   const sameView = lastRenderedView === state.view;
@@ -4038,6 +4054,10 @@ document.addEventListener('change', (event) => {
   if (target.dataset.stockkbConcurrency !== undefined) {
     state.modelStockKbConcurrencyDraft = Number(target.value) || 3;
     render();
+    return;
+  }
+  if (target.hasAttribute('data-archive-picker')) {
+    if (target.value) void selectCode(target.value);
     return;
   }
   if (target.hasAttribute('data-watch-state') && target.dataset.code) {
