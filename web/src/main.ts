@@ -26,7 +26,8 @@ import { renderRuns } from './runs';
 import { renderBacktest } from './backtest';
 import { renderStrategyHealth } from './strategy-health';
 import { renderWechat } from './wechat';
-import { renderModelSettings, modelRouteFor, modelPresetFor, isValidModelRoute, serverHostValue, modelStockKb, modelStockKbAuto, modelStockKbConcurrency, splitStockKbRoute, modelDaoModel, modelDaoEffort, modelDaoMaxTokens, modelDaoTimeout } from './model-settings';
+import { renderModelSettings, modelRouteFor, modelPresetFor, nextRoleRoute, isValidModelRoute, serverHostValue, modelStockKb, modelStockKbAuto, modelStockKbConcurrency, splitStockKbRoute, modelDaoModel, modelDaoEffort, modelDaoMaxTokens, modelDaoTimeout } from './model-settings';
+import { mxNeedsQuery } from './mx-sources';
 import { ensureNotifyPermission, notifyEnabled, notifyPermission, pushAlertsToSystem, setNotifyEnabled } from './notify';
 import type { SystemNotice } from './notify';
 import { fileToBase64, positionsForConfirm, prepareScreenshotForUpload, renderHoldings, validateHoldingsDraft } from './holdings';
@@ -1465,6 +1466,10 @@ async function loadMxHistory(): Promise<void> {
 /** 外部数据源：发一次妙想查询；结果留痕由后端落盘 */
 async function runMxQuery(): Promise<void> {
   if (state.mxLoading) return;
+  if (mxNeedsQuery(state.mxCapability) && !state.mxQuery.trim()) {
+    toast('请先输入问句。', 'info');
+    return;
+  }
   state.mxLoading = true; state.mxError = ''; state.mxReason = ''; state.mxResult = null;
   render();
   try {
@@ -1663,10 +1668,13 @@ function ensureRecommendations(): void {
 
 /** 把某个角色的推荐填进草稿（不落盘，仍需用户点保存设置） */
 function applyRoleRecommendation(code: string): void {
+  if (state.modelSettingsSaving) return;
   const rec = state.modelSettings?.recommendations?.data?.roles?.[code];
   if (!rec) { toast('这个角色还没有推荐结果。', 'info'); return; }
   const effort = rec.effort && rec.effort !== 'default' ? '@' + rec.effort : '';
-  const previous = state.modelRoleRoutes[code] || 'inherit';
+  // 没有草稿时取服务器上的原路由：默认继承会把已保存的模型/强度丢掉
+  const role = state.modelSettings?.roles.find((item) => item.code === code);
+  const previous = state.modelRoleRoutes[code] || role?.route || 'inherit';
   // 只覆盖主路由，用户手工配的 '|' 备选链保留
   const fallback = rec.route !== 'inherit' && previous.includes('|') ? previous.slice(previous.indexOf('|')) : '';
   state.modelRoleRoutes[code] = rec.route === 'inherit' ? 'inherit' : rec.route + effort + fallback;
@@ -1676,6 +1684,7 @@ function applyRoleRecommendation(code: string): void {
 
 /** 把某个一键任务的推荐预设填进草稿 */
 function applyTemplateRecommendation(id: string): void {
+  if (state.modelSettingsSaving) return;
   const rec = state.modelSettings?.recommendations?.data?.templates?.[id];
   if (!rec) { toast('这个模板还没有推荐结果。', 'info'); return; }
   state.modelTemplatePresets[id] = rec.preset;
@@ -3478,6 +3487,17 @@ const STACK_ANIM_MS = 900;
 /** 动画播放窗口：期间不整页重绘，否则正在播放的节点被换掉、动画被硬切 */
 let stackAnimatingUntil = 0;
 let deferredRender = false;
+/** 层叠卡直达切换：与「下一个」共用同一套 900ms 动画窗口，避免整页重绘把动画硬切 */
+function switchModelStack(index: number): void {
+  const next = ((index % 3) + 3) % 3;
+  if (next === ((Number(state.modelStackIndex) % 3) + 3) % 3) return;
+  state.modelStackIndex = next;
+  stackAnimatingUntil = 0;
+  state.modelStackCycling = true;
+  render();
+  state.modelStackCycling = false;
+  stackAnimatingUntil = Date.now() + STACK_ANIM_MS;
+}
 function editingFormControl(): boolean {
   return isEditingFormControl(document.activeElement, viewElement);
 }
@@ -3692,12 +3712,31 @@ document.addEventListener('click', (event) => {
   }
   else if (action === 'mx-run') void runMxQuery();
   else if (action === 'model-stack-next') {
-    state.modelStackIndex = (state.modelStackIndex + 1) % 3;
-    stackAnimatingUntil = 0;   // 动画没播完就再点：立刻重播，不排队
-    state.modelStackCycling = true;
+    switchModelStack(state.modelStackIndex + 1);
+  }
+  else if (action === 'model-stack-go' && target.dataset.index !== undefined) {
+    switchModelStack(Number(target.dataset.index));
+  }
+  else if (action === 'discard-model-drafts' && state.modelSettings && !state.modelSettingsSaving) {
+    state.modelHostDraft = serverHostValue(state.modelSettings);
+    state.modelRoleRoutes = {};
+    state.modelTemplatePresets = {};
+    state.modelStockKbDraft = '';
+    state.modelStockKbAutoDraft = null;
+    state.modelStockKbConcurrencyDraft = null;
+    state.modelDaoModelDraft = '';
+    state.modelDaoEffortDraft = '';
+    state.modelDaoMaxTokensDraft = null;
+    state.modelDaoTimeoutDraft = null;
     render();
-    state.modelStackCycling = false;
-    stackAnimatingUntil = Date.now() + STACK_ANIM_MS;
+  }
+  else if (action === 'reset-role-draft' && target.dataset.code && !state.modelSettingsSaving) {
+    delete state.modelRoleRoutes[target.dataset.code];
+    render();
+  }
+  else if (action === 'reset-template-draft' && target.dataset.id && !state.modelSettingsSaving) {
+    delete state.modelTemplatePresets[target.dataset.id];
+    render();
   }
   else if (action === 'regen-recommendations') void regenerateRecommendations();
   else if (action === 'apply-role-rec' && target.dataset.code) applyRoleRecommendation(target.dataset.code);
@@ -3938,6 +3977,14 @@ document.addEventListener('change', (event) => {
     render();
     return;
   }
+  // 模型设置保存进行中：不接收新的草稿改动，避免与逐项提交后的回写互相覆盖
+  const modelControl = (target instanceof HTMLInputElement
+    && (target.dataset.stockkbAuto !== undefined || target.dataset.daoMaxTokens !== undefined || target.dataset.daoTimeout !== undefined))
+    || (target instanceof HTMLSelectElement
+      && (target.dataset.stockkbConcurrency !== undefined || target.hasAttribute('data-host-model')
+        || target.hasAttribute('data-dao-model') || target.hasAttribute('data-dao-effort')
+        || Boolean(target.dataset.roleModel) || Boolean(target.dataset.roleEffort) || Boolean(target.dataset.templatePreset)));
+  if (state.modelSettingsSaving && modelControl) { render(); return; }
   // 知识库：后台自动整理开关（只改草稿，保存后生效）
   if (target instanceof HTMLInputElement && target.dataset.stockkbAuto !== undefined) {
     state.modelStockKbAutoDraft = target.checked;
@@ -4009,16 +4056,10 @@ document.addEventListener('change', (event) => {
   }
   if (target.dataset.roleModel || target.dataset.roleEffort) {
     const code = target.dataset.roleModel || target.dataset.roleEffort || '';
-    const previous = state.modelRoleRoutes[code] || 'inherit';
-    const first = previous.split('|')[0];
-    const at = first.lastIndexOf('@');
-    let model = target.dataset.roleModel ? target.value : (first === 'inherit' ? 'inherit' : (at > 0 ? first.slice(0, at) : first));
-    // 未显式指定推理强度时默认 default：不下发 reasoningEffort，由模型自身决定
-    let effort = target.dataset.roleEffort ? target.value : (at > 0 ? first.slice(at + 1) : 'default');
-    if (model === 'inherit') effort = 'default';
-    const fallbackSuffix = model !== 'inherit' && previous.includes('|') ? previous.slice(previous.indexOf('|')) : '';
-    state.modelRoleRoutes[code] = model === 'inherit' ? 'inherit'
-      : model + (effort === 'default' ? '' : '@' + effort) + fallbackSuffix;
+    // 没有草稿时以服务器原路由为基（不能默认 inherit）；撤销草稿后也走这条回退
+    const role = state.modelSettings?.roles.find((item) => item.code === code);
+    const previous = state.modelRoleRoutes[code] || role?.route || 'inherit';
+    state.modelRoleRoutes[code] = nextRoleRoute(previous, target.dataset.roleModel ? 'model' : 'effort', target.value);
     render();
     return;
   }
@@ -4144,6 +4185,14 @@ document.addEventListener('keydown', (event) => {
     // 本机标识改名：回车提交（v0.48.0）
     const instanceInput = event.target instanceof HTMLElement ? event.target.closest<HTMLInputElement>('[data-instance-name]') : null;
     if (instanceInput) { event.preventDefault(); instanceInput.blur(); void saveInstanceName(instanceInput.value); return; }
+    // 外部数据源：在问句输入框里回车直接查询（输入法组合态不接管）
+    const mxInput = event.target instanceof HTMLElement ? event.target.closest<HTMLInputElement>('[data-field="mx-query"]') : null;
+    if (mxInput && !event.isComposing) {
+      event.preventDefault();
+      state.mxQuery = mxInput.value;
+      void runMxQuery();
+      return;
+    }
   }
   if (event.key !== 'Enter' && event.key !== ' ') return;
   const target = event.target instanceof Element ? event.target.closest<HTMLTableRowElement>('tr[data-action="open-run"]') : null;

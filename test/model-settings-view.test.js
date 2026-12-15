@@ -94,8 +94,141 @@ test('层叠样式：只渲染当前卡，后两层是与卡等尺寸的 ghost �
   // 只渲染当前这一张真实卡，其余不占 DOM（避免空壳撑出细条）
   assert.equal((html.match(/data-card="/g) || []).length, 1, '同一时刻只应渲染一张真实卡')
   assert.match(html, /<section[^>]*model-stack-card is-active[^>]*data-card="host"/)
-  // 名称指示条标出当前激活项
-  assert.match(html, /model-stack-name is-active">宿主模型/)
+  // 名称指示条是可直接点击的分段按钮，当前项带 aria-current
+  assert.match(html, /<button[^>]*class="model-stack-name is-active"[^>]*data-action="model-stack-go"[^>]*data-index="0"[^>]*aria-current="true"[^>]*>宿主模型<\/button>/)
+  assert.match(html, /<button[^>]*class="model-stack-name"[^>]*data-action="model-stack-go"[^>]*data-index="1"[^>]*>知识库整理<\/button>/)
+  assert.match(html, /<button[^>]*class="model-stack-name"[^>]*data-action="model-stack-go"[^>]*data-index="2"[^>]*>悟道对话<\/button>/)
+  assert.match(html, /data-action="model-stack-next"/)
+})
+
+test('首屏双栏：有推荐时左层叠卡、右推荐卡；配置说明默认收起', (t) => {
+  const mod = loadOrSkip(t, 'model-settings.ts')
+  if (!mod) return
+  const state = settingsState()
+  state.modelSettings.recommendations = {
+    status: 'ok',
+    source: 'llm',
+    generatedAt: '2026-12-14T10:00:00.000Z',
+    data: { roles: {}, templates: {} },
+  }
+  const html = mod.renderModelSettings(state)
+  assert.match(html, /<div class="model-overview-grid">/)
+  assert.match(html, /<div class="model-overview-side">/)
+  assert.match(html, /<div class="model-overview-main">/)
+  const helpTag = (html.match(/<details[^>]*class="panel settings-help"[^>]*>/) || [''])[0]
+  assert.ok(helpTag, '缺少配置规则说明折叠块')
+  assert.doesNotMatch(helpTag, /\bopen\b/, '配置规则说明应默认收起')
+  // 无推荐时不渲染空的右侧栏，整行由层叠卡占用
+  assert.match(mod.renderModelSettings(settingsState()), /model-overview-grid is-single/)
+})
+
+test('角色矩阵：5 个角色按行对齐；继承宿主时不出现推理强度下拉', (t) => {
+  const mod = loadOrSkip(t, 'model-settings.ts')
+  if (!mod) return
+  const state = settingsState()
+  state.modelSettings.roles = [
+    { code: '选股', name: '选股分析师', route: 'inherit' },
+    { code: '消息', name: '市场重点消息获取师', route: 'inherit' },
+    { code: '深度', name: '股票深度分析师', route: 'deepseek-official/deepseek-v4-flash@high' },
+    { code: '总判断', name: '总判断师', route: 'inherit' },
+    { code: '波段', name: '波段池管理师', route: 'inherit' },
+  ]
+  const html = mod.renderModelSettings(state)
+  assert.equal((html.match(/<article class="model-role-row/g) || []).length, 5, '5 个角色应各成一行')
+  assert.match(html, /class="role-matrix panel"/)
+  assert.match(html, /data-role-code="选股"[\s\S]*?model-route-static">继承宿主，无需指定/)
+  assert.doesNotMatch(html, /data-role-effort="选股"/, '继承宿主时不渲染推理强度下拉')
+  assert.match(html, /data-role-effort="深度"/, '选了具体模型时渲染推理强度下拉')
+  assert.equal((html.match(/推理强度默认 default/g) || []).length, 1, '推理强度说明在区块标题只出现一次')
+  assert.match(html, /<optgroup label="deepseek-official">/, '模型下拉按 provider 分组')
+})
+
+test('角色路由草稿：改推理强度保留原模型与备选链，改模型保留原强度；没有草稿时由调用方回退服务器路由', (t) => {
+  const mod = loadOrSkip(t, 'model-settings.ts')
+  if (!mod) return
+  const prev = 'deepseek-official/deepseek-v4-pro@high|zai-coding-cn/glm-5.3@max'
+  assert.equal(mod.nextRoleRoute(prev, 'effort', 'low'), 'deepseek-official/deepseek-v4-pro@low|zai-coding-cn/glm-5.3@max')
+  assert.equal(mod.nextRoleRoute(prev, 'model', 'deepseek-official/deepseek-v4-flash'), 'deepseek-official/deepseek-v4-flash@high|zai-coding-cn/glm-5.3@max')
+  assert.equal(mod.nextRoleRoute(prev, 'model', 'inherit'), 'inherit', '选回继承宿主不应留下备选链')
+  assert.equal(mod.nextRoleRoute('inherit', 'effort', 'high'), 'inherit', '继承宿主时不接受推理强度')
+  assert.equal(mod.nextRoleRoute('deepseek-official/deepseek-v4-flash@high', 'model', 'deepseek-official/deepseek-v4-flash'), 'deepseek-official/deepseek-v4-flash@high')
+  assert.equal(mod.nextRoleRoute('deepseek-official/deepseek-v4-flash', 'effort', 'low'), 'deepseek-official/deepseek-v4-flash@low')
+})
+
+test('角色推荐：行内显示推荐与采用入口，草稿与推荐一致时显示已采用；stale 文案不重复', (t) => {
+  const mod = loadOrSkip(t, 'model-settings.ts')
+  if (!mod) return
+  const state = settingsState()
+  state.modelSettings.roles = [
+    { code: '选股', name: '选股分析师', route: 'inherit' },
+    { code: '深度', name: '股票深度分析师', route: 'deepseek-official/deepseek-v4-flash@high' },
+  ]
+  state.modelSettings.recommendations = {
+    status: 'stale',
+    source: 'llm',
+    hint: '宿主模型清单已变化，这份推荐是按旧清单算的；需要时点「重新生成推荐」',
+    data: {
+      roles: {
+        选股: { route: 'deepseek-official/deepseek-v4-flash', effort: 'low', reason: '便宜且快' },
+        深度: { route: 'deepseek-official/deepseek-v4-flash', effort: 'high', reason: '深度要强推理' },
+      },
+      templates: {},
+    },
+  }
+  const html = mod.renderModelSettings(state)
+  assert.match(html, /class="model-role-rec"/)
+  assert.match(html, /data-action="apply-role-rec" data-code="选股"/)
+  assert.match(html, /class="rec-applied"/, '深度角色草稿与推荐一致时应显示已采用')
+  assert.doesNotMatch(html, /data-action="apply-role-rec" data-code="深度"/)
+  assert.equal((html.match(/可用模型清单有变化/g) || []).length, 1, 'stale 提示只出现一次')
+  assert.doesNotMatch(html, /旧清单算的；需要时点/, 'hint 重复句不应再渲染')
+  assert.doesNotMatch(html, /宿主模型清单已变化/, '旧 hint 原文不应出现')
+  assert.match(html, /data-action="regen-recommendations"/)
+})
+
+test('保存条：无修改不渲染；有修改显示数量/撤销全部/保存；保存中禁用按钮', (t) => {
+  const mod = loadOrSkip(t, 'model-settings.ts')
+  if (!mod) return
+  const clean = mod.renderModelSettings(settingsState())
+  assert.doesNotMatch(clean, /class="settings-save-bar"/, '没有修改时不应渲染底部保存条')
+
+  const dirty = settingsState()
+  dirty.modelRoleRoutes = { 选股: 'deepseek-official/deepseek-v4-flash@high' }
+  const dirtyHtml = mod.renderModelSettings(dirty)
+  assert.match(dirtyHtml, /class="model-role-row is-dirty"/)
+  assert.match(dirtyHtml, /data-action="reset-role-draft" data-code="选股"/)
+  assert.match(dirtyHtml, /class="settings-save-bar"/)
+  assert.match(dirtyHtml, /已修改 1 项，尚未保存/)
+  assert.match(dirtyHtml, /data-action="discard-model-drafts"/)
+  assert.match(dirtyHtml, /data-action="save-model-settings"/)
+  assert.match(dirtyHtml, /保存设置（1）/)
+
+  const saving = settingsState({ modelSettingsSaving: true })
+  saving.modelRoleRoutes = { 选股: 'deepseek-official/deepseek-v4-flash@high' }
+  const savingHtml = mod.renderModelSettings(saving)
+  assert.match(savingHtml, /class="settings-save-bar"/)
+  assert.match(savingHtml, /正在保存/)
+  assert.match(savingHtml, /data-action="save-model-settings"[^>]*disabled/)
+  assert.match(savingHtml, /data-action="discard-model-drafts"[^>]*disabled/)
+  assert.match(savingHtml, /data-action="reset-role-draft"[^>]*disabled/, '保存中行内撤销应禁用')
+  const tplSaving = settingsState({ modelSettingsSaving: true })
+  tplSaving.modelTemplatePresets = { 'stock-review': 'quality' }
+  assert.match(mod.renderModelSettings(tplSaving), /data-action="reset-template-draft"[^>]*disabled/, '保存中模板撤销应禁用')
+  const cleanSaving = mod.renderModelSettings(settingsState({ modelSettingsSaving: true }))
+  assert.match(cleanSaving, /class="settings-save-bar"/)
+  assert.match(cleanSaving, /正在保存/)
+})
+
+test('模板推荐：当前预设与推荐一致时显示已采用，不重复给采用入口', (t) => {
+  const mod = loadOrSkip(t, 'model-settings.ts')
+  if (!mod) return
+  const state = settingsState()
+  state.modelSettings.recommendations = {
+    status: 'ok', source: 'llm', data: { roles: {}, templates: { 'stock-review': { preset: 'inherit', reason: '保持默认' } } },
+  }
+  const html = mod.renderModelSettings(state)
+  assert.match(html, /class="rec-applied"/)
+  assert.doesNotMatch(html, /data-action="apply-template-rec"/)
 })
 
 test('切换过渡只做「淡入 + 轻微上浮」，不再旋转缩放整张卡（旋转大卡片会抖）', (t) => {
@@ -164,6 +297,10 @@ test('外部数据源：四个能力可切换，未配置 key 时明说而不是
   }
   assert.match(html, /MX_APIKEY/)
   assert.match(html, /未配置/)
+  assert.match(html, /class="panel mx-panel"/)
+  assert.match(html, /class="mx-empty"/, '没查询过时应给出引导空态')
+  assert.equal(mod.mxNeedsQuery('data'), true)
+  assert.equal(mod.mxNeedsQuery('zixuan'), false)
 })
 
 test('外部数据源：表格结果、资讯条目、真实错误与历史回看都渲染出来', (t) => {
