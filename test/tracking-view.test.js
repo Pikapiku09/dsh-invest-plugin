@@ -171,3 +171,14 @@ test('判断质量分发：qualityTab=tracking 渲染跟踪复盘；未设或 st
   assert.match(stats, /尚无回测数据/)
   assert.match(stats, /role="tabpanel" id="quality-panel-stats"/)
 })
+
+test('跟踪复盘：现价显示实时行情时间与来源，取不到实时行情时标明日线收盘', { skip }, () => {
+  const t = makeTracking()
+  t.pool.items[0].price = { ...t.pool.items[0].price, last: 49.78, lastDate: '2026-12-16', lastTime: '16:02', priceSource: '实时行情' }
+  const html = renderTrackingView(makeState({ tracking: t }))
+  assert.match(html, /现价 <b>49\.78<\/b><small>2026-12-16 16:02 · 实时<\/small>/)
+  const fallback = makeTracking()
+  fallback.pool.items[0].price = { ...fallback.pool.items[0].price, priceSource: '日线收盘' }
+  const html2 = renderTrackingView(makeState({ tracking: fallback }))
+  assert.match(html2, /现价 <b>48\.91<\/b><small>2026-12-15 · 收盘<\/small>/)
+})

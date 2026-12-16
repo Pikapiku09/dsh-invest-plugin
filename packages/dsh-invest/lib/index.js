@@ -5,7 +5,7 @@ import { z, defineTool } from "./host-deps.js"
 import { promises as fsp, existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
-import { fetchTencentDaily, describeSource, buildOnboardingHint } from "./source.js"
+import { fetchTencentDaily, describeSource, buildOnboardingHint, offlineMode } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
 import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer, mxRequestFor, mxParse } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
@@ -25,7 +25,7 @@ import { evaluateAction, PILOT_PCT, SINGLE_STOCK_CAP_PCT, LOT_SIZE, SNAPSHOT_MAX
 import { regimeAt as marketRegimeAt, rhythmOf } from "./market-regime.js"
 import { createStopReview, markReviewed, mergeStopReviews, dueStopReviews, reviewStatus } from "./stop-review.js"
 import { computeOpportunityCost } from "./opportunity.js"
-import { buildTrackingReview } from "./tracking.js"
+import { buildTrackingReview, trackingBarsFetchDue } from "./tracking.js"
 
 // ── 今日行动卡：签名与触发判定（纯函数；接口、盘中 tick、日检共用同一口径） ──
 // 签名 = 标的 + 结论时间 + 触发区间 + 有效期。任一变化即「计划版本变更」：
@@ -4302,9 +4302,11 @@ function apply(ctx, config) {
   }
   const readCachedIndexBars = () => readCachedBars(BACKTEST_IDX_CODE)
   // 跟踪复盘用完整 OHLC：pack 里有 Lihu 导出的「只有收盘价」缓存，不能拿来算盘中止损/最高最低。
+  // 旧版直接信任第一份完整 OHLC 缓存，pack 停在 11-24 的票（如 002472）现价就永远停在 11-24。
+  // 现在：缓存没到最新交易日（由实时行情时间给出）就补拉，强制刷新一律重拉；盘中刚补拉过的自有缓存 5 分钟内复用。
   // 顺序：跟踪自有缓存 → pack 里已是完整 OHLC 的 → 腾讯前复权（写跟踪自有缓存，不污染回测缓存）→ Tushare → 只剩收盘价。
-  const readTrackingBars = async (code) => {
-    const { readdirSync, readFileSync, writeFileSync, mkdirSync } = await import("node:fs")
+  const readTrackingBars = async (code, opts = {}) => {
+    const { readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } = await import("node:fs")
     const key = String(code || "").toUpperCase().replace(/\./g, "_")
     const tdir = BASE_DIR + "/.dsh-invest/cache/tracking"
     const pdir = BASE_DIR + "/.dsh-invest/cache/pack"
@@ -4313,6 +4315,7 @@ function apply(ctx, config) {
       const last = rows[rows.length - 1]
       return [last.open, last.high, last.low, last.close].every((v) => Number.isFinite(Number(v)))
     }
+    const lastYmd = (rows) => (Array.isArray(rows) && rows.length ? String(rows[rows.length - 1].trade_date || "").replace(/[^0-9]/g, "").slice(0, 8) : "")
     const pick = (dir) => {
       let files = []
       try { files = readdirSync(dir).filter((f) => f.startsWith("daily_" + key + "_") && f.endsWith(".json")).sort().reverse() } catch (e) { files = [] }
@@ -4321,18 +4324,26 @@ function apply(ctx, config) {
         try {
           const rows = JSON.parse(readFileSync(dir + "/" + f, "utf8")).rows
           if (!Array.isArray(rows) || rows.length < 2) continue
-          if (fullOhlc(rows)) return { rows, slim: false }
+          if (fullOhlc(rows)) {
+            let mtime = 0
+            try { mtime = statSync(dir + "/" + f).mtimeMs } catch (e) { mtime = 0 }
+            return { rows, slim: false, mtime }
+          }
           if (!slim) slim = rows
         } catch (e) { /* 坏缓存跳过 */ }
       }
-      return { rows: slim, slim: true }
+      return { rows: slim, slim: true, mtime: 0 }
     }
     const own = pick(tdir)
-    if (own.rows && !own.slim) return own.rows
     const packed = pick(pdir)
-    if (packed.rows && !packed.slim) return packed.rows
+    const ownFull = own.rows && !own.slim ? own.rows : null
+    const packedFull = packed.rows && !packed.slim ? packed.rows : null
+    const cached = [ownFull, packedFull].filter(Boolean).sort((a, b) => lastYmd(b).localeCompare(lastYmd(a)))[0] || null
+    const fresh = opts.fresh === true
+    const latestYmd = String(opts.latestYmd || "").replace(/[^0-9]/g, "").slice(0, 8)
+    if (cached && !trackingBarsFetchDue({ fresh, ownMtime: ownFull ? own.mtime : 0, cachedLastYmd: lastYmd(cached), latestYmd })) return cached
     let fetched = null
-    if (String(code).toUpperCase() !== BACKTEST_IDX_CODE) {
+    if (!offlineMode() && String(code).toUpperCase() !== BACKTEST_IDX_CODE) {
       const tx = await fetchTencentDaily(code, false, 400)
       if (Array.isArray(tx) && tx.length >= 30 && fullOhlc(tx)) fetched = tx
       if (!fetched) {
@@ -4362,6 +4373,7 @@ function apply(ctx, config) {
       }
     }
     if (fetched) {
+      if (cached && lastYmd(cached) > lastYmd(fetched)) return cached
       try {
         mkdirSync(tdir, { recursive: true })
         const pad2 = (n) => String(n).padStart(2, "0")
@@ -4371,7 +4383,7 @@ function apply(ctx, config) {
       } catch (e) { /* 缓存写失败不影响本次 */ }
       return fetched
     }
-    return (packed.rows || own.rows || [])
+    return (cached || packed.rows || own.rows || [])
   }
   const marketRegime = async () => {
     const now = new Date()
@@ -6110,13 +6122,33 @@ function apply(ctx, config) {
           for (const p of (Array.isArray(holdingsDoc.positions) ? holdingsDoc.positions : [])) if (p && p.code) codeSet.add(String(p.code).toUpperCase())
           for (const it of (Array.isArray(wl.items) ? wl.items : [])) if (it && it.code && it.position && Number(it.position.shares) > 0) codeSet.add(String(it.code).toUpperCase())
           for (const row of auditRows) for (const c of [...((row.diff && row.diff.added) || []), ...((row.diff && row.diff.removed) || []), ...((row.settlements || []).map((x) => x && x.code))]) if (c) codeSet.add(String(c).toUpperCase())
+          const force = /[?&]refresh=1(?:&|$)/.test(String(req.url || ""))
           const codes = Array.from(codeSet)
+          // 现价用实时行情（与「刷新现价」同源：scripts/realtime_quote.py → 腾讯快照），日线只负责历史路径与开高低。
+          // 取不到实时行情就退回日线收盘价并标日期，不编数；离线开关打开时一次外呼都不发。
+          const byDigits = new Map(codes.map((c) => [String(c).replace(/\D/g, "").slice(0, 6), c]))
+          const quotes = {}
+          let latestYmd = ""
+          if (!offlineMode() && codes.length) {
+            try {
+              const qr = await fetchQuotePrices(codes)
+              for (const q of (Array.isArray(qr && qr.quotes) ? qr.quotes : [])) {
+                const full = byDigits.get(String(q && q.code != null ? q.code : "").replace(/\D/g, "").slice(0, 6))
+                const price = (q && q.price !== null && q.price !== undefined && q.price !== "") ? Number(q.price) : NaN
+                if (!full || !Number.isFinite(price) || price <= 0) continue
+                const tm = String((q && q.time) || "").match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})/)
+                const date = tm ? tm[1] + tm[2] + tm[3] : ""
+                if (date > latestYmd) latestYmd = date
+                quotes[full] = { price, date, time: tm ? tm[4] + ":" + tm[5] : "" }
+              }
+            } catch (e) { /* 实时行情失败：全部退回日线收盘价并在页面标日期 */ }
+          }
           const dailyByCode = {}
           for (let i = 0; i < codes.length; i += 4) {
-            await Promise.all(codes.slice(i, i + 4).map(async (code) => { dailyByCode[code] = await readTrackingBars(code) }))
+            await Promise.all(codes.slice(i, i + 4).map(async (code) => { dailyByCode[code] = await readTrackingBars(code, { fresh: force, latestYmd }) }))
           }
           const indexDaily = await readCachedBars(BACKTEST_IDX_CODE)
-          const out = buildTrackingReview({ conclusions, holdingsDoc, watchlist: wl, auditRows, names, dailyByCode, indexDaily, now: new Date() })
+          const out = buildTrackingReview({ conclusions, holdingsDoc, watchlist: wl, auditRows, names, dailyByCode, indexDaily, quotes, now: new Date() })
           writeJson(res, 200, out)
         } catch (e) { writeJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) }) }
       },

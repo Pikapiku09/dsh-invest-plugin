@@ -68,7 +68,7 @@ function poolItemHtml(it: TrackPoolItem): string {
   }
   const priceStats = p
     ? `<div class="tr-chips">
-        <span class="tr-chip">现价 <b>${num(p.last)}</b><small>${escapeHtml(p.lastDate || DASH)}</small></span>
+        <span class="tr-chip">现价 <b>${num(p.last)}</b><small>${escapeHtml(p.lastDate || DASH)}${p.lastTime ? ' ' + escapeHtml(p.lastTime) : ''}${p.priceSource === '实时行情' ? ' · 实时' : p.priceSource === '日线收盘' ? ' · 收盘' : ''}</small></span>
         <span class="tr-chip">入选以来 <b class="${tone(p.retSinceFirstPct)}">${pct(p.retSinceFirstPct)}</b><small>自 ${escapeHtml(p.sinceFirstDate || DASH)}</small></span>
         <span class="tr-chip">区间最高 <b class="value-up">${pct(p.maxHighPct)}</b> · 最低 <b class="value-down">${pct(p.minLowPct)}</b></span>
         <span class="tr-chip">同期上证 <b class="${tone(p.indexRetPct)}">${pct(p.indexRetPct)}</b></span>

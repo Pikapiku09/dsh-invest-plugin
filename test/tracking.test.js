@@ -1,7 +1,7 @@
 // 跟踪复盘纯逻辑（v1.0.0）：把「选股结论 → 后续走势 → 止损止盈 → 实盘对照 → 下次参考」钉住
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildTrackingReview, evaluateSignal, regimeAt } from '../packages/dsh-invest/lib/tracking.js'
+import { buildTrackingReview, evaluateSignal, regimeAt, trackingBarsFetchDue } from '../packages/dsh-invest/lib/tracking.js'
 
 const pad2 = (n) => String(n).padStart(2, '0')
 function bizDates(start, count) {
@@ -187,4 +187,48 @@ test('buildTrackingReview：下次参考计划只给仍在跟踪的票，并说�
   assert.ok(plan.basis.length > 0)
   assert.ok(out.noteDraft.body.includes('市场'))
   assert.ok(out.noteDraft.body.includes('跟踪池'))
+})
+
+test('trackingBarsFetchDue：强制刷新一律外呼；缓存落后最新交易日要补拉；盘中刚补拉的 5 分钟内复用', () => {
+  const now = 1_000_000_000
+  assert.equal(trackingBarsFetchDue({ fresh: true, ownMtime: now - 1000, cachedLastYmd: '20261216', latestYmd: '20261216', nowMs: now }), true)
+  assert.equal(trackingBarsFetchDue({ ownMtime: now - 6 * 60 * 1000, cachedLastYmd: '20261124', latestYmd: '20261216', nowMs: now }), true, '停在 11-24 的 pack 缓存必须补拉')
+  assert.equal(trackingBarsFetchDue({ ownMtime: now - 6 * 60 * 1000, cachedLastYmd: '20261216', latestYmd: '20261216', nowMs: now }), false, '缓存已到最新交易日不重复外呼')
+  assert.equal(trackingBarsFetchDue({ ownMtime: now - 1000, cachedLastYmd: '20261215', latestYmd: '20261216', nowMs: now }), false, '盘中刚补拉过的自有缓存 5 分钟内复用')
+  assert.equal(trackingBarsFetchDue({ ownMtime: 0, cachedLastYmd: '', latestYmd: '20261216', nowMs: now }), true, '没有任何缓存时尝试补拉')
+})
+
+test('buildTrackingReview：现价优先实时行情，持仓盈亏、卖出后走势同步用实时价；缺实时行情退回日线收盘', () => {
+  const quotes = {
+    '600001.SH': { price: 12.5, date: '20261218', time: '14:35' },
+    '600004.SH': { price: 8.9, date: '20261218', time: '14:35' },
+    '588710.SH': { price: 0.9, date: '20261218', time: '14:35' },
+  }
+  const out = makeReview({ quotes })
+  const a = out.pool.items.find((x) => x.code === '600001.SH')
+  assert.equal(a.price.last, 12.5)
+  assert.equal(a.price.lastDate, '2026-12-18')
+  assert.equal(a.price.lastTime, '14:35')
+  assert.equal(a.price.priceSource, '实时行情')
+  assert.equal(a.price.retSinceFirstPct, 25, '入选以来按实时价 12.5 对首个收盘 10 计算')
+  assert.equal(a.price.maxHighPct, 6)
+  assert.equal(a.price.minLowPct, -10)
+  const b = out.pool.items.find((x) => x.code === '600002.SZ')
+  assert.equal(b.price.last, 10.5, '没有实时行情退回日线收盘')
+  assert.equal(b.price.priceSource, '日线收盘')
+  const etfPool = out.pool.items.find((x) => x.code === '588710.SH')
+  assert.equal(etfPool.price.last, 0.9, '未覆盖 ETF 同样用实时价')
+  const pos = out.real.positions.find((x) => x.code === '600001.SH')
+  assert.equal(pos.price, 12.5)
+  assert.equal(pos.priceSource, '实时行情 14:35')
+  assert.equal(pos.pnlPct, 19.05, '实时价 12.5 对账本成本 10.5')
+  assert.ok(!pos.flags.some((f) => /跌破止损线/.test(f.text)), '实时价站回止损线之上后不再报跌破')
+  const etf = out.real.positions.find((x) => x.code === '588710.SH')
+  assert.equal(etf.price, 0.9)
+  assert.equal(etf.pnlPct, 7.78)
+  const s = out.real.sells[0]
+  assert.equal(s.afterAvailable, true)
+  assert.equal(s.afterDate, '2026-12-18')
+  assert.equal(s.afterPct, 2.42, '卖出后走势用实时价 8.9 对卖出估算价 8.69')
+  assert.equal(out.real.removals[0].afterPct, 2.42)
 })

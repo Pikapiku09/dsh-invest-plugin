@@ -40,6 +40,14 @@ const wilson = (k, n) => {
   return { low: R2(Math.max(0, (mid - margin) / den) * 100, 1), high: R2(Math.min(1, (mid + margin) / den) * 100, 1) }
 }
 
+/** 跟踪日线缓存是否需要外呼补拉：强制刷新一律拉；盘中刚补拉过的自有缓存 5 分钟内复用；否则缓存没到最新交易日就补拉。 */
+export function trackingBarsFetchDue({ fresh = false, ownMtime = 0, cachedLastYmd = "", latestYmd = "", nowMs = Date.now(), ttlMs = 5 * 60 * 1000 } = {}) {
+  if (fresh) return true
+  if (ownMtime && nowMs - ownMtime < ttlMs) return false
+  if (cachedLastYmd && latestYmd && cachedLastYmd >= latestYmd) return false
+  return true
+}
+
 const BULLISH = ["看多", "持有", "加仓", "买入"]
 const BEARISH = ["拒绝", "回避", "减仓", "离场"]
 const WATCHISH = ["观察", "观望"]
@@ -316,6 +324,16 @@ export function buildTrackingReview(input) {
   const watchByCode = new Map(watchItems.map((it) => [String(it.code || "").toUpperCase(), it]))
   const names = o.names || {}
   const dailyByCode = o.dailyByCode || {}
+  // 实时行情（route 用腾讯快照取出）：有它时「现价」优先用它，取不到再退回日线收盘，不编数
+  const rawQuotes = o.quotes && typeof o.quotes === "object" ? o.quotes : {}
+  const quoteOf = (code) => {
+    const q = rawQuotes[String(code || "").toUpperCase()]
+    if (!q || typeof q !== "object") return null
+    const price = num(q.price)
+    if (price === null || price <= 0) return null
+    const date = ymd(q.date)
+    return { price, date: date ? ymdToDate(date) : "", time: String(q.time || "").slice(0, 5) }
+  }
   const indexDaily = Array.isArray(o.indexDaily) ? o.indexDaily.slice().sort((a, b) => ymd(a.trade_date).localeCompare(ymd(b.trade_date))) : []
   const auditRows = (Array.isArray(o.auditRows) ? o.auditRows : []).filter((r) => r && r.ts).slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)))
   const nowMs = o.now instanceof Date ? o.now.getTime() : (o.now ? new Date(o.now).getTime() : Date.now())
@@ -348,6 +366,7 @@ export function buildTrackingReview(input) {
       const realized = price !== null && cost !== null && shares !== null ? R2((price - cost) * shares) : null
       const realizedPct = price !== null && cost !== null && cost > 0 ? pct(price / cost - 1) : null
       const rows = Array.isArray(dailyByCode[code]) ? dailyByCode[code] : []
+      const q = quoteOf(code)
       const d = ymd(row.ts)
       let afterAvailable = false
       let afterPct = null
@@ -358,10 +377,11 @@ export function buildTrackingReview(input) {
         if (at) refPrice = num(at.close)
         afterDate = at ? ymdToDate(at.trade_date) : null
       }
-      if (rows.length && refPrice !== null && refPrice > 0) {
-        const last = rows[rows.length - 1]
-        if (ymd(last.trade_date) > d) { afterAvailable = true; afterPct = pct(Number(last.close) / refPrice - 1); afterDate = ymdToDate(last.trade_date) }
-      }
+      const barLast = rows.length ? rows[rows.length - 1] : null
+      const barYmd = barLast ? ymd(barLast.trade_date) : ""
+      const lastClose = q ? q.price : (barLast ? Number(barLast.close) : null)
+      const lastDay = q && q.date && ymd(q.date) >= barYmd ? ymd(q.date) : barYmd
+      if (lastClose !== null && refPrice !== null && refPrice > 0 && lastDay > d) { afterAvailable = true; afterPct = pct(lastClose / refPrice - 1); afterDate = ymdToDate(lastDay) }
       const rec = {
         ts: row.ts, date: isoDate(row.ts), code, name: names[code] || (watchByCode.get(code) || {}).name || code,
         action: row.action || "", watchAction: row.watchAction || "",
@@ -486,10 +506,13 @@ export function buildTrackingReview(input) {
       const wi = watchByCode.get(code) || null
       const rows = Array.isArray(dailyByCode[code]) ? dailyByCode[code] : []
       const last = rows.length ? rows[rows.length - 1] : null
+      const q = quoteOf(code)
       return {
         code, name: names[code] || (wi && wi.name) || code, bought: boughtEver.has(code), held: !!h, sold: false,
         firstDate: "", latestDate: "", firstTs: null, latestTs: null, signalCount: 0, status: h ? "持有中" : "观察中",
-        latest: null, price: last ? { lastDate: ymdToDate(last.trade_date), last: R2(Number(last.close)) } : null,
+        latest: null,
+        price: q ? { lastDate: q.date || (last ? ymdToDate(last.trade_date) : ""), last: R2(q.price), lastTime: q.time, priceSource: "实时行情" }
+          : last ? { lastDate: ymdToDate(last.trade_date), last: R2(Number(last.close)), lastTime: "", priceSource: "日线收盘" } : null,
         path: null, holding: null, timeline: [], coverage: "uncovered",
       }
     }
@@ -501,29 +524,34 @@ export function buildTrackingReview(input) {
     let status = held ? "持有中" : sold ? "已卖出" : (ageDays > 30 ? "已过期" : "观察中")
     if (!rows.length) status = "缺行情"
     const last = rows.length ? rows[rows.length - 1] : null
+    const q = quoteOf(code)
     let price = null
-    if (last) {
-      const lastYmd = ymd(last.trade_date)
-      const first = rows.find((r) => ymd(r.trade_date) >= ymd(list[0].ts)) || rows[0]
-      const lastClose = Number(last.close)
+    if (last || q) {
+      // 现价优先实时行情；区间高低与同期上证仍用日线（补拉后含当日），两者日期都写进口径
+      const lastYmd = q && q.date ? ymd(q.date) : ymd(last.trade_date)
+      const first = last ? (rows.find((r) => ymd(r.trade_date) >= ymd(list[0].ts)) || rows[0]) : null
+      const lastPrice = q ? q.price : Number(last.close)
       let maxHigh = -Infinity, minLow = Infinity
-      for (const r of rows) {
-        const rd = ymd(r.trade_date)
-        if (rd < ymd(first.trade_date) || rd > lastYmd) continue
-        const h = Number(r.high), l = Number(r.low)
-        if (Number.isFinite(h)) maxHigh = Math.max(maxHigh, h)
-        if (Number.isFinite(l)) minLow = Math.min(minLow, l)
+      if (first) {
+        for (const r of rows) {
+          const rd = ymd(r.trade_date)
+          if (rd < ymd(first.trade_date) || rd > lastYmd) continue
+          const h = Number(r.high), l = Number(r.low)
+          if (Number.isFinite(h)) maxHigh = Math.max(maxHigh, h)
+          if (Number.isFinite(l)) minLow = Math.min(minLow, l)
+        }
       }
-      const firstClose = Number(first.close)
+      const firstClose = first ? Number(first.close) : NaN
       let indexRetPct = null
-      if (indexDaily.length) {
+      if (first && indexDaily.length) {
         const i0 = indexDaily.find((r) => ymd(r.trade_date) >= ymd(first.trade_date))
         const i1 = indexDaily.slice().reverse().find((r) => ymd(r.trade_date) <= lastYmd)
         if (i0 && i1 && Number(i0.close) > 0) indexRetPct = pct(Number(i1.close) / Number(i0.close) - 1)
       }
       price = {
-        lastDate: ymdToDate(last.trade_date), last: R2(lastClose), sinceFirstDate: ymdToDate(first.trade_date),
-        retSinceFirstPct: firstClose > 0 ? pct(lastClose / firstClose - 1) : null,
+        lastDate: ymdToDate(lastYmd), last: R2(lastPrice), lastTime: q ? q.time : "", priceSource: q ? "实时行情" : "日线收盘",
+        sinceFirstDate: first ? ymdToDate(first.trade_date) : "",
+        retSinceFirstPct: firstClose > 0 ? pct(lastPrice / firstClose - 1) : null,
         maxHighPct: firstClose > 0 && maxHigh !== -Infinity ? pct(maxHigh / firstClose - 1) : null,
         minLowPct: firstClose > 0 && minLow !== Infinity ? pct(minLow / firstClose - 1) : null,
         indexRetPct,
@@ -587,7 +615,8 @@ export function buildTrackingReview(input) {
     const wp = wi.position || {}
     const rows = Array.isArray(dailyByCode[code]) ? dailyByCode[code] : []
     const lastBar = rows.length ? rows[rows.length - 1] : null
-    const price = num(p.current_price) ?? (lastBar ? num(lastBar.close) : null)
+    const q = quoteOf(code)
+    const price = q ? q.price : (num(p.current_price) ?? (lastBar ? num(lastBar.close) : null))
     const cost = num(p.cost)
     const shares = num(p.shares)
     const stopW = num(wp.stop), targetW = num(wp.target)
@@ -596,7 +625,8 @@ export function buildTrackingReview(input) {
     const target = targetW ?? targetL
     const latest = latestByCode.get(code) || null
     const aiStop = latest ? num(latest.stop) : null, aiTarget = latest ? num(latest.target) : null
-    const pnlPct = num(p.pnl_pct) ?? (price !== null && cost ? pct(price / cost - 1) : null)
+    // 实时价优先：收益率按实时价对账本成本重算；没有实时价时保留账本口径
+    const pnlPct = q && cost && price !== null ? pct(price / cost - 1) : (num(p.pnl_pct) ?? (price !== null && cost ? pct(price / cost - 1) : null))
     const weightPct = num(p.weight_pct)
     const flags = []
     if (stop === null) flags.push({ tone: "warn", text: "未设止损位" })
@@ -615,7 +645,8 @@ export function buildTrackingReview(input) {
       else flags.push({ tone: "info", text: `AI 最新（${isoDate(latest.ts)} ${latest.stage || ""}）：${st}${latest.action_note ? " — " + String(latest.action_note).slice(0, 60) : ""}` })
     } else flags.push({ tone: "warn", text: "AI 从未覆盖这只标的，没有对应结论" })
     return {
-      code, name: p.name || names[code] || wi.name || code, shares, cost, price, priceSource: num(p.current_price) !== null ? "账本现价" : (lastBar ? "日线收盘 " + ymdToDate(lastBar.trade_date) : "无"),
+      code, name: p.name || names[code] || wi.name || code, shares, cost, price,
+      priceSource: q ? "实时行情 " + (q.time || q.date) : (num(p.current_price) !== null ? "账本现价" : (lastBar ? "日线收盘 " + ymdToDate(lastBar.trade_date) : "无")),
       pnlPct, marketValue: num(p.market_value), weightPct,
       stop, target, stopSource: stopW !== null ? "标的档案" : (stopL !== null ? "账本" : ""), targetSource: targetW !== null ? "标的档案" : (targetL !== null ? "账本" : ""),
       aiStop, aiTarget, aiStance: latest ? latest.stance || "" : null, aiStage: latest ? latest.stage || "" : null, aiDate: latest ? isoDate(latest.ts) : null,
@@ -629,10 +660,14 @@ export function buildTrackingReview(input) {
   const sells = auditSells.map((s) => {
     const rows = Array.isArray(dailyByCode[s.code]) ? dailyByCode[s.code] : []
     const last = rows.length ? rows[rows.length - 1] : null
+    const q = quoteOf(s.code)
+    const barYmd = last ? ymd(last.trade_date) : ""
+    const lastClose = q ? q.price : (last ? Number(last.close) : null)
+    const lastDay = q && q.date && ymd(q.date) >= barYmd ? ymd(q.date) : barYmd
     const sellYmd = ymd(s.ts)
     let afterAvailable = false, afterPct = null, afterDate = null
-    if (last && s.price !== null && s.price > 0 && ymd(last.trade_date) > sellYmd) {
-      afterAvailable = true; afterPct = pct(Number(last.close) / s.price - 1); afterDate = ymdToDate(last.trade_date)
+    if (lastClose !== null && s.price !== null && s.price > 0 && lastDay > sellYmd) {
+      afterAvailable = true; afterPct = pct(lastClose / s.price - 1); afterDate = ymdToDate(lastDay)
     }
     const prior = conclusions.filter((c) => c.code === s.code && c.ts <= s.ts)
     const ai = prior.length ? prior[prior.length - 1] : null
@@ -699,6 +734,7 @@ export function buildTrackingReview(input) {
 
   const market = marketNow(indexDaily)
   const caveats = [
+    "现价优先取实时行情快照（腾讯，盘中可能有几秒延迟，并标行情时间）；取不到实时行情时退回收盘价并标日期。右上角「刷新数据」与页内「刷新跟踪」会强制重拉实时行情，并把落后于最新交易日的日线补到最新。",
     "口径：以结论日之后第一个交易日的收盘为基准；观察类结论只有之后 20 个交易日内最低价触及买区上沿才假设成交。",
     "止损/止盈同日都碰到记「同日双触」，不猜先后；盘中触及与收盘跌破是两套口径（固定止损按盘中，均线离场按收盘）。",
     "规则对比是同一批信号的事后纸面推演，不含手续费与滑点，不代表未来收益；单桶少于 30 条只作记录。",

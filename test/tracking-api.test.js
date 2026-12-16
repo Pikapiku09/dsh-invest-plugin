@@ -22,6 +22,8 @@ const dir = path.join(base, '.dsh-invest')
 fs.mkdirSync(path.join(dir, 'store'), { recursive: true })
 fs.mkdirSync(path.join(dir, 'cache', 'pack'), { recursive: true })
 process.env.DSH_INVEST_BASE_DIR = base
+const prevOffline = process.env.DSH_INVEST_OFFLINE
+process.env.DSH_INVEST_OFFLINE = '1'   // 接口测试不外呼：实时行情/腾讯/Tushare 一律跳过，只验真实缓存路径
 
 const rowsOf = (closes, lows = {}) => DATES.map((d, i) => ({ trade_date: d, open: closes[i], high: (closes[i] || 0) * 1.01, low: lows[i] ?? (closes[i] || 0) * 0.99, close: closes[i] }))
 const closes = Array(40).fill(10); closes[8] = 9.1
@@ -55,14 +57,18 @@ apply({
   systemPrompt: { section: () => {} },
   effect: (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} },
 }, {})
-test.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+test.after(() => {
+  if (prevOffline === undefined) delete process.env.DSH_INVEST_OFFLINE
+  else process.env.DSH_INVEST_OFFLINE = prevOffline
+  fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+})
 
 const ROUTE = '/dsh-invest/api/tracking-review'
 async function call(opts = {}) {
   const route = registered.find((item) => item.path === ROUTE)
   assert.ok(route, '路由未注册：' + ROUTE)
   let status = 0; let text = ''
-  const req = { method: opts.method || 'GET', url: ROUTE, socket: { remoteAddress: opts.remote || '127.0.0.1' }, headers: { host: 'localhost:3080' } }
+  const req = { method: opts.method || 'GET', url: opts.url || ROUTE, socket: { remoteAddress: opts.remote || '127.0.0.1' }, headers: { host: 'localhost:3080' } }
   const res = { setHeader() {}, set statusCode(v) { status = v }, get statusCode() { return status }, end(v) { text = v === undefined ? '' : String(v) } }
   await route.handler(req, res)
   return { status: status || 200, json: text ? JSON.parse(text) : null }
@@ -97,4 +103,13 @@ test('跟踪复盘接口：返回跟踪池、退出复盘、实盘对照与下�
 test('跟踪复盘接口：非 loopback 403、非 GET 405', async () => {
   assert.equal((await call({ remote: '203.0.113.8' })).status, 403)
   assert.equal((await call({ method: 'POST' })).status, 405)
+})
+
+test('跟踪复盘接口：refresh=1（手动刷新）离线时仍返回缓存结果，不因取不到实时行情而报错', async () => {
+  const r = await call({ url: ROUTE + '?refresh=1' })
+  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 300))
+  assert.equal(r.json.ok, true)
+  const a = r.json.pool.items.find((x) => x.code === '600001.SH')
+  assert.equal(a.price.priceSource, '日线收盘', '取不到实时行情时退回日线收盘并标来源')
+  assert.equal(a.price.last, 10)
 })

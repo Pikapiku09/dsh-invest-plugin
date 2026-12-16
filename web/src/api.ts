@@ -88,7 +88,7 @@ export const api = {
   /** 实盘绩效（持仓工作区）：真实交割单重建 */
   realPerformance: () => request<RealPerformanceResponse>(`${BASE}/real-performance`),
   /** 跟踪复盘（判断质量页）：选股结果 → 走势 → 止损止盈 → 实盘对照 */
-  trackingReview: () => request<TrackingReviewResponse>(`${BASE}/tracking-review`, undefined, 90_000),
+  trackingReview: (refresh = false) => request<TrackingReviewResponse>(`${BASE}/tracking-review${refresh ? '?refresh=1' : ''}`, undefined, refresh ? 120_000 : 90_000),
   holdings: () => request<HoldingsResponse>(`${BASE}/holdings`),
   /** 主题集中度：只做展示（持仓工作区），不参与任何分析或买入闸门 */
   holdingsThemes: () => request<ThemeExposureResponse>(`${BASE}/holdings/themes`),

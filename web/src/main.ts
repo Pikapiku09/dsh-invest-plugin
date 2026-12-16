@@ -957,7 +957,8 @@ async function loadTracking(force: boolean): Promise<void> {
   render();
   const task = (async () => {
     try {
-      const data = await api.trackingReview();
+      // force=true（页内「刷新跟踪」/顶栏「刷新数据」）→ 服务端 refresh=1：强制重拉实时行情并补拉落后日线
+      const data = await api.trackingReview(force);
       if (!data || !data.ok) throw new Error('跟踪接口未返回成功状态');
       state.tracking = data;
     } catch (error) {

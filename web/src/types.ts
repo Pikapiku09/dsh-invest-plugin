@@ -1980,7 +1980,7 @@ export interface TrackPoolItem {
     stop: number | null; target: number | null; buyLow: number | null; buyHigh: number | null;
     confidence: number | null; invalidateIf: string; watchUntil: string | null; report: string;
   } | null;
-  price: { lastDate: string; last: number | null; sinceFirstDate?: string; retSinceFirstPct?: number | null; maxHighPct?: number | null; minLowPct?: number | null; indexRetPct?: number | null } | null;
+  price: { lastDate: string; last: number | null; lastTime?: string; priceSource?: string; sinceFirstDate?: string; retSinceFirstPct?: number | null; maxHighPct?: number | null; minLowPct?: number | null; indexRetPct?: number | null } | null;
   path: TrackPath | null;
   holding: { shares: number | null; cost: number | null; pnlPct: number | null; weightPct: number | null; marketValue: number | null; stop: number | null; target: number | null; costSource: string } | null;
   timeline: TrackTimelineItem[];
