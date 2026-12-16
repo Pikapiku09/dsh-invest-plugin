@@ -308,6 +308,8 @@ export interface AppState {
   wechatIndex: WechatIssueIndex[];
   wechatCollecting: boolean;
   wechatSummarizing: boolean;
+  wechatSummarizingDate: string;
+  wechatModelSaving: boolean;
   /** 已自动请求过的 date:sourceHash，防止 pending/error 每次渲染都重试 */
   wechatSummaryAutoKey: string;
   backtest: BacktestResponse | null;
@@ -492,7 +494,7 @@ export const state: AppState = {
   realPerformance: null, realPerformanceLoading: false, realPerformanceError: '',
   sectorHeatmap: null, sectorHeatmapLoading: false, sectorHeatmapError: '',
   strategyHealth: null, strategyHealthLoading: false, strategyHealthError: '',
-  wechatDaily: null, wechatDailyLoading: false, wechatDailyError: '', wechatIndex: [], wechatCollecting: false, wechatSummarizing: false, wechatSummaryAutoKey: '',
+  wechatDaily: null, wechatDailyLoading: false, wechatDailyError: '', wechatIndex: [], wechatCollecting: false, wechatSummarizing: false, wechatSummarizingDate: '', wechatModelSaving: false, wechatSummaryAutoKey: '',
   backtest: null, backtestLoading: false, backtestError: '',
   audit: null, auditLoading: false, auditError: '', backfillRunning: false, importRunning: false, updateInfo: null,
   askQuery: '', askThreads: readAskThreads(), askDraft: '', askLoading: false, askError: '',

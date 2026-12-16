@@ -769,29 +769,36 @@ async function loadStrategyHealth(force: boolean): Promise<void> {
     render();
   }
 }
+let wechatRequestSerial = 0;
 /** 先取五期索引，再取正文；最新期缺总结时单独异步请求，不挡住主图。 */
 async function loadWechat(force: boolean, date?: string, autoSummary = true): Promise<void> {
-  if (state.wechatDailyLoading) return;
   if (!force && !date && state.wechatDaily) { render(); return; }
+  // 期次切换允许抢占：旧请求回来后发现序号过期就整包丢弃，不能把旧日期盖回新选期
+  const serial = ++wechatRequestSerial;
   state.wechatDailyLoading = true;
   state.wechatDailyError = '';
   render();
   let latest = false;
   try {
     const index = await api.wechatIndex(5).catch(() => null);
+    if (serial !== wechatRequestSerial) return;
     if (index) state.wechatIndex = index.issues || [];
     const target = date || index?.issues?.[0]?.date;
     const daily = await api.wechatDaily(target);
+    if (serial !== wechatRequestSerial) return;
     state.wechatDaily = daily;
     latest = index?.issues?.length ? daily.date === index.issues[0].date : !date;
   } catch (error) {
+    if (serial !== wechatRequestSerial) return;
     state.wechatDailyError = errorMessage(error);
     if (force) state.wechatDaily = null;
   } finally {
-    state.wechatDailyLoading = false;
-    render();
+    if (serial === wechatRequestSerial) {
+      state.wechatDailyLoading = false;
+      render();
+    }
   }
-  if (latest && autoSummary) maybeAutoWechatSummary();
+  if (serial === wechatRequestSerial && latest && autoSummary) maybeAutoWechatSummary();
 }
 
 function maybeAutoWechatSummary(): void {
@@ -807,37 +814,56 @@ function maybeAutoWechatSummary(): void {
 
 async function generateWechatSummary(force: boolean): Promise<void> {
   const daily = state.wechatDaily;
-  if (!daily || state.wechatSummarizing) return;
+  if (!daily) return;
+  if (state.wechatSummarizing) {
+    if (force && state.wechatSummarizingDate && state.wechatSummarizingDate !== daily.date) {
+      toast(`上一期（${state.wechatSummarizingDate}）总结仍在生成，请稍候再试。`, 'info');
+    }
+    return;
+  }
   const date = daily.date;
+  const serial = wechatRequestSerial;
   state.wechatSummarizing = true;
+  state.wechatSummarizingDate = date;
   render();
   try {
     const res = await api.wechatSummary(date, force);
-    if (state.wechatDaily?.date === date) state.wechatDaily.summary = res.summary;
+    const applied = serial === wechatRequestSerial && state.wechatDaily?.date === date;
+    if (applied && state.wechatDaily) state.wechatDaily.summary = res.summary;
     const failed = Object.values(res.summary.boards).filter((board) => board.status === 'error' || board.status === 'pending');
     if (failed.length) toast(failed.map((board) => board.error || '等待活跃宿主会话').join('；'), 'info');
-    else toast('双板块总结已更新。', 'success');
+    else toast(applied ? '双板块总结已更新。' : `${date} 期双板块总结已更新。`, 'success');
   } catch (error) {
     toast(`总结生成失败：${errorMessage(error)}`, 'error');
   } finally {
     state.wechatSummarizing = false;
+    state.wechatSummarizingDate = '';
     render();
   }
 }
 
 async function saveWechatSummaryModel(summaryModel: string): Promise<void> {
+  if (state.wechatModelSaving) return;
+  const date = state.wechatDaily?.date || '';
+  const serial = wechatRequestSerial;
+  state.wechatModelSaving = true;
+  render();
   try {
     await api.wechatSummaryModel(summaryModel);
     toast('总结模型已保存；点击「重新生成总结」后生效。', 'success');
-    const date = state.wechatDaily?.date;
-    if (date) {
-      state.wechatDaily = await api.wechatDaily(date);
-      // 切模型只把旧总结标 stale，不因下拉选择自动消耗模型。
-      state.wechatSummaryAutoKey = `${date}:${state.wechatDaily.summary?.sourceHash || ''}`;
+    if (date && !state.wechatDailyLoading && serial === wechatRequestSerial && state.wechatDaily?.date === date) {
+      const daily = await api.wechatDaily(date);
+      if (serial === wechatRequestSerial && state.wechatDaily?.date === date) {
+        state.wechatDaily = daily;
+        // 切模型只把旧总结标 stale，不因下拉选择自动消耗模型。
+        state.wechatSummaryAutoKey = `${date}:${daily.summary?.sourceHash || ''}`;
+      }
     }
-    render();
   } catch (error) {
     toast(`模型保存失败：${errorMessage(error)}`, 'error');
+  } finally {
+    state.wechatModelSaving = false;
+    render();
   }
 }
 
@@ -4434,7 +4460,7 @@ state.lastRefreshAt = readLastRefreshAt();
 (() => {
   let saved = '';
   try { saved = window.localStorage.getItem('dsh-invest.view') || ''; } catch { saved = ''; }
-  const views: WorkbenchView[] = ['overview', 'archive', 'runs', 'tasks', 'ask', 'dao', 'model-settings', 'holdings', 'backtest', 'strategy-health'];
+  const views: WorkbenchView[] = ['overview', 'archive', 'wechat', 'runs', 'tasks', 'ask', 'dao', 'model-settings', 'holdings', 'backtest', 'strategy-health'];
   if (saved && (views as string[]).includes(saved)) state.view = saved as WorkbenchView;
 })();
 render();
@@ -4443,6 +4469,10 @@ if (state.view === 'dao' && !state.daoStats && !state.daoLoading) void loadDao()
 if (state.view === 'tasks' && !state.templates.length && !state.templatesLoading) void loadTemplates();
 // 刷新后直接停在判断质量页：不走 navigate()，四个数据源都要补拉（否则首屏只剩空态）
 if (state.view === 'backtest') { void loadBacktest(false); void loadStrategyTrials(false); void loadOpportunity(false); }
+// 同理：刷新或重启直接停在公众号日报 / 量化策略 / 模型与数据源时补拉各自数据，不让页面只剩空壳
+if (state.view === 'wechat') { void loadWechat(false); void loadModelSettings(); }
+if (state.view === 'strategy-health') void loadStrategyHealth(false);
+if (state.view === 'model-settings') { void loadModelSettings(); if (!state.mxHistoryLoaded) void loadMxHistory(); }
 const bootLoaded = Promise.all([loadIndex(), loadHoldings(), loadJobs(), loadWatchlist(), loadWatchDaily(), loadAskStocks(), loadLiveWatch(true), loadDecisions(), loadStopReviews(true)]);
 // 更新检测（v0.51.0）：启动时静默查一次，有新版只在左上角挂红点；
 // 首次见到某个新版本会弹一次询问，之后交给用户自己点「检测更新」。
