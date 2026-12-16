@@ -81,11 +81,12 @@ function listPanel(state: AppState): string {
   </div>`;
 }
 
-/** 编辑已有条目用的完整表单（新建走对话区的标签卡，不在这里） */
+/** 手动新建 / 编辑已有条目用的完整表单 */
 function editorPanel(state: AppState): string {
   const draft = state.daoDraft;
-  return `<div class="dao-editor">
-    ${sectionHeading('编辑条目', '保存后，下一次跑流水线就会按新内容注入')}
+  const creating = !draft.id;
+  return `<div class="dao-editor" tabindex="-1">
+    ${sectionHeading(creating ? '新建条目' : '编辑条目', '保存后，下一次跑流水线就会按新内容注入')}
     <div class="dao-field">
       <span>标题 <em>留空自动取正文前 20 字</em></span>
       <input data-field="dao-title" value="${escapeHtml(draft.title)}" maxlength="60" placeholder="一句话说清这条纪律，例如：跌破 20 日线先减半" />
@@ -106,7 +107,7 @@ function editorPanel(state: AppState): string {
     ${state.daoNotice ? `<p class="dao-notice">${escapeHtml(state.daoNotice)}</p>` : ''}
     <div class="dao-editor-actions">
       <button class="button button-secondary" data-action="dao-cancel">取消编辑</button>
-      <button class="button button-primary" data-action="dao-save"${state.daoSaving ? ' disabled' : ''}>${state.daoSaving ? '保存中…' : '保存修改'}</button>
+      <button class="button button-primary" data-action="dao-save"${state.daoSaving ? ' disabled' : ''}>${state.daoSaving ? '保存中…' : (creating ? '保存条目' : '保存修改')}</button>
     </div>
   </div>`;
 }
@@ -127,18 +128,24 @@ function statsRow(state: AppState): string {
 function dock(state: AppState): string {
   const open = state.daoDockOpen;
   const total = state.daoEntries.length;
-  const head = `<button class="dao-dock-handle" data-action="dao-dock-toggle" aria-expanded="${open ? 'true' : 'false'}" title="${open ? '收起条目库' : '展开条目库'}">
+  const head = `<button class="dao-dock-handle" data-action="dao-dock-toggle" aria-expanded="${open ? 'true' : 'false'}" aria-controls="daoDockBody" title="${open ? '收起条目库' : '展开条目库'}">
     <span class="dao-dock-grip" aria-hidden="true"></span>
     <span class="dao-dock-label">${icon('book', 13)}条目库 <strong>${total}</strong></span>
     <span class="dao-dock-hint">${open ? '收起' : '展开'}</span>
   </button>`;
   if (!open) return `<footer class="dao-dock is-collapsed">${head}</footer>`;
-  const editing = Boolean(state.daoDraft.id);
+  const editing = Boolean(state.daoDraft.id) || state.daoNewDraft;
   return `<footer class="dao-dock is-open">${head}
     ${statsRow(state)}
-    <div class="dao-dock-body">
+    <div class="dao-dock-body" id="daoDockBody">
       ${listPanel(state)}
-      ${editing ? editorPanel(state) : `<div class="dao-dock-empty"><p>点左边任意条目可以在这里编辑。</p><p class="muted">新建条目不用填表：直接在下面的对话框里说，聊完点「沉淀为条目」，打好标签入库即可。</p></div>`}
+      ${editing ? editorPanel(state) : `<div class="dao-dock-empty">
+        <span class="dao-dock-empty-icon" aria-hidden="true">${icon('book', 22)}</span>
+        <h3>选一条条目，或直接新建</h3>
+        <p>点左侧任意条目查看全文并修改；也可以把对话里聊明白的纪律沉淀成草稿，再确认入库。</p>
+        <p class="muted">不选注入角色即「通用」，所有分析师都会带上；每条最多取前 160 字摘要进入提示词。</p>
+        <button class="button button-secondary" data-action="dao-new">${icon('plus', 14)}新建条目</button>
+      </div>`}
     </div>
   </footer>`;
 }
@@ -215,7 +222,7 @@ function composer(state: AppState, showReveal: boolean): string {
     ${draftCards(state)}
     <div class="dao-bar">
       <textarea class="dao-bar-input" data-field="dao-chat" rows="1" placeholder="和${escapeHtml(persona)}说说你的判断、犹豫或者复盘…" title="Enter 发送，Shift+Enter 换行" aria-label="悟道对话输入">${escapeHtml(state.daoChatDraft)}</textarea>
-      <button class="dao-send" data-action="dao-send"${state.daoChatLoading ? ' disabled' : ''} title="发送（Enter）">
+      <button class="dao-send" data-action="dao-send"${state.daoChatLoading ? ' disabled' : ''} title="发送（Enter）" aria-label="发送对话">
         ${state.daoChatLoading ? '<span class="dao-send-wait">…</span>' : icon('send', 17)}
       </button>
     </div>

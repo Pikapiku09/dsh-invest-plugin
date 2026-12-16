@@ -449,6 +449,8 @@ export interface AppState {
   daoRoleFilter: '全部' | DaoRole;
   /** 编辑中的草稿；id 为空表示新建 */
   daoDraft: DaoDraft;
+  /** 正在手动新建条目（id 尚为空，但仍需渲染编辑器） */
+  daoNewDraft: boolean;
   daoSaving: boolean;
   /** 保存/删除后的轻提示（页面内展示，不弹 toast 也能看见） */
   daoNotice: string;
@@ -520,6 +522,6 @@ export const state: AppState = {
   daoQuery: '', daoKindFilter: '全部', daoRoleFilter: '全部', daoDraft: emptyDaoDraft(),
   daoSaving: false, daoNotice: '',
   daoPersona: DAO_PERSONA, daoThread: DAO_PERSISTED.turns, daoDrafts: [], daoDraftSavingIndex: -1,
-  daoChatDraft: '', daoChatLoading: false, daoChatError: '', daoDistilling: false, daoDockOpen: false,
+  daoChatDraft: '', daoChatLoading: false, daoChatError: '', daoDistilling: false, daoNewDraft: false, daoDockOpen: false,
   daoThreadOpen: false, daoSlideIn: false,
 };

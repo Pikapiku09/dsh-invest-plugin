@@ -59,6 +59,19 @@ test('底部抽屉有高度上限，展开不会把对话区挤没', () => {
   assert.match(block('.dao-dock-body'), /min-height:\s*0/, '.dao-dock-body 需要 min-height:0 才能在抽屉内滚动')
 })
 
+test('条目库卡片不会被 flex 压成一行；列表体自己滚动，头部筛选固定', () => {
+  assert.match(css, /\.dao-card\s*\{[^}]*flex:\s*none/s, '卡片必须 flex:none，否则 5 条会被压成 5 行标题')
+  assert.match(css, /\.dao-dock \.dao-list-body\s*\{[^}]*flex:\s*1 1 auto[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/s, '滚动交给列表体，头部与底部说明不跟着滚')
+  assert.match(css, /\.dao-dock \.dao-list\s*\{[^}]*overflow:\s*hidden/s, '外层列表不滚动，避免双层滚动')
+})
+
+test('900px 以下补齐移动壳层纵向填充链；条目库覆盖舞台并内部滚动', () => {
+  const mobile = css.slice(css.indexOf('@media (max-width: 900px)'), css.indexOf('@media (max-width: 560px)'))
+  assert.match(mobile, /\.app-shell:has\(\.dao-stage\)\s*\{\s*display:\s*flex;\s*flex-direction:\s*column/, 'style.css 在 900px 以下把壳层改成 block，悟道必须补回纵向 flex 才能撑满视口')
+  assert.match(mobile, /\.dao-stage\.dock-open \.dao-dock\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0[^}]*max-height:\s*none/s, '手机上条目库展开后应盖满舞台，不能长出视口')
+  assert.match(mobile, /\.dao-dock-body\s*\{[^}]*display:\s*flex[^}]*overflow-y:\s*auto/s, '手机条目库由内部容器整体滚动')
+})
+
 test('对话区靠内层 min-height 做底部对齐（直接 justify-content:flex-end 会滚不到最早的消息）', () => {
   assert.match(css, /\.dao-thread-inner\s*\{[^}]*min-height:\s*100%/s, '.dao-thread-inner 需要 min-height:100%')
   assert.match(css, /\.dao-thread-inner\s*\{[^}]*justify-content:\s*flex-end/s, '.dao-thread-inner 负责底部对齐')
@@ -116,7 +129,8 @@ test('对话态：输入条落到底部，对话区占满上方', () => {
 test('收起态留一个灰色的「查看上次内容」入口', () => {
   const reveal = block('.dao-reveal')
   assert.match(reveal, /display:\s*inline-flex/, '入口是文字按钮，不能是主按钮')
-  assert.match(reveal, /color:\s*rgba\(255,\s*255,\s*255,\s*\.4/, '灰色：不想看的时候它应该安静待着')
+  const alpha = Number('0.' + ((/color:\s*rgba\(255,\s*255,\s*255,\s*\.(\d+)\)/.exec(reveal) || [0, '0'])[1]))
+  assert.ok(alpha >= 0.6, `入口仍是灰色，但透明度要 ≥ 0.6 才可读（当前 ${alpha}）`)
   assert.match(css, /\.dao-reveal:hover/, 'hover 才提亮')
 })
 

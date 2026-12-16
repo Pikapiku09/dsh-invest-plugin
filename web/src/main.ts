@@ -7,6 +7,7 @@ import { renderArchive } from './archive';
 import { ruleCompareModel } from './rule-compare';
 import { askEntryForReport, renderAsk, reportAskHtml, reportThreadKey, saveComparePair, stockThreadKey } from './ask';
 import { renderDao } from './dao';
+import { isDaoDraftDirty, daoDraftFingerprint } from './dao-draft';
 import { escapeHtml, formatBytes, formatDateTime } from './format';
 import { hydrateStaticIcons, icon } from './icons';
 import { renderOverview } from './overview';
@@ -1873,20 +1874,63 @@ function applyDaoPayload(payload: { items: typeof state.daoEntries; stats: typeo
   state.daoUpdatedAt = payload.updated_at || '';
 }
 
+function daoDraftDirty(): boolean {
+  const draft = state.daoDraft;
+  return isDaoDraftDirty(draft, draft.id ? state.daoEntries.find((entry) => entry.id === draft.id) : null, state.daoNewDraft);
+}
+
+/** 切到别的条目前先拦一次，未保存的修改不能被静默覆盖 */
+function canLeaveDaoDraft(): boolean {
+  return !daoDraftDirty() || confirm('当前条目的修改还没保存，切换后会丢失。继续？');
+}
+
+/** 手机端条目库是上下堆叠的：选中或新建后把编辑器滚进视口；新建直接聚焦标题，编辑聚焦表单容器（不弹键盘） */
+function revealDaoEditor(focusTitle = false): void {
+  requestAnimationFrame(() => {
+    const editor = viewElement.querySelector<HTMLElement>('.dao-editor');
+    if (!editor) return;
+    editor.scrollIntoView({ block: 'nearest' });
+    const target = focusTitle ? editor.querySelector<HTMLElement>('[data-field="dao-title"]') : editor;
+    target?.focus({ preventScroll: true });
+  });
+}
+
+/** 编辑器关闭后把键盘焦点还给对应卡片，找不到就落到新建按钮 / 抽屉把手 */
+function focusDaoAfterEditor(entryId = ''): void {
+  requestAnimationFrame(() => {
+    let target: HTMLElement | null = null;
+    if (entryId) {
+      target = Array.from(viewElement.querySelectorAll<HTMLElement>('.dao-dock .dao-card-main')).find((el) => el.dataset.id === entryId) || null;
+    }
+    if (!target) target = viewElement.querySelector<HTMLElement>('.dao-dock-empty [data-action="dao-new"], .dao-dock .dao-list-actions [data-action="dao-new"]');
+    if (!target) target = viewElement.querySelector<HTMLElement>('.dao-dock-handle');
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'nearest' });
+  });
+}
+
 function startNewDaoEntry(): void {
+  if (!canLeaveDaoDraft()) return;
+  state.daoNewDraft = true;
+  state.daoDockOpen = true;
   state.daoDraft = emptyDaoDraft();
   state.daoNotice = '';
   render();
-  const input = viewElement.querySelector<HTMLInputElement>('[data-field="dao-title"]');
-  input?.focus();
+  revealDaoEditor(true);
 }
 
 function editDaoEntry(id: string): void {
+  if (!state.daoNewDraft && state.daoDraft.id === id) return;
+  if (!canLeaveDaoDraft()) return;
   const item = state.daoEntries.find((entry) => entry.id === id);
   if (!item) { toast('条目已不存在，列表将刷新。', 'info'); void loadDao(); return; }
+  state.daoNewDraft = false;
+  state.daoDockOpen = true;
   state.daoDraft = daoDraftFromEntry(item);
   state.daoNotice = '';
   render();
+  revealDaoEditor();
 }
 
 function toggleDaoTag(tag: DaoRole): void {
@@ -1902,19 +1946,39 @@ async function saveDaoEntry(): Promise<void> {
   if (state.daoSaving) return;
   const draft = state.daoDraft;
   if (!draft.body.trim()) { state.daoNotice = '正文不能为空。'; render(); return; }
+  const submitted = daoDraftFingerprint(draft);
   state.daoSaving = true; state.daoNotice = '';
   render();
+  let focusTarget: { id: string } | { editor: true } | null = null;
   try {
     const payload = await api.daoEntry({ id: draft.id || undefined, kind: draft.kind, title: draft.title, body: draft.body, tags: draft.tags.slice(0, 2), pinned: draft.pinned });
     applyDaoPayload(payload);
-    state.daoDraft = emptyDaoDraft();
-    state.daoNotice = payload.item ? `已保存「${payload.item.title}」，下一次跑流水线会按新内容注入。` : '已保存。';
+    const savedId = payload.item?.id || draft.id;
+    if (state.daoDraft === draft && daoDraftFingerprint(draft) === submitted) {
+      state.daoDraft = emptyDaoDraft();
+      state.daoNewDraft = false;
+      state.daoNotice = payload.item ? `已保存「${payload.item.title}」，下一次跑流水线会按新内容注入。` : '已保存。';
+      focusTarget = { id: savedId };
+    } else if (state.daoDraft === draft) {
+      // 保存期间又继续改了同一份草稿：保留续写内容，改指向已经落盘的条目
+      if (payload.item?.id) { draft.id = payload.item.id; state.daoNewDraft = false; }
+      state.daoNotice = '已保存刚才提交的版本；你继续改的内容还在，可再次保存。';
+      focusTarget = { editor: true };
+    }
     toast('已入库，下一次跑流水线会带上。', 'success');
   } catch (error) {
-    state.daoNotice = `保存失败：${errorMessage(error)}`;
+    const message = errorMessage(error);
+    if (state.daoDraft === draft) {
+      state.daoNotice = `保存失败：${message}`;
+      focusTarget = { editor: true };
+    } else {
+      toast(`上一个条目的保存失败：${message}`, 'error');
+    }
   } finally {
     state.daoSaving = false;
     render();
+    if (focusTarget && 'editor' in focusTarget) revealDaoEditor(false);
+    else if (focusTarget) focusDaoAfterEditor(focusTarget.id);
   }
 }
 
@@ -1924,7 +1988,7 @@ async function removeDaoEntry(id: string): Promise<void> {
   try {
     const payload = await api.daoDelete(id);
     applyDaoPayload(payload);
-    if (state.daoDraft.id === id) state.daoDraft = emptyDaoDraft();
+    if (state.daoDraft.id === id) { state.daoDraft = emptyDaoDraft(); state.daoNewDraft = false; }
     state.daoNotice = payload.removed ? '已删除。' : '这条本来就不在了。';
     toast(payload.removed ? '条目已删除。' : '条目不存在。', payload.removed ? 'success' : 'info');
   } catch (error) {
@@ -3687,7 +3751,14 @@ document.addEventListener('click', (event) => {
   // ===== 悟道（v0.78.0）=====
   else if (action === 'dao-new') startNewDaoEntry();
   else if (action === 'dao-edit' && target.dataset.id) editDaoEntry(target.dataset.id);
-  else if (action === 'dao-cancel') { state.daoDraft = emptyDaoDraft(); state.daoDrafts = []; state.daoNotice = ''; render(); }
+  else if (action === 'dao-cancel') {
+    const returnId = state.daoDraft.id;
+    state.daoDraft = emptyDaoDraft();
+    state.daoNewDraft = false;
+    state.daoNotice = '';
+    render();
+    focusDaoAfterEditor(returnId);
+  }
   else if (action === 'dao-draft-remove' && target.dataset.index !== undefined) removeDaoDraft(Number(target.dataset.index));
   else if (action === 'dao-draft-kind' && target.dataset.index !== undefined && target.dataset.kind) toggleDaoDraftKind(Number(target.dataset.index), target.dataset.kind);
   else if (action === 'dao-draft-tag' && target.dataset.index !== undefined && target.dataset.tag) toggleDaoDraftTag(Number(target.dataset.index), target.dataset.tag as DaoRole);

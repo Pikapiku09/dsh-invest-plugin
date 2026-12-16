@@ -15,6 +15,7 @@
 .app-shell:has(.dao-stage) .app-main {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
 }
@@ -32,6 +33,7 @@
   background: #040405;
   color: #f2f2f4;
   isolation: isolate;
+  --dao-dock-rest: 44px;
 }
 
 /* 悟道是一屏，不要外面的留白把「一屏」撑出滚动条 */
@@ -87,7 +89,7 @@
 
 .dao-stage-foot h1 {
   margin: 0 0 6px;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   letter-spacing: .42em;
   text-indent: .42em;
@@ -97,9 +99,9 @@
 
 .dao-stage-foot p {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.6;
-  color: rgba(255, 255, 255, .58);
+  color: rgba(255, 255, 255, .7);
 }
 
 /* 三行网格：上「1fr」放对话、中间 auto 放对话框、下「1fr」留白。
@@ -119,7 +121,7 @@
   /* 上下内边距之差 = 收起时抽屉把手的高度（41px）。
      抽屉在底部占掉一条边，若内边距对称，对话框会被整体抬起 20px，看着「偏中上」。
      把差值补回去，它才落在整块舞台的正中——也就是星环的中心。 */
-  padding: calc(22px + var(--dao-dock-rest, 41px)) 24px 22px;
+  padding: calc(22px + var(--dao-dock-rest, 44px)) 24px 22px;
 }
 
 /* 抽屉展开时舞台变矮，收一收内边距和行距，把高度让给对话区 */
@@ -168,24 +170,25 @@
   gap: 7px;
   margin-top: 2px;
   padding: 6px 14px;
-  border: 1px solid rgba(255, 255, 255, .1);
+  border: 1px solid rgba(255, 255, 255, .16);
   border-radius: 999px;
-  background: rgba(255, 255, 255, .025);
-  color: rgba(255, 255, 255, .44);
+  background: rgba(255, 255, 255, .05);
+  color: rgba(255, 255, 255, .7);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
   transition: color .18s ease, border-color .18s ease, background .18s ease;
 }
 
 .dao-reveal:hover {
   color: rgba(255, 255, 255, .84);
-  border-color: rgba(255, 255, 255, .24);
-  background: rgba(255, 255, 255, .06);
+  border-color: rgba(255, 255, 255, .3);
+  background: rgba(255, 255, 255, .09);
 }
 
 .dao-reveal-count {
-  color: rgba(255, 255, 255, .3);
+  color: rgba(255, 255, 255, .6);
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -194,7 +197,7 @@
    「类型 / 纪律 / 反思」全挤在一行里。结构规则必须留着，
    颜色一律交给下面 .dao-dock / .dao-draft 的作用域覆盖去改。 */
 .dao-stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
-.dao-stat { display: inline-flex; align-items: baseline; gap: 6px; padding: 5px 11px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 999px; background: rgba(255, 255, 255, .04); color: rgba(255, 255, 255, .5); font-size: 12px; }
+.dao-stat { display: inline-flex; align-items: baseline; gap: 6px; padding: 5px 11px; border: 1px solid rgba(255, 255, 255, .18); border-radius: 999px; background: rgba(255, 255, 255, .04); color: rgba(255, 255, 255, .7); font-size: 12.5px; }
 .dao-stat strong { color: #f0f0f4; font-size: 14px; font-variant-numeric: tabular-nums; }
 .dao-stat.is-zero { opacity: .55; }
 .dao-list { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -202,31 +205,31 @@
 .dao-list-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .dao-list-actions .button { padding: 7px 12px; font-size: 13px; }
 .dao-filter-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.dao-filter-label { font-size: 11px; color: rgba(255, 255, 255, .42); letter-spacing: .04em; }
-.dao-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .14); background: transparent; color: rgba(255, 255, 255, .5); font-size: 12px; cursor: pointer; }
+.dao-filter-label { font-size: 11.5px; color: rgba(255, 255, 255, .7); letter-spacing: .04em; }
+.dao-chip { padding: 5px 11px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .22); background: transparent; color: rgba(255, 255, 255, .7); font-size: 12.5px; cursor: pointer; }
 .dao-chip-row { display: flex; flex-wrap: wrap; gap: 7px; }
 .dao-list-body { display: flex; flex-direction: column; gap: 8px; overflow: auto; padding-right: 4px; }
-.dao-card { border: 1px solid rgba(255, 255, 255, .1); border-radius: 12px; background: rgba(255, 255, 255, .03); overflow: hidden; }
+.dao-card { flex: none; border: 1px solid rgba(255, 255, 255, .14); border-radius: 12px; background: rgba(255, 255, 255, .03); overflow: hidden; }
 .dao-card-main { display: flex; flex-direction: column; gap: 7px; width: 100%; padding: 11px 12px 6px; background: transparent; border: 0; text-align: left; cursor: pointer; color: #f2f2f4; }
 .dao-card-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.dao-card-head strong { font-size: 13.5px; font-weight: 600; }
-.dao-kind { flex: none; padding: 2px 7px; border-radius: 6px; font-size: 11px; }
-.dao-pin { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; }
+.dao-card-head strong { font-size: 14px; font-weight: 600; }
+.dao-kind { flex: none; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; }
+.dao-pin { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; }
 .dao-card-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-.dao-tag { padding: 1px 7px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, .14); font-size: 11px; }
+.dao-tag { padding: 1px 7px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, .22); font-size: 11.5px; }
 .dao-tag-general { border-style: dashed; }
-.dao-card-time { margin-left: auto; font-size: 11px; }
-.dao-card-body { font-size: 12.5px; line-height: 1.6; }
+.dao-card-time { margin-left: auto; font-size: 11.5px; }
+.dao-card-body { font-size: 13px; line-height: 1.65; }
 .dao-card-actions { display: flex; gap: 4px; justify-content: flex-end; padding: 0 10px 9px; }
-.dao-card-actions .text-button { font-size: 11.5px; }
-.dao-list-foot { margin: 0; font-size: 11px; line-height: 1.6; border-top: 1px dashed rgba(255, 255, 255, .12); padding-top: 10px; }
-.dao-list-empty { padding: 16px 4px; font-size: 12.5px; }
+.dao-card-actions .text-button { font-size: 12px; }
+.dao-list-foot { margin: 0; font-size: 11.5px; line-height: 1.65; border-top: 1px dashed rgba(255, 255, 255, .14); padding-top: 10px; }
+.dao-list-empty { padding: 16px 4px; font-size: 13px; }
 .dao-field { display: flex; flex-direction: column; gap: 6px; }
-.dao-field > span { font-size: 12px; font-weight: 600; }
-.dao-field > span em { font-style: normal; font-weight: 400; font-size: 11px; margin-left: 6px; }
-.dao-field input, .dao-field textarea { width: 100%; padding: 9px 11px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 10px; background: rgba(255, 255, 255, .04); font: inherit; font-size: 13px; resize: vertical; }
+.dao-field > span { font-size: 12.5px; font-weight: 600; }
+.dao-field > span em { font-style: normal; font-weight: 400; font-size: 11.5px; margin-left: 6px; }
+.dao-field input, .dao-field textarea { width: 100%; padding: 9px 11px; border: 1px solid rgba(255, 255, 255, .18); border-radius: 10px; background: rgba(255, 255, 255, .04); font: inherit; font-size: 13.5px; resize: vertical; }
 .dao-field textarea { line-height: 1.65; }
-.dao-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
+.dao-check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .dao-editor { display: flex; flex-direction: column; gap: 12px; }
 .dao-editor-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
@@ -274,13 +277,14 @@
   max-width: 88%;
   padding: 10px 14px;
   border-radius: 16px 16px 4px 16px;
-  background: rgba(255, 255, 255, .1);
-  border: 1px solid rgba(255, 255, 255, .12);
-  font-size: 13px;
-  line-height: 1.7;
+  background: rgba(9, 12, 18, .82);
+  border: 1px solid rgba(255, 255, 255, .16);
+  font-size: 14px;
+  line-height: 1.75;
   color: #f4f4f6;
   white-space: pre-wrap;
   word-break: break-word;
+  backdrop-filter: blur(12px) saturate(115%);
 }
 
 .dao-turn-assistant .dao-bubble {
@@ -301,8 +305,8 @@
 /* 气泡右下角的用时 */
 .dao-turn-meta {
   margin-top: 6px;
-  color: rgba(255, 255, 255, .34);
-  font-size: 10px;
+  color: rgba(255, 255, 255, .62);
+  font-size: 11px;
   letter-spacing: .04em;
   text-align: right;
 }
@@ -330,8 +334,8 @@
 .dao-typing i:nth-child(3) { animation-delay: .32s; }
 
 .dao-wait {
-  color: rgba(255, 255, 255, .45);
-  font-size: 11px;
+  color: rgba(255, 255, 255, .7);
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   letter-spacing: .02em;
 }
@@ -464,7 +468,7 @@
 .dao-stage .dao-bubble .markdown-table tbody tr:last-child td { border-bottom: 0; }
 
 @media (max-width: 720px) {
-  .dao-stage .dao-bubble .markdown-table { font-size: 11.5px; }
+  .dao-stage .dao-bubble .markdown-table { font-size: 12px; }
   .dao-stage .dao-bubble .markdown-table th,
   .dao-stage .dao-bubble .markdown-table td { padding: 6px 8px; }
   .dao-stage .dao-bubble .markdown-table th { white-space: normal; }
@@ -533,7 +537,7 @@
   background: transparent;
   color: #f6f6f8;
   font: inherit;
-  font-size: 14.5px;
+  font-size: 15px;
   line-height: 1.6;
   resize: none;
   caret-color: #fff;
@@ -552,7 +556,7 @@
 
 .dao-bar-input::-webkit-scrollbar { width: 0; height: 0; }
 
-.dao-bar-input::placeholder { color: rgba(255, 255, 255, .46); }
+.dao-bar-input::placeholder { color: rgba(255, 255, 255, .62); }
 
 .dao-send {
   flex: none;
@@ -586,8 +590,8 @@
   align-items: center;
   gap: 10px;
   padding: 0 8px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, .46);
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, .7);
 }
 
 .dao-under-spacer { flex: 1; }
@@ -596,7 +600,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: rgba(255, 255, 255, .5);
+  color: rgba(255, 255, 255, .7);
 }
 
 .dao-under .text-button {
@@ -608,7 +612,7 @@
   background: transparent;
   color: rgba(255, 255, 255, .95);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
   transition: color .15s ease;
   /* 这行字压在星环上，纯白也要一道暗影才稳 */
@@ -616,10 +620,10 @@
 }
 
 .dao-under .text-button:hover:not(:disabled) { color: #fff; }
-.dao-under .text-button:disabled { opacity: .38; cursor: default; }
+.dao-under .text-button:disabled { opacity: .55; cursor: default; }
 
-.dao-stage .dao-error { color: #ff8f8f; font-size: 12px; margin: 0 8px; }
-.dao-stage .dao-notice { color: #8fe0c0; font-size: 12px; margin: 0; }
+.dao-stage .dao-error { color: #ff9a9a; font-size: 12.5px; margin: 0 8px; }
+.dao-stage .dao-notice { color: #8fe0c0; font-size: 12.5px; margin: 0; }
 
 /* ── 对话里的「入库标签卡」 ──────────────────────────── */
 
@@ -639,9 +643,9 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 11.5px;
+  font-size: 12px;
   letter-spacing: .06em;
-  color: rgba(255, 255, 255, .52);
+  color: rgba(255, 255, 255, .7);
 }
 
 .dao-draft-head .text-button { margin-left: auto; }
@@ -689,8 +693,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  font-size: 11px;
-  color: rgba(255, 255, 255, .46);
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, .7);
 }
 
 .dao-draft-text {
@@ -701,7 +705,7 @@
   background: rgba(255, 255, 255, .04);
   color: rgba(255, 255, 255, .82);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.7;
   resize: vertical;
 }
@@ -711,8 +715,8 @@
 .dao-draft-actions { display: flex; justify-content: flex-end; }
 
 .dao-draft .dao-chip {
-  border-color: rgba(255, 255, 255, .16);
-  color: rgba(255, 255, 255, .6);
+  border-color: rgba(255, 255, 255, .22);
+  color: rgba(255, 255, 255, .72);
   background: transparent;
 }
 
@@ -724,7 +728,7 @@
   color: #0b0b0e;
 }
 
-.dao-draft .dao-filter-label { color: rgba(255, 255, 255, .4); }
+.dao-draft .dao-filter-label { color: rgba(255, 255, 255, .62); }
 
 .dao-draft .button-primary {
   border: 0;
@@ -754,15 +758,16 @@
 .dao-dock-handle {
   width: 100%;
   flex: none;
+  min-height: 44px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 20px 11px;
+  padding: 10px 20px 11px;
   border: 0;
   background: transparent;
-  color: rgba(255, 255, 255, .5);
+  color: rgba(255, 255, 255, .7);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
   transition: color .15s ease;
 }
@@ -773,14 +778,14 @@
   width: 34px;
   height: 3px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, .22);
+  background: rgba(255, 255, 255, .34);
 }
 
 .dao-dock-handle:hover .dao-dock-grip { background: rgba(255, 255, 255, .42); }
 
 .dao-dock-label { display: inline-flex; align-items: center; gap: 6px; }
-.dao-dock-label strong { color: rgba(255, 255, 255, .82); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.dao-dock-hint { margin-left: auto; font-size: 11px; color: rgba(255, 255, 255, .34); letter-spacing: .06em; }
+.dao-dock-label strong { color: rgba(255, 255, 255, .95); font-size: 13px; font-variant-numeric: tabular-nums; }
+.dao-dock-hint { margin-left: auto; font-size: 12px; color: rgba(255, 255, 255, .62); letter-spacing: .06em; }
 
 .dao-dock.is-open .dao-dock-grip { background: rgba(255, 255, 255, .52); }
 
@@ -792,9 +797,9 @@
 }
 
 .dao-dock .dao-stat {
-  border-color: rgba(255, 255, 255, .12);
+  border-color: rgba(255, 255, 255, .18);
   background: rgba(255, 255, 255, .04);
-  color: rgba(255, 255, 255, .48);
+  color: rgba(255, 255, 255, .7);
 }
 
 .dao-dock .dao-stat strong { color: #f0f0f4; }
@@ -817,24 +822,25 @@
   position: static;
   max-height: none;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   gap: 10px;
 }
 
 .dao-dock .dao-list-head { gap: 9px; }
+.dao-dock .dao-list-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 6px; overscroll-behavior: contain; }
 
 .dao-dock .search-field {
-  background: rgba(255, 255, 255, .05);
-  border-color: rgba(255, 255, 255, .12);
-  color: rgba(255, 255, 255, .7);
+  background: rgba(255, 255, 255, .06);
+  border-color: rgba(255, 255, 255, .2);
+  color: rgba(255, 255, 255, .82);
 }
 
 .dao-dock .search-field input { color: #f2f2f5; }
-.dao-dock .search-field input::placeholder { color: rgba(255, 255, 255, .34); }
+.dao-dock .search-field input::placeholder { color: rgba(255, 255, 255, .58); }
 
 .dao-dock .button-secondary,
 .dao-dock .dao-list-actions .button {
-  border: 1px solid rgba(255, 255, 255, .16);
+  border: 1px solid rgba(255, 255, 255, .24);
   background: rgba(255, 255, 255, .06);
   color: #ececf1;
 }
@@ -850,8 +856,8 @@
 }
 
 .dao-dock .dao-chip {
-  border-color: rgba(255, 255, 255, .14);
-  color: rgba(255, 255, 255, .56);
+  border-color: rgba(255, 255, 255, .22);
+  color: rgba(255, 255, 255, .72);
 }
 
 .dao-dock .dao-chip:hover { color: #fff; border-color: rgba(255, 255, 255, .4); }
@@ -865,10 +871,10 @@
 .dao-dock .dao-filter-label,
 .dao-dock .muted,
 .dao-dock .dao-list-empty,
-.dao-dock .compact { color: rgba(255, 255, 255, .42); }
+.dao-dock .compact { color: rgba(255, 255, 255, .7); }
 
 .dao-dock .dao-card {
-  border-color: rgba(255, 255, 255, .1);
+  border-color: rgba(255, 255, 255, .14);
   background: rgba(255, 255, 255, .045);
 }
 
@@ -882,8 +888,8 @@
 .dao-dock .dao-card.pinned { border-left-color: rgba(255, 255, 255, .6); }
 .dao-dock .dao-card-head strong { color: #f4f4f7; }
 .dao-dock .dao-card-body,
-.dao-dock .dao-card-time { color: rgba(255, 255, 255, .46); }
-.dao-dock .dao-tag { border-color: rgba(255, 255, 255, .14); color: rgba(255, 255, 255, .5); }
+.dao-dock .dao-card-time { color: rgba(255, 255, 255, .62); }
+.dao-dock .dao-tag { border-color: rgba(255, 255, 255, .22); color: rgba(255, 255, 255, .72); }
 
 .dao-dock .dao-kind {
   background: rgba(255, 255, 255, .12);
@@ -895,8 +901,8 @@
 .dao-dock .dao-kind-心得 { background: rgba(var(--amber-rgb), .24); color: #efcb90; }
 
 .dao-dock .dao-list-foot {
-  border-top-color: rgba(255, 255, 255, .1);
-  color: rgba(255, 255, 255, .32);
+  border-top-color: rgba(255, 255, 255, .14);
+  color: rgba(255, 255, 255, .6);
 }
 
 .dao-dock .dao-card-actions .danger { color: #ff9a9a; }
@@ -906,28 +912,31 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 14px 16px;
-  border: 1px solid rgba(255, 255, 255, .09);
+  padding: 16px 18px;
+  border: 1px solid rgba(255, 255, 255, .12);
   border-radius: 14px;
-  background: rgba(255, 255, 255, .028);
+  background: rgba(255, 255, 255, .04);
 }
 
-.dao-dock .dao-dock-empty { display: flex; flex-direction: column; gap: 8px; justify-content: center; }
-.dao-dock .dao-dock-empty p { margin: 0; font-size: 12.5px; line-height: 1.7; color: rgba(255, 255, 255, .5); }
-.dao-dock .dao-dock-empty p.muted { color: rgba(255, 255, 255, .34); }
+.dao-dock .dao-dock-empty { display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; text-align: center; }
+.dao-dock-empty-icon { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 12px; background: rgba(255, 255, 255, .06); color: #ececf1; }
+.dao-dock .dao-dock-empty h3 { margin: 2px 0 0; color: #f4f4f7; font-size: 15px; font-weight: 600; }
+.dao-dock .dao-dock-empty p { max-width: 540px; margin: 0; font-size: 13px; line-height: 1.75; color: rgba(255, 255, 255, .78); }
+.dao-dock .dao-dock-empty p.muted { color: rgba(255, 255, 255, .6); font-size: 12.5px; }
+.dao-dock .dao-dock-empty .button { margin-top: 4px; }
 
-.dao-dock .dao-field > span { color: rgba(255, 255, 255, .74); }
-.dao-dock .dao-field > span em { color: rgba(255, 255, 255, .38); }
+.dao-dock .dao-field > span { color: rgba(255, 255, 255, .82); }
+.dao-dock .dao-field > span em { color: rgba(255, 255, 255, .62); }
 
 .dao-dock .dao-field input,
 .dao-dock .dao-field textarea {
-  border-color: rgba(255, 255, 255, .12);
-  background: rgba(0, 0, 0, .42);
+  border-color: rgba(255, 255, 255, .18);
+  background: rgba(0, 0, 0, .48);
   color: #f2f2f5;
 }
 
 .dao-dock .dao-field input::placeholder,
-.dao-dock .dao-field textarea::placeholder { color: rgba(255, 255, 255, .28); }
+.dao-dock .dao-field textarea::placeholder { color: rgba(255, 255, 255, .58); }
 
 .dao-dock .dao-field input:focus,
 .dao-dock .dao-field textarea:focus {
@@ -935,27 +944,64 @@
   box-shadow: 0 0 0 3px rgba(255, 255, 255, .07);
 }
 
-.dao-dock .dao-check { color: rgba(255, 255, 255, .56); }
+.dao-dock .dao-check { color: rgba(255, 255, 255, .74); }
 .dao-dock .dao-notice { color: #8fe0c0; }
 .dao-dock .dao-error { color: #ff9a9a; }
 
 /* ── 响应式 ─────────────────────────────────────────── */
-
-@media (max-width: 900px) {
-  .dao-stage { border-radius: 14px; }
-  .dao-stage-foot { padding: 4px 18px 12px; }
-  .dao-stage-main { padding: 12px 14px 16px; }
-  .dao-dock-body { grid-template-columns: minmax(0, 1fr); padding: 0 14px 14px; }
-}
-
-@media (max-width: 560px) {
-  .dao-stage-foot h1 { font-size: 12px; letter-spacing: .3em; }
-  .dao-under { flex-wrap: wrap; }
-  .dao-bubble { max-width: 100%; }
-}
 
 /* 窗口矮的时候抽屉再让一点，别把对话区压成一条缝 */
 @media (max-height: 820px) {
   .dao-dock { max-height: 50%; }
   .dao-stage-foot { padding-bottom: 10px; }
 }
+
+/* 900px 以下切到移动壳层：style.css 把 .app-shell 改成 block，舞台不能再靠 grid 子项撑高，
+   否则高度退回内容高度（短对话只剩三百多像素，展开条目库还会长出视口被裁掉）。
+   这里把纵向 flex 填充链补齐，并让展开后的条目库盖满整个舞台、内部一块滚动。 */
+@media (max-width: 900px) {
+  .app-shell:has(.dao-stage) { display: flex; flex-direction: column; }
+  .dao-stage { border-radius: 14px; --dao-dock-rest: 44px; }
+  .dao-stage-foot { padding: 4px 18px 12px; }
+  .dao-stage-main { padding: calc(12px + var(--dao-dock-rest)) 14px 12px; }
+  .dao-stage.dock-open .dao-dock {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    max-height: none;
+    border-top: 0;
+    border-radius: inherit;
+    background: rgba(4, 4, 6, .96);
+  }
+  .dao-stage.dock-open .dao-dock-handle { min-height: 48px; padding-top: 13px; padding-bottom: 13px; }
+  .dao-dock-body {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: 14px;
+    padding: 0 14px 16px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .dao-dock .dao-list { flex: none; overflow: visible; gap: 10px; }
+  .dao-dock .dao-list-body { flex: none; overflow: visible; padding-right: 0; }
+  .dao-dock .dao-editor,
+  .dao-dock .dao-dock-empty { flex: none; overflow: visible; }
+}
+
+@media (max-width: 560px) {
+  .dao-stage-foot h1 { font-size: 13px; letter-spacing: .3em; }
+  .dao-under { flex-wrap: wrap; gap: 8px; padding: 0 4px; }
+  .dao-bubble { max-width: 100%; }
+  .dao-dock .dao-dock-empty { align-items: flex-start; text-align: left; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dao-stage.slide-in .dao-thread,
+  .dao-typing i { animation: none; }
+}
+
+.dao-editor:focus { outline: none; }
+.dao-editor:focus-visible { outline: 1px solid rgba(255, 255, 255, .32); outline-offset: 4px; }
