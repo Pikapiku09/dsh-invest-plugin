@@ -2900,3 +2900,28 @@
   .tr-market-regime { font-size: 18px; }
   .tr-table { min-width: 680px; }
 }
+
+/* 判断质量 · 跟踪池默认收起 + 页内导航（避免 96 行名单把退出复盘/实盘/计划顶到几千像素之后） */
+.tr-quicknav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 2px; }
+.tr-quicknav-label { font-size: 12px; color: var(--text-2); margin-right: 2px; }
+.tr-quicknav-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; }
+.tr-quicknav-btn b { font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+.tr-quicknav-btn:hover { border-color: var(--accent); background: var(--surface-2); }
+.tr-quicknav-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tr-pool-fold { margin: 0; min-width: 0; }
+.tr-pool-sum { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; cursor: pointer; list-style: none; border-radius: 8px; }
+.tr-pool-sum::-webkit-details-marker { display: none; }
+.tr-pool-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.tr-pool-sum > div { min-width: 0; flex: 1 1 320px; }
+.tr-pool-brief { margin: 6px 0 0; font-size: 12px; color: var(--text-2); line-height: 1.6; }
+.tr-pool-toggle { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; padding: 6px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+.tr-pool-toggle .icon { flex: none; color: var(--accent); }
+.tr-pool-toggle .icon:last-child { transition: transform .15s ease; }
+.tr-pool-sum:hover .tr-pool-toggle { border-color: var(--accent); background: var(--surface-2); }
+.tr-pool-fold[open] .tr-pool-toggle .icon:last-child { transform: rotate(180deg); }
+.tr-pool-fold[open] .tr-pool-when-closed, .tr-pool-fold:not([open]) .tr-pool-when-open { display: none; }
+.tr-pool-body { display: flex; flex-direction: column; gap: 11px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+@media (max-width: 760px) {
+  .tr-pool-toggle { white-space: normal; }
+  .tr-quicknav-btn { padding: 4px 8px; }
+}

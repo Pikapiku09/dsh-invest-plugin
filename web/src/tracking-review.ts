@@ -119,12 +119,22 @@ function poolSection(state: AppState, tr: NonNullable<AppState['tracking']>): st
   };
   const labels: Array<[string, string]> = [['all', '全部'], ['bought', '我买过的'], ['unbought', '没买的'], ['watching', '跟踪中'], ['exited', '已退出']];
   const tabs = labels.map(([k, label]) => `<button type="button" class="tr-filter${filter === k ? ' active' : ''}" aria-pressed="${filter === k}" data-action="tracking-filter" data-filter="${k}">${label}<span>${counts[k] ?? 0}</span></button>`).join('');
+  const brief = [`持有中 ${tr.pool.holdingCount}`, `观察中 ${tr.pool.watchingCount}`, `已卖出 ${tr.pool.soldCount}`, `已过期 ${tr.pool.staleCount}`];
+  if (tr.pool.noDataCount) brief.push(`缺行情 ${tr.pool.noDataCount}`);
   return `<section class="tr-section">
-    <div class="tr-section-head">
-      <div>${sectionHeading('跟踪池', '所有被选股或分析过的股票都在这里——买了的和没买的都跟踪。点开任意一只看它的每次建议与之后走势。')}</div>
-    </div>
-    <div class="tr-filters" role="group" aria-label="跟踪池筛选">${tabs}</div>
-    <div class="tr-pool">${items.length ? items.map(poolItemHtml).join('') : '<p class="tr-note">这个筛选下暂时没有标的。</p>'}</div>
+    <details class="tr-pool-fold" data-field="tracking-pool">
+      <summary class="tr-pool-sum">
+        <div>
+          ${sectionHeading('跟踪池', '所有被选股或分析过的股票都在这里——买了的和没买的都跟踪。名单默认收起，展开后点任意一只看它的每次建议与之后走势。')}
+          <p class="tr-pool-brief">共 ${tr.pool.total} 只（我买过的 ${tr.pool.boughtCount} 只）· ${brief.join(' · ')}</p>
+        </div>
+        <span class="tr-pool-toggle">${icon('layers', 15)}<span class="tr-pool-when-closed">展开 ${tr.pool.total} 只完整名单</span><span class="tr-pool-when-open">收起名单</span>${icon('chevron', 14)}</span>
+      </summary>
+      <div class="tr-pool-body" id="tr-pool-body">
+        <div class="tr-filters" role="group" aria-label="跟踪池筛选">${tabs}</div>
+        <div class="tr-pool">${items.length ? items.map(poolItemHtml).join('') : '<p class="tr-note">这个筛选下暂时没有标的。</p>'}</div>
+      </div>
+    </details>
   </section>`;
 }
 
@@ -147,7 +157,7 @@ function exitSection(state: AppState, tr: NonNullable<AppState['tracking']>): st
   const byRegime = ex.byRegime.map((x) => outcomeRows(x, x.regime)).join('');
   const byWidth = ex.byStopWidth.map((x) => `<tr><td>${escapeHtml(x.label)}</td><td class="numeric">${x.n}</td><td class="numeric">${x.firstStop}</td><td class="numeric">${x.firstTarget}</td><td class="numeric">${x.whipsawRate === null ? DASH : `${x.whipsawRate}%`}</td><td class="numeric ${tone(x.avgRet20)}">${pct(x.avgRet20)}</td></tr>`).join('');
   const rules = ex.rules.map(ruleRow).join('');
-  return `<section class="panel tr-section">
+  return `<section class="panel tr-section" id="tr-exit">
     <div class="tr-section-head">
       <div>${sectionHeading('退出复盘', '按之后的真实走势把每条带止损/止盈的信号走一遍：先碰止损还是先到止盈、有没有被洗出、止盈后是否卖早，并结合当时市况对比几种退出方式。')}</div>
       <button type="button" class="button button-secondary" data-action="save-review-note" ${state.trackingSaving ? 'disabled' : ''}>${icon('sparkles', 15)}${state.trackingSaving ? '保存中…' : '把复盘结论存入悟道'}</button>
@@ -209,7 +219,7 @@ function realSection(tr: NonNullable<AppState['tracking']>): string {
   }).join('') : '<p class="tr-note">账本当前没有持仓。</p>';
   const sells = r.sells.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="账本卖出复盘"><table class="data-table tr-table"><thead><tr><th>日期</th><th>标的</th><th class="numeric">股数</th><th class="numeric">价格</th><th>价格口径</th><th class="numeric">估算已实现</th><th>卖出时的 AI 结论</th><th class="numeric">卖出后又涨跌</th></tr></thead><tbody>${r.sells.slice().reverse().map(sellRow).join('')}</tbody></table></div><p class="tr-scroll-hint">左右滑动查看完整表格</p>` : '<p class="tr-note">账本审计里还没有卖出记录。</p>';
   const removals = r.removals.length ? `<details class="quality-fold tr-fold" data-field="tracking-removals"><summary><span class="quality-fold-title"><strong>账本全部移除记录（${r.removals.length} 次）</strong><span>含截图确认移除、没有成交价；退出后走势只在该日之后有行情时才计算</span></span></summary><div class="quality-fold-body"><div class="table-scroll" tabindex="0" role="region" aria-label="账本移除记录"><table class="data-table tr-table"><thead><tr><th>日期</th><th>标的</th><th>动作</th><th class="numeric">参考价</th><th class="numeric">退出后至今</th></tr></thead><tbody>${r.removals.slice().reverse().map((x) => `<tr><td class="table-date">${escapeHtml(x.date)}</td><td>${escapeHtml(x.name)}<br><small class="muted">${escapeHtml(x.code)}</small></td><td>${x.hasSettlement ? '账本结算卖出' : (x.action === 'confirm' ? '截图/导入确认移除' : '档案同步移除')}</td><td class="numeric">${num(x.price)}</td><td class="numeric ${tone(x.afterPct)}">${x.afterAvailable ? pct(x.afterPct) : '<span class="muted">无后续行情</span>'}</td></tr>`).join('')}</tbody></table></div></div></details>` : '';
-  return `<section class="panel tr-section">
+  return `<section class="panel tr-section" id="tr-real">
     ${sectionHeading('我的实盘', '买入的单独看：我的成本与止损止盈、AI 当时的建议、实际卖出与卖出后的走势。')}
     <div class="tr-positions">${positions}</div>
     ${r.totals.sellCount ? `<p class="tr-note">账本卖出 ${r.totals.sellCount} 笔：其中 ${r.totals.estimatedCount} 笔为<strong>按登记时现价估算</strong>、${r.totals.userPriceCount} 笔为实际成交价录入；估算已实现合计 <strong class="${tone(r.totals.realizedEstimated)}">${money(r.totals.realizedEstimated)} 元</strong>，不是券商对账单口径。</p>` : ''}
@@ -238,7 +248,7 @@ function plansSection(tr: NonNullable<AppState['tracking']>): string {
   const watching = tr.plans.filter((p) => p.status !== '持有中');
   const head = watching.slice(0, 10);
   const rest = watching.slice(10);
-  return `<section class="panel tr-section">
+  return `<section class="panel tr-section" id="tr-plans">
     ${sectionHeading('下次参考计划', '仍在跟踪的票沿用最新结论的止损止盈位，并附当前市况下的历史样本表现；只给参考，不生成新的买卖指令。')}
     ${held.length ? `<h3 class="tr-subhead">持有中（${held.length}）</h3><div class="tr-plans">${held.map(planCard).join('')}</div>` : ''}
     ${head.length ? `<h3 class="tr-subhead">观察中（${watching.length}）</h3><div class="tr-plans">${head.map(planCard).join('')}</div>` : ''}
@@ -275,9 +285,18 @@ export function renderTrackingView(state: AppState): string {
     </div>
     <p class="tr-note">按上证收盘与 20 日线、20 日涨跌划分上行/震荡/下行；当前${m.regime === '上行' && m.ma60 !== null && m.close !== null && m.close < m.ma60 ? '站上 20 日线但仍在 60 日线下方，' : ''}仅代表行情事实，不构成预测。</p>
   </section>`;
+  const jump = (target: string, label: string, count?: number): string =>
+    `<button type="button" class="tr-quicknav-btn" data-action="scroll-to" data-target="${target}">${label}${typeof count === 'number' ? `<b>${count}</b>` : ''}</button>`;
+  const quickNav = `<nav class="tr-quicknav" aria-label="判断质量本页导航">
+    <span class="tr-quicknav-label">本页内容</span>
+    ${jump('tr-pool-body', '跟踪池', tr.pool.total)}
+    ${jump('tr-exit', '退出复盘')}
+    ${jump('tr-real', '我的实盘', tr.real.positions.length)}
+    ${jump('tr-plans', '下次参考计划', tr.plans.length)}
+  </nav>`;
   return `${header}${tabs}
   <div role="tabpanel" id="quality-panel-tracking" aria-labelledby="quality-tab-tracking" class="tr-wrap">
-    ${stale}${marketBar}
+    ${stale}${marketBar}${quickNav}
     ${poolSection(state, tr)}
     ${exitSection(state, tr)}
     ${realSection(tr)}
