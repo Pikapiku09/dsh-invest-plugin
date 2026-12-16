@@ -128,7 +128,7 @@ function poolCard(swing: StrategySwing): string {
       <td class="num">${escapeHtml(h.next_check || '—')}</td>
     </tr>`).join('');
   const statements = pool.statements.length
-    ? `<details class="swing-details"><summary>纪律与状态声明（${pool.statements.length} 条）</summary>
+    ? `<details class="swing-details" data-field="quant-swing-statements"><summary>纪律与状态声明（${pool.statements.length} 条）</summary>
        <ul>${pool.statements.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></details>`
     : '';
   return `<section class="panel">${sectionHeading('当前池子', `${pool.as_of ?? ''} · 纸面观察，非买入建议`)}

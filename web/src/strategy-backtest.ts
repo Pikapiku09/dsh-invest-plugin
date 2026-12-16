@@ -93,7 +93,7 @@ function gridCard(bt: StrategyBacktest): string {
       <td class="num">${r.orig_robust === null ? '—' : (r.orig_robust ? '稳健' : '不稳健')}</td>
     </tr>`).join('');
   return `<section class="panel">${sectionHeading('参数网格寻优', '训练段结果 · 不可外推')}
-    <details class="swing-details" open><summary>展开 ${rows.length} 行寻优摘要</summary>
+    <details class="swing-details" data-field="quant-grid-summary"><summary>展开 ${rows.length} 行寻优摘要</summary>
       <div class="swing-table-wrap"><table class="swing-table"><thead><tr>
         <th>池</th><th>数据段</th><th class="num">稳健组</th>
         <th class="num">最好收益</th><th class="num">原参数收益</th><th class="num">原参数稳健性</th>

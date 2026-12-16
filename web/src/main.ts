@@ -753,20 +753,33 @@ async function askLive(code: string): Promise<void> {
 }
 
 /** 策略健康（v0.59.0）：只读 LihuQuantify 模拟盘契约。失败态由视图渲染，不在这里抛。 */
+let strategyHealthSerial = 0;
 async function loadStrategyHealth(force: boolean): Promise<void> {
-  if (state.strategyHealthLoading) return;
   if (!force && state.strategyHealth) { render(); return; }
+  const serial = ++strategyHealthSerial;
   state.strategyHealthLoading = true;
   state.strategyHealthError = '';
   render();
   try {
-    state.strategyHealth = await api.strategyHealth();
+    const res = await api.strategyHealth();
+    if (serial !== strategyHealthSerial) return;
+    if (!res.ok || !res.data) {
+      // HTTP 200 + ok:false 也是失败：保留上一份有效快照并把原因写入错误态，刷新汇总不能报成功
+      const detail = [res.hint, res.reason ? `原因 ${res.reason}` : '', res.path ? `路径 ${res.path}` : ''].filter(Boolean).join(' · ');
+      state.strategyHealthError = detail || '快照不可用';
+      const hadValid = !!state.strategyHealth?.ok && !!state.strategyHealth?.data;
+      if (!hadValid) state.strategyHealth = res;
+    } else {
+      state.strategyHealth = res;
+    }
   } catch (error) {
+    if (serial !== strategyHealthSerial) return;
     state.strategyHealthError = errorMessage(error);
-    if (force) state.strategyHealth = null;
   } finally {
-    state.strategyHealthLoading = false;
-    render();
+    if (serial === strategyHealthSerial) {
+      state.strategyHealthLoading = false;
+      render();
+    }
   }
 }
 let wechatRequestSerial = 0;
@@ -2514,7 +2527,8 @@ async function refreshAll(): Promise<void> {
   try {
     await Promise.all(jobs);
     const qualityFailure = state.view === 'backtest' ? (state.backtestError || state.auditError || state.strategyTrialsError || state.opportunityError) : '';
-    const failure = state.indexError || state.holdingsError || state.watchlistError || state.jobsError || state.templatesError || qualityFailure;
+    const healthFailure = state.view === 'strategy-health' ? state.strategyHealthError : '';
+    const failure = state.indexError || state.holdingsError || state.watchlistError || state.jobsError || state.templatesError || qualityFailure || healthFailure;
     if (failure) toast(`刷新完成，但部分数据异常：${failure}`, 'error');
     else { markRefreshed(); toast(`数据刷新成功（${new Date().toLocaleTimeString('zh-CN', { hour12: false })}）。`, 'success'); }
   } catch (error) {
@@ -3739,8 +3753,10 @@ document.addEventListener('click', (event) => {
   const action = target.dataset.action;
   if (action === 'navigate' && target.dataset.view) navigate(target.dataset.view as WorkbenchView);
   else if (action === 'quant-tab' && target.dataset.tab) {
-    state.quantTab = target.dataset.tab as 'overview' | 'swing' | 'backtest';
+    const tab = target.dataset.tab as 'overview' | 'swing' | 'backtest';
+    state.quantTab = tab;
     render();
+    requestAnimationFrame(() => Array.from(viewElement.querySelectorAll<HTMLElement>('[data-action="quant-tab"]')).find((el) => el.dataset.tab === tab)?.focus({ preventScroll: true }));
   }
   else if (action === 'backtest-refresh') { void loadBacktest(true); void loadStrategyTrials(true); void loadOpportunity(true); }
   else if (action === 'backtest-dim' && target.dataset.dim) {
@@ -4364,6 +4380,23 @@ document.addEventListener('keydown', (event) => {
         state.askKbTab = key;
         render();
         document.getElementById(`kb-tab-${key}`)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+  }
+  if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') && state.view === 'strategy-health') {
+    const tab = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-action="quant-tab"]') : null;
+    if (tab) {
+      const tabs = Array.from(viewElement.querySelectorAll<HTMLElement>('[data-action="quant-tab"]'));
+      const index = tabs.indexOf(tab);
+      const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+      const next = tabs[nextIndex];
+      const key = next?.dataset.tab;
+      if (next && (key === 'overview' || key === 'swing' || key === 'backtest')) {
+        event.preventDefault();
+        state.quantTab = key;
+        render();
+        viewElement.querySelector<HTMLElement>(`[data-action="quant-tab"][data-tab="${key}"]`)?.focus({ preventScroll: true });
       }
       return;
     }

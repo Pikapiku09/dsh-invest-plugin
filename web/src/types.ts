@@ -727,7 +727,7 @@ export interface StrategyOverview {
   }[];
   review: Record<string, number | string> | null;
   capital: Record<string, number> | null;
-  alerts: string[];
+  alerts: (string | { level?: string; title?: string; detail?: string })[];
   brief: string | null;
   brief_is_ai: boolean;
   ai_summary: string | null;

@@ -49,16 +49,49 @@ function pct(v: number | null | undefined): string {
   return (v === null || v === undefined || !Number.isFinite(v)) ? '—' : (v * 100).toFixed(1) + '%';
 }
 
+type AlertLike = string | { level?: string; title?: string; detail?: string };
+type FindingItem = { level: 'info' | 'warn' | 'error'; text: string };
+
+/** 合并 findings 与 last_scan 的 alerts（真实快照里后者可能是 {level,title,detail} 对象） */
+function normalizedFindings(snap: StrategyHealthSnapshot): FindingItem[] {
+  const merged = new Map<string, FindingItem>();
+  const rank = { error: 0, warn: 1, info: 2 };
+  const levelOf = (value: unknown): FindingItem['level'] => value === 'error' || value === 'warn' || value === 'info' ? value : 'warn';
+  // 同一句话 warn/error 都出现时保留最高级，不能因为 warn 先出现就漏掉触线计数
+  const add = (text: string, level: FindingItem['level']) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const existing = merged.get(clean);
+    if (!existing || rank[level] < rank[existing.level]) merged.set(clean, { level, text: clean });
+  };
+  for (const f of snap.findings || []) if (f?.text) add(String(f.text), levelOf(f.level));
+  for (const raw of (snap.overview?.alerts || []) as unknown as AlertLike[]) {
+    if (!raw) continue;
+    if (typeof raw === 'string') {
+      add(raw, 'warn');
+      continue;
+    }
+    const text = [raw.title, raw.detail].map((v) => String(v ?? '').trim()).filter(Boolean).join('：');
+    if (text) add(text, levelOf(raw.level));
+  }
+  return [...merged.values()].sort((a, b) => rank[a.level] - rank[b.level]);
+}
+
 function statusBanner(snap: StrategyHealthSnapshot): string {
   const tone = STATUS_TONE[snap.risk?.status ?? 'unknown'] ?? STATUS_TONE.unknown;
-  const findings = snap.findings || [];
+  const findings = normalizedFindings(snap);
   const errors = findings.filter((f) => f.level === 'error').length;
   const warns = findings.filter((f) => f.level === 'warn').length;
-  return `<article class="health-banner health-${tone.cls}">
+  // 总体结论取风控状态与告警的最高级，不能风控绿色就把阻断项盖过去
+  let cls = tone.cls;
+  let label = tone.label;
+  if (errors > 0 && cls !== 'breach') { cls = 'breach'; label = '有阻断项'; }
+  else if (warns > 0 && (cls === 'ok' || cls === 'unknown')) { cls = 'warn'; label = '有待关注项'; }
+  return `<article class="health-banner health-${cls}">
     <div class="health-banner-main">
       <span class="health-dot"></span>
       <div>
-        <strong>风控状态：${escapeHtml(tone.label)}</strong>
+        <strong>风控状态：${escapeHtml(label)}</strong>
         <p>${errors} 项触线 · ${warns} 项待关注 · 来源 ${escapeHtml(snap.source)} · 快照 ${escapeHtml(snap.generated_at)}</p>
       </div>
     </div>
@@ -67,18 +100,15 @@ function statusBanner(snap: StrategyHealthSnapshot): string {
 }
 
 function findingsCard(snap: StrategyHealthSnapshot): string {
-  const items = snap.findings || [];
-  if (!items.length) {
-    return `<section class="panel">${sectionHeading('待关注事项', '没有需要处理的问题')}
-      <p class="muted">当前快照没有产生任何告警。</p></section>`;
-  }
+  const items = normalizedFindings(snap);
+  if (!items.length) return '';
   const rows = items.map((f) => {
     const tone = f.level === 'error' ? 'breach' : f.level === 'warn' ? 'warn' : 'info';
     return `<li class="finding finding-${tone}"><span class="finding-tag">${
       f.level === 'error' ? '触线' : f.level === 'warn' ? '关注' : '提示'
     }</span><span>${escapeHtml(f.text)}</span></li>`;
   }).join('');
-  return `<section class="panel">${sectionHeading('待关注事项', `${items.length} 条`)}<ul class="finding-list">${rows}</ul></section>`;
+  return `<section class="panel quant-findings">${sectionHeading('风控与巡检待关注', `${items.length} 条 · 按严重度排序`)}<ul class="finding-list">${rows}</ul></section>`;
 }
 
 function riskCard(risk: StrategyHealthRisk | null): string {
@@ -156,13 +186,10 @@ function overviewSection(snap: StrategyHealthSnapshot): string {
       <p class="muted">该快照是契约 v4 之前的版本，没有总览块。在 LihuQuantify 重新导出后即可显示。</p></section>`;
   }
   const c = o.counts || ({} as StrategyOverview['counts']);
-  const a = o.account || ({} as StrategyOverview['account']);
   const gate = o.market_gate;
   const gateText = gate
     ? (gate.gate_open ? '开（允许开仓）' : '关（停止开新仓）')
     : '—';
-  const tp = a.today_pnl;
-
   const patrol: [string, string][] = [
     ['巡检日期', o.trade_date ?? '—'],
     ['市场状态', o.market_state ?? '—'],
@@ -177,18 +204,8 @@ function overviewSection(snap: StrategyHealthSnapshot): string {
   const patrolRow = patrol.map(([k, v]) => `<span class="patrol-cell">
       <small>${escapeHtml(k)}</small><b>${escapeHtml(v)}</b></span>`).join('');
 
-  const acct: [string, string, string][] = [
-    ['总资产', money(a.total_asset), `初始 ${money(a.init_capital)}`],
-    ['累计收益', pct(a.total_return), ''],
-    ['今日盈亏', tp ? (tp.amount >= 0 ? '+' : '') + tp.amount.toFixed(0) : '—',
-      tp ? pct(tp.ratio) + (tp.basis === 'equity_history' ? '（按权益历史）' : '') : ''],
-    ['持仓 / 现金', `${(o.positions || []).length} 只`, `${money(a.cash)} 现金`],
-  ];
-  const acctGrid = acct.map(([k, v, hint]) => `<div class="metric-cell"><span>${escapeHtml(k)}</span>
-      <strong>${escapeHtml(v)}</strong><small>${escapeHtml(hint)}</small></div>`).join('');
-
   const pos = o.positions || [];
-  const posTable = pos.length ? `<div class="swing-table-wrap"><table class="swing-table"><thead><tr>
+  const posTable = pos.length ? `<div class="swing-table-wrap" tabindex="0" role="region" aria-label="模拟盘持仓"><table class="swing-table"><thead><tr>
       <th>代码</th><th>名称</th><th class="num">数量</th><th class="num">成本</th>
       <th class="num">现价</th><th class="num">市值</th><th class="num">浮盈亏</th><th class="num">止损价</th>
     </tr></thead><tbody>${pos.map((p) => `<tr>
@@ -203,28 +220,41 @@ function overviewSection(snap: StrategyHealthSnapshot): string {
     </tr>`).join('')}</tbody></table></div>`
     : '<p class="muted">当前空仓。</p>';
 
-  const review = o.review;
-  const reviewLine = review
-    ? `<p class="muted">评审进度：已平仓 <b>${review.closed_rounds ?? '—'}</b> / ${review.target ?? '—'} 轮
-       （还差 ${review.remaining ?? '—'}）· 胜率 ${pct(review.win_rate as number)} · 盈亏比 ${
-      (review.pl_ratio as number)?.toFixed?.(2) ?? '—'} · 已实现 ${money(review.realized_pnl as number)}</p>`
-    : '';
-
   const brief = o.brief
     ? `<div class="brief-box">${escapeHtml(o.brief)}</div>`
     : '<p class="muted">本日没有简报。</p>';
-  const alerts = (o.alerts || []).length
-    ? `<ul class="finding-list">${o.alerts.map((t) => `<li class="finding finding-warn">
-        <span class="finding-tag">提示</span><span>${escapeHtml(t)}</span></li>`).join('')}</ul>`
-    : '';
 
-  return `<section class="panel">${sectionHeading('今日巡检', `${o.finished_at ?? ''}${o.brief_is_ai ? ' · AI 简报' : ''}`)}
+  return `<section class="panel quant-overview">${sectionHeading('今日巡检', `${o.finished_at ?? ''}${o.brief_is_ai ? ' · AI 简报' : ''}`)}
     <div class="patrol-row">${patrolRow}</div>
-    <div class="metric-grid">${acctGrid}</div>
-    ${reviewLine}
-    <h3 class="sub-heading">持仓</h3>${posTable}
-    <h3 class="sub-heading">简报</h3>${brief}
-    ${alerts}</section>`;
+    <h3 class="sub-heading">今日简报</h3>${brief}
+    <h3 class="sub-heading">模拟盘持仓</h3>${posTable}${pos.length ? '<p class="quant-scroll-hint">左右滑动查看完整持仓表</p>' : ''}</section>`;
+}
+
+/** 账户概览独立成首屏四张指标，不再埋在巡检面板中间 */
+function accountStrip(snap: StrategyHealthSnapshot): string {
+  const o = snap.overview;
+  if (!o) return '';
+  const a = o.account || ({} as StrategyOverview['account']);
+  const tp = a.today_pnl;
+  const cells: [string, string, string][] = [
+    ['总资产', money(a.total_asset), `初始 ${money(a.init_capital)}`],
+    ['累计收益', pct(a.total_return), '相对初始本金'],
+    ['今日盈亏', tp ? (tp.amount >= 0 ? '+' : '') + tp.amount.toFixed(0) : '—',
+      tp ? pct(tp.ratio) + (tp.basis === 'equity_history' ? '（按权益历史）' : '') : ''],
+    ['持仓 / 现金', `${(o.positions || []).length} 只`, `${money(a.cash)} 现金`],
+  ];
+  const grid = cells.map(([k, v, hint]) => `<div class="metric-cell"><span>${escapeHtml(k)}</span>
+      <strong>${escapeHtml(v)}</strong><small>${escapeHtml(hint)}</small></div>`).join('');
+  const review = o.review;
+  const remaining = Number(review?.remaining);
+  const progress = Number.isFinite(remaining)
+    ? (remaining > 0 ? `还差 ${remaining}` : '已达标') : '—';
+  const reviewLine = review
+    ? `<p class="quant-review-line">评审进度：已平仓 <b>${review.closed_rounds ?? '—'}</b> / ${review.target ?? '—'} 轮
+       （${progress}）· 胜率 ${pct(review.win_rate as number)} · 盈亏比 ${
+      (review.pl_ratio as number)?.toFixed?.(2) ?? '—'} · 已实现 ${money(review.realized_pnl as number)}</p>`
+    : '';
+  return `<section class="quant-summary" aria-label="模拟盘账户概览"><div class="metric-grid quant-kpis">${grid}</div>${reviewLine}</section>`;
 }
 
 function equityCard(snap: StrategyHealthSnapshot): string {
@@ -280,22 +310,23 @@ function reportsSection(snap: StrategyHealthSnapshot): string {
   }).join('');
   const failed = rep.recent.flatMap((r) => (r.checks_failed || []).map((t) => ({ date: r.date, t })));
   const failedBlock = failed.length
-    ? `<ul class="finding-list" style="margin-top:10px">${failed.map((f) => `<li class="finding finding-error">
+    ? `<ul class="finding-list">${failed.map((f) => `<li class="finding finding-breach">
         <span class="finding-tag">未通过</span><span>${escapeHtml(f.date)} · ${escapeHtml(f.t)}</span></li>`).join('')}</ul>`
     : '<p class="muted">最近这些天的铁律自检全部通过。</p>';
 
-  return `<section class="panel">
-    <details class="swing-details">
-      <summary>巡检日报 · 总 ${rep.total} 份，显示最近 ${rep.recent.length} 天</summary>
-      <div class="swing-table-wrap"><table class="swing-table"><thead><tr>
+  return `<details class="panel quant-reports" data-field="quant-reports">
+      <summary class="quant-reports-head"><span class="quant-fold-title">${icon('file', 16)}<strong>巡检日报</strong><span>最近操作与铁律自检</span></span><span class="quant-fold-meta">总 ${rep.total} 份 · 显示最近 ${rep.recent.length} 天</span></summary>
+      <div class="quant-reports-body">
+      <div class="swing-table-wrap" tabindex="0" role="region" aria-label="最近巡检日报"><table class="swing-table"><thead><tr>
         <th>日期</th><th>市场</th><th class="num">总资产</th>
         <th class="num">累计收益</th><th class="num">持仓</th><th>今日操作</th>
       </tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="quant-scroll-hint">左右滑动查看完整日报表</p>
       <h3 class="sub-heading">铁律自检</h3>
       ${failedBlock}
       <p class="muted">完整日报留在 LihuQuantify 的 outputs/reports/ 下，本页只抽关键字段。</p>
-    </details>
-  </section>`;
+      </div>
+    </details>`;
 }
 
 
@@ -308,23 +339,27 @@ const QUANT_TABS: { id: QuantTab; label: string; hint: string }[] = [
 ];
 
 function quantTabBar(active: QuantTab): string {
-  const items = QUANT_TABS.map((t) => `<button class="quant-tab${t.id === active ? ' active' : ''}"
+  const items = QUANT_TABS.map((t) => `<button type="button" id="quant-tab-${t.id}" class="quant-tab${t.id === active ? ' active' : ''}" role="tab"
+      aria-controls="quant-panel-${t.id}"
+      aria-selected="${t.id === active}" tabindex="${t.id === active ? '0' : '-1'}"
       data-action="quant-tab" data-tab="${t.id}" title="${escapeHtml(t.hint)}">
-      ${escapeHtml(t.label)}</button>`).join('');
-  return `<div class="quant-tabs" role="tablist">${items}</div>`;
+      <span>${escapeHtml(t.label)}</span><small>${escapeHtml(t.hint)}</small></button>`).join('');
+  return `<div class="quant-tabs" role="tablist" aria-label="量化策略视图">${items}</div>`;
 }
 
 export function renderStrategyHealth(state: AppState): string {
   const res: StrategyHealthResponse | null = state.strategyHealth ?? null;
   const header = pageHeader(
     '量化策略',
-    'LihuQuantify 的模拟盘验证层：今日巡检、权益与回撤、风控集中度、行为体检、研究纪律、波段池、策略回测。与实盘账本严格分开。',
+    'LihuQuantify 的模拟盘验证层：今日巡检、权益与回撤、风控集中度、行为体检、研究纪律、波段池与策略回测；与实盘账本严格分开。',
     '<button class="button button-secondary" data-action="refresh">' + icon('refresh', 15) + '重新读取</button>',
   );
+  const wrap = (content: string): string => `<div class="quant-page">${content}</div>`;
+  const panel = (tab: QuantTab, body: string): string => `<div class="quant-panel" id="quant-panel-${tab}" role="tabpanel" aria-labelledby="quant-tab-${tab}" tabindex="0">${body}</div>`;
 
-  if (state.strategyHealthLoading && !res) return header + loadingBlock('正在读取量化策略快照');
-  if (state.strategyHealthError) return header + errorState('读取失败', state.strategyHealthError);
-  if (!res) return header + emptyState('尚未读取', '点击右上角「重新读取」加载量化策略快照。');
+  if (state.strategyHealthLoading && !res) return wrap(header + loadingBlock('正在读取量化策略快照'));
+  if (state.strategyHealthError && !res) return wrap(header + errorState('读取失败', state.strategyHealthError));
+  if (!res) return wrap(header + emptyState('尚未读取', '点击右上角「重新读取」加载量化策略快照。'));
 
   if (!res.ok || !res.data) {
     const info = REASON_TEXT[res.reason ?? ''] ?? {
@@ -332,7 +367,7 @@ export function renderStrategyHealth(state: AppState): string {
       desc: res.reason ? `原因：${res.reason}` : '服务端未返回数据。',
     };
     const extra = [res.hint, `读取路径：${res.path}`].filter(Boolean).join(' · ');
-    return header + errorState(info.title, `${info.desc}${extra ? '（' + extra + '）' : ''}`);
+    return wrap(header + errorState(info.title, `${info.desc}${extra ? '（' + extra + '）' : ''}`));
   }
 
   const snap = res.data;
@@ -341,19 +376,19 @@ export function renderStrategyHealth(state: AppState): string {
   const staleNote = stale
     ? `<div class="stale-note">快照已 ${Math.round(res.stale_hours as number)} 小时未更新，可能不代表当前状态。在 LihuQuantify 重跑 export_strategy_health.py。</div>`
     : '';
-
-  if (tab === 'swing') return header + quantTabBar(tab) + staleNote + renderSwingPoolBody(state);
-  if (tab === 'backtest') return header + quantTabBar(tab) + staleNote + renderStrategyBacktestBody(state);
-
+  const loadError = state.strategyHealthError
+    ? `<div class="quant-load-error" role="alert">${icon('alert', 15)}<span>本次刷新失败：${escapeHtml(state.strategyHealthError)}。下面仍显示上次读取的快照，数字可能不是最新。</span></div>`
+    : '';
   const missing = (snap.missing || []).length
-    ? `<p class="muted">缺失数据块：${escapeHtml((snap.missing || []).join('、'))}</p>` : '';
+    ? `<p class="quant-missing">${icon('alert', 15)}<span>缺失数据块：${escapeHtml((snap.missing || []).join('、'))}</span></p>` : '';
 
-  return header + quantTabBar(tab) + staleNote + statusBanner(snap)
-    + overviewSection(snap)
+  if (tab === 'swing') return wrap(header + quantTabBar(tab) + panel(tab, staleNote + loadError + missing + renderSwingPoolBody(state)));
+  if (tab === 'backtest') return wrap(header + quantTabBar(tab) + panel(tab, staleNote + loadError + missing + renderStrategyBacktestBody(state)));
+
+  return wrap(header + quantTabBar(tab) + panel(tab, staleNote + loadError + missing + statusBanner(snap)
+    + accountStrip(snap)
     + findingsCard(snap)
-    + equityCard(snap)
-    + `<div class="health-columns">${riskCard(snap.risk)}${snap.research ? researchCard(snap.research) : ''}</div>`
-    + behaviorCard(snap)
-    + reportsSection(snap)
-    + missing;
+    + `<div class="quant-grid"><div class="quant-main">${overviewSection(snap)}${snap.research ? researchCard(snap.research) : ''}${behaviorCard(snap)}</div>`
+    + `<aside class="quant-aside">${riskCard(snap.risk)}${equityCard(snap)}</aside></div>`
+    + reportsSection(snap)));
 }
