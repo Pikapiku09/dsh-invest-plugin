@@ -496,8 +496,9 @@ button.code-tag:hover { border-color: #5274a7; color: #b4cef6; }
 }
 @media (max-width: 900px) {
   .app-shell { display: block; }
-  .app-sidebar { position: fixed; left: 0; transform: translateX(-102%); width: 248px; transition: transform .2s ease; }
+  .app-sidebar { position: fixed; left: 0; top: 0; height: 100dvh; overflow-y: auto; overscroll-behavior: contain; transform: translateX(-102%); width: 248px; transition: transform .2s ease; }
   .sidebar-open .app-sidebar { transform: translateX(0); }
+  .app-sidebar .sidebar-runs { display: none; }
   .nav-backdrop { position: fixed; inset: 0; z-index: 29; display: block; background: rgba(2, 5, 8, .66); }
   #navBackdrop[hidden] { display: none !important; }
   .mobile-menu { display: inline-flex !important; }
@@ -1076,7 +1077,7 @@ button.code-tag:hover { border-color: #5274a7; color: #b4cef6; }
 .ask-mini:hover { color: var(--text); border-color: var(--line); }
 
 /* 图表放大浮层（v0.73.0） */
-.chart-lightbox { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center;
+.chart-lightbox { position: fixed; inset: 0; z-index: 110; display: flex; align-items: center; justify-content: center;
   background: rgba(9, 12, 18, .82); padding: 24px; cursor: zoom-out; }
 .chart-lightbox-img { max-width: 96vw; max-height: 92vh; border-radius: 8px; background: #0d1117;
   box-shadow: 0 24px 70px rgba(0, 0, 0, .55); image-rendering: auto; }

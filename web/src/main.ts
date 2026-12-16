@@ -437,21 +437,29 @@ function dispatchAlertNotifications(alerts: WatchAlert[]): void {
 // 判断质量回测（v0.44.0）：结论库 × 日线 → 命中率。force=false 时有缓存直接渲染，不重复跑。
 // v0.45.0 起同时拉「采集审计」：让用户看得见数据从哪来、有没有漏。
 /** 影子交易（v0.68.0）：判断质量页，轻量路由。 */
+let strategyTrialsInFlight: Promise<void> | null = null;
 async function loadStrategyTrials(force: boolean): Promise<void> {
-  if (state.strategyTrialsLoading) return;
+  if (strategyTrialsInFlight) {
+    await strategyTrialsInFlight;
+    if (!force) return;
+  }
   if (!force && state.strategyTrials) { render(); return; }
   state.strategyTrialsLoading = true;
   state.strategyTrialsError = '';
   render();
-  try {
-    state.strategyTrials = await api.strategyTrials();
-  } catch (error) {
-    state.strategyTrialsError = errorMessage(error);
-    if (force) state.strategyTrials = null;
-  } finally {
-    state.strategyTrialsLoading = false;
-    render();
-  }
+  const task = (async () => {
+    try {
+      state.strategyTrials = await api.strategyTrials();
+    } catch (error) {
+      state.strategyTrialsError = errorMessage(error);
+      if (force) state.strategyTrials = null;
+    } finally {
+      state.strategyTrialsLoading = false;
+      render();
+    }
+  })();
+  strategyTrialsInFlight = task;
+  try { await task; } finally { if (strategyTrialsInFlight === task) strategyTrialsInFlight = null; }
 }
 
 /** 实盘绩效（v0.68.0）：持仓工作区，轻量路由。 */
@@ -636,21 +644,29 @@ async function closeStopReview(code: string, signature: string): Promise<void> {
 }
 
 /** 观察类机会成本（P2）：慢接口，按需加载，不跟其他轮询抢 */
+let opportunityInFlight: Promise<void> | null = null;
 async function loadOpportunity(force: boolean): Promise<void> {
-  if (state.opportunityLoading) return;
+  if (opportunityInFlight) {
+    await opportunityInFlight;
+    if (!force) return;
+  }
   if (!force && state.opportunity) { render(); return; }
   state.opportunityLoading = true;
   state.opportunityError = '';
   render();
-  try {
-    state.opportunity = await api.opportunity();
-  } catch (error) {
-    state.opportunityError = errorMessage(error);
-    if (force) state.opportunity = null;
-  } finally {
-    state.opportunityLoading = false;
-    render();
-  }
+  const task = (async () => {
+    try {
+      state.opportunity = await api.opportunity();
+    } catch (error) {
+      state.opportunityError = errorMessage(error);
+      if (force) state.opportunity = null;
+    } finally {
+      state.opportunityLoading = false;
+      render();
+    }
+  })();
+  opportunityInFlight = task;
+  try { await task; } finally { if (opportunityInFlight === task) opportunityInFlight = null; }
 }
 
 /** 开关盯盘：写盘后后端下一轮 15 秒内就会生效，不用重启 */
@@ -845,33 +861,49 @@ async function collectWechat(): Promise<void> {
   }
 }
 
+let backtestInFlight: Promise<void> | null = null;
+let auditInFlight: Promise<void> | null = null;
 async function loadBacktest(force: boolean): Promise<void> {
-  if (state.backtestLoading) return;
+  if (backtestInFlight) {
+    await backtestInFlight;
+    if (!force) return;
+  }
   if (!force && state.backtest) { render(); return; }
   state.backtestLoading = true; state.backtestError = '';
-  void loadAudit();
+  const auditJob = loadAudit();
   render();
-  try {
-    state.backtest = await api.backtest();
-  } catch (error) {
-    state.backtestError = errorMessage(error);
-    if (force) state.backtest = null;
-  } finally {
-    state.backtestLoading = false;
-    render();
-  }
+  const task = (async () => {
+    try {
+      state.backtest = await api.backtest();
+    } catch (error) {
+      state.backtestError = errorMessage(error);
+      if (force) state.backtest = null;
+    } finally {
+      // 审计也是这轮刷新的一部分：等它落定后再清 loading，避免顶栏刷新在旁边重新触发一轮
+      await auditJob;
+      state.backtestLoading = false;
+      render();
+    }
+  })();
+  backtestInFlight = task;
+  try { await task; } finally { if (backtestInFlight === task) backtestInFlight = null; }
 }
 
 async function loadAudit(): Promise<void> {
+  if (auditInFlight) { await auditInFlight; return; }
   state.auditLoading = true; state.auditError = '';
-  try {
-    state.audit = await api.conclusionsAudit();
-  } catch (error) {
-    state.auditError = errorMessage(error);
-  } finally {
-    state.auditLoading = false;
-    if (state.view === 'backtest') render();
-  }
+  const task = (async () => {
+    try {
+      state.audit = await api.conclusionsAudit();
+    } catch (error) {
+      state.auditError = errorMessage(error);
+    } finally {
+      state.auditLoading = false;
+      if (state.view === 'backtest') render();
+    }
+  })();
+  auditInFlight = task;
+  try { await task; } finally { if (auditInFlight === task) auditInFlight = null; }
 }
 
 /** 回溯补录：先 dry-run 拿到候选，确认后再写盘，避免误操作 */
@@ -1020,17 +1052,31 @@ function editAskTurn(index: number): void {
  * 图表放大（v0.73.0）：报告与知识库里的图缩略图太小，看不清均线与刻度。
  * 点图开浮层，点任意处或 Esc 关闭。
  */
+let chartLightboxReturnFocus: HTMLElement | null = null;
 function openChartLightbox(src: string, alt: string): void {
+  chartLightboxReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const appShell = document.querySelector<HTMLElement>('.app-shell');
+  const reader = document.getElementById('reader');
+  if (appShell) appShell.inert = true;
+  if (reader) reader.inert = true;
   const root = modalRoot('chartLightboxRoot');
   root.innerHTML = `<div class="chart-lightbox" role="dialog" aria-modal="true" aria-label="${escapeHtml(alt || '图表')}">
     <img class="chart-lightbox-img" src="${escapeHtml(src)}" alt="${escapeHtml(alt || '')}" />
     <button class="chart-lightbox-x" type="button" data-action="chart-lightbox-close" aria-label="关闭">×</button>
   </div>`;
+  requestAnimationFrame(() => root.querySelector<HTMLElement>('.chart-lightbox-x')?.focus({ preventScroll: true }));
 }
 
 function closeChartLightbox(): void {
   const root = document.getElementById('chartLightboxRoot');
   if (root) root.innerHTML = '';
+  const back = chartLightboxReturnFocus;
+  chartLightboxReturnFocus = null;
+  const appShell = document.querySelector<HTMLElement>('.app-shell');
+  const reader = document.getElementById('reader');
+  if (appShell) appShell.inert = false;
+  if (reader) reader.inert = false;
+  if (back && document.contains(back)) back.focus({ preventScroll: true });
 }
 
 function renderHandbook(): void {
@@ -2435,13 +2481,14 @@ async function refreshAll(): Promise<void> {
   if (state.view === 'strategy-health') jobs.push(loadStrategyHealth(true));
   if (state.view === 'wechat') jobs.push(loadWechat(true));
   if (state.view === 'overview') jobs.push(loadLiveWatch());
-  if (state.view === 'backtest') jobs.push(loadStrategyTrials(true));
+  if (state.view === 'backtest') jobs.push(loadBacktest(true), loadStrategyTrials(true), loadOpportunity(true));
   if (state.view === 'holdings') jobs.push(loadRealPerformance(true));
   // 只重读结论链，不重置选中与编辑表单：刷新期间用户正在填的监控规则不被打断
   if (state.selectedCode) jobs.push(reloadArchiveConclusions(state.selectedCode));
   try {
     await Promise.all(jobs);
-    const failure = state.indexError || state.holdingsError || state.watchlistError || state.jobsError || state.templatesError;
+    const qualityFailure = state.view === 'backtest' ? (state.backtestError || state.auditError || state.strategyTrialsError || state.opportunityError) : '';
+    const failure = state.indexError || state.holdingsError || state.watchlistError || state.jobsError || state.templatesError || qualityFailure;
     if (failure) toast(`刷新完成，但部分数据异常：${failure}`, 'error');
     else { markRefreshed(); toast(`数据刷新成功（${new Date().toLocaleTimeString('zh-CN', { hour12: false })}）。`, 'success'); }
   } catch (error) {
@@ -3669,7 +3716,13 @@ document.addEventListener('click', (event) => {
     state.quantTab = target.dataset.tab as 'overview' | 'swing' | 'backtest';
     render();
   }
-  else if (action === 'backtest-refresh') { void loadBacktest(true); void loadOpportunity(true); }
+  else if (action === 'backtest-refresh') { void loadBacktest(true); void loadStrategyTrials(true); void loadOpportunity(true); }
+  else if (action === 'backtest-dim' && target.dataset.dim) {
+    const dim = target.dataset.dim as typeof state.qualityDim;
+    state.qualityDim = dim;
+    render();
+    requestAnimationFrame(() => Array.from(viewElement.querySelectorAll<HTMLElement>('[data-action="backtest-dim"]')).find((el) => el.dataset.dim === dim)?.focus({ preventScroll: true }));
+  }
   else if (action === 'stop-review-create' && target.dataset.code) void createStopReview(target.dataset.code);
   else if (action === 'stop-review-close' && target.dataset.code) void closeStopReview(target.dataset.code, String(target.dataset.signature || ''));
   else if (action === 'conclusions-backfill') void backfillConclusions();
@@ -4258,7 +4311,21 @@ document.addEventListener('keydown', (event) => {
 }, true);
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') closeChartLightbox();
+  // 图表放大层是全屏模态：Esc / Tab 都先在这里处理，别让同一按键接着关掉底下的阅读器
+  if (document.querySelector('.chart-lightbox')) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeChartLightbox();
+      return;
+    }
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      document.querySelector<HTMLElement>('.chart-lightbox-x')?.focus({ preventScroll: true });
+      return;
+    }
+    return;
+  }
   if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && state.view === 'ask') {
     const tab = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-action="ask-kb-tab"]') : null;
     if (tab) {
@@ -4374,6 +4441,8 @@ render();
 if (state.view === 'dao' && !state.daoStats && !state.daoLoading) void loadDao();
 // 刷新后直接停在一键任务页时走不到 navigate()，模板需要在这里补拉，否则只剩「暂无可用模板」
 if (state.view === 'tasks' && !state.templates.length && !state.templatesLoading) void loadTemplates();
+// 刷新后直接停在判断质量页：不走 navigate()，四个数据源都要补拉（否则首屏只剩空态）
+if (state.view === 'backtest') { void loadBacktest(false); void loadStrategyTrials(false); void loadOpportunity(false); }
 const bootLoaded = Promise.all([loadIndex(), loadHoldings(), loadJobs(), loadWatchlist(), loadWatchDaily(), loadAskStocks(), loadLiveWatch(true), loadDecisions(), loadStopReviews(true)]);
 // 更新检测（v0.51.0）：启动时静默查一次，有新版只在左上角挂红点；
 // 首次见到某个新版本会弹一次询问，之后交给用户自己点「检测更新」。

@@ -41,6 +41,7 @@ export function openMarkdown(title: string, markdown: string, meta = '', charts:
   document.getElementById('readerTitle')!.textContent = title;
   document.getElementById('readerMeta')!.textContent = meta;
   content.innerHTML = `${chartGallery(charts, '相关图表')}<article class="markdown-body">${renderMarkdown(markdown) || '<p>内容为空。</p>'}</article>`;
+  content.scrollTop = 0;
   reader.hidden = false;
   document.body.classList.add('reader-open');
   document.getElementById('readerClose')!.focus({ preventScroll: true });
@@ -143,6 +144,7 @@ export function openStockNote(title: string, markdown: string, meta = '', charts
   document.getElementById('readerTitle')!.textContent = title;
   document.getElementById('readerMeta')!.textContent = meta;
   content.innerHTML = stockNoteHtml(markdown, charts);
+  content.scrollTop = 0;
   reader.hidden = false;
   document.body.classList.add('reader-open');
   document.getElementById('readerClose')!.focus({ preventScroll: true });
@@ -174,6 +176,7 @@ export async function openReport(path: string, charts: string[] = []): Promise<b
   document.getElementById('readerTitle')!.textContent = fileName(path);
   document.getElementById('readerMeta')!.textContent = path;
   content.innerHTML = loadingBlock('正在读取 Markdown 报告与图表');
+  content.scrollTop = 0;
   reader.hidden = false;
   document.body.classList.add('reader-open');
   document.getElementById('readerClose')!.focus({ preventScroll: true });
@@ -194,6 +197,7 @@ export async function openReport(path: string, charts: string[] = []): Promise<b
     });
     const chartSection = chartGallery(extraCharts, '相关图表');
     content.innerHTML = `${chartSection}<article class="markdown-body">${renderMarkdown(text) || '<p>报告内容为空。</p>'}</article>`;
+    content.scrollTop = 0;
     void hydrateCharts(content);
     return true;
   } catch (error) {
@@ -212,6 +216,8 @@ export function initialiseReader(): void {
   });
   document.addEventListener('keydown', (event) => {
     if (reader.hidden) return;
+    // 图表放大层打开时，Esc 与 Tab 由放大层接管；不能一条 Esc 连阅读器一起关掉
+    if (document.querySelector('.chart-lightbox')) return;
     if (event.key === 'Escape') { event.preventDefault(); closeReader(); return; }
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && focused && focused.dataset.stockTab) {
