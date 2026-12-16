@@ -125,6 +125,15 @@ test('非法值一律拒绝，不写进 settings', async () => {
   assert.equal(after.json.dao.effort, 'off', '被拒的写入不该改动已有配置')
 })
 
+test('超时上限放宽到 900 秒：900000 可保存并读回，超过仍拒绝', async () => {
+  const saved = await saveDao({ timeoutMs: 900000 })
+  assert.equal(saved.status, 200, JSON.stringify(saved.json))
+  assert.equal(saved.json.settings.dao.timeoutMs, 900000, '读回必须仍是 900 秒，不能回落默认值')
+  const after = await saveDao({ timeoutMs: 900001 })
+  assert.equal(after.status, 400)
+  assert.equal((await getSettings()).json.dao.timeoutMs, 900000, '被拒的写入不该改动已有配置')
+})
+
 test('工作区放一份 dao-coach.md 就覆盖内置准则，删掉后回到内置', async () => {
   const override = path.join(base, '.dsh-invest', 'dao-coach.md')
   fs.writeFileSync(override, '我的准则：每句话都不超过十个字。', 'utf8')

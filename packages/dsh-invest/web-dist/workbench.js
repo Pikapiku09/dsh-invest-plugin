@@ -894,7 +894,7 @@
       <div class="model-route-field"><label class="model-route-label" for="dao-model">模型</label>${b}</div>
       <div class="model-route-field"><label class="model-route-label" for="dao-effort">思考程度</label>${m}</div>
       <div class="model-route-field"><label class="model-route-label" for="dao-max-tokens">输出上限</label><input id="dao-max-tokens" class="model-route-input" type="number" min="200" max="32000" step="100" data-dao-max-tokens value="${c}" aria-label="悟道输出上限 token" /></div>
-      <div class="model-route-field"><label class="model-route-label" for="dao-timeout">超时（秒）</label><input id="dao-timeout" class="model-route-input" type="number" min="15" max="600" step="5" data-dao-timeout value="${Math.round(d/1e3)}" aria-label="悟道对话超时秒数" /></div>
+      <div class="model-route-field"><label class="model-route-label" for="dao-timeout">超时（秒）</label><input id="dao-timeout" class="model-route-input" type="number" min="15" max="900" step="5" data-dao-timeout value="${Math.round(d/1e3)}" aria-label="悟道对话超时秒数" /></div>
     </div>
     ${k}
     <p class="field-help">${r(s?.description||"悟道对话与条目沉淀使用的模型")}。思考程度选「关闭/低」回答最快；选「跟随模型默认」则完全由模型决定。</p>

@@ -2553,7 +2553,7 @@ function apply(ctx, config) {
       effort: DAO_EFFORTS.includes(effort) ? effort : DAO_DEFAULTS.effort,
       maxTokens: int(pick("maxTokens", DAO_DEFAULTS.maxTokens), DAO_DEFAULTS.maxTokens, 200, 32000),
       distillMaxTokens: int(pick("distillMaxTokens", DAO_DEFAULTS.distillMaxTokens), DAO_DEFAULTS.distillMaxTokens, 200, 32000),
-      timeoutMs: int(pick("timeoutMs", DAO_DEFAULTS.timeoutMs), DAO_DEFAULTS.timeoutMs, 15000, 600000),
+      timeoutMs: int(pick("timeoutMs", DAO_DEFAULTS.timeoutMs), DAO_DEFAULTS.timeoutMs, 15000, 900000),
     }
   }
   // 悟道固定提示词：工作区覆盖 > 包内默认 > 空（buildCoachPrompt 自己兜底）
@@ -7390,7 +7390,7 @@ function apply(ctx, config) {
             }
             if (body.timeoutMs !== void 0) {
               const n = Number(body.timeoutMs)
-              if (!Number.isFinite(n) || n < 15000 || n > 600000) { writeJson(res, 400, { error: "超时应在 15000-600000 毫秒之间" }); return }
+              if (!Number.isFinite(n) || n < 15000 || n > 900000) { writeJson(res, 400, { error: "超时应在 15000-900000 毫秒之间" }); return }
               dao.timeoutMs = Math.floor(n)
             }
             settings.dao = dao
