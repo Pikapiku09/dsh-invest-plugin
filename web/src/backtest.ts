@@ -8,6 +8,7 @@
 // 单桶 30 条以下只算记录「仅作记录」，命中率旁永远带样本数与 95% 置信区间。
 import { emptyState, errorState, loadingBlock, pageHeader, sectionHeading, skeletonPage, stanceBadge } from './components';
 import { renderShadowTrades } from './shadow-trades';
+import { renderQualityTabs, renderTrackingView } from './tracking-review';
 import { renderOpportunityCost } from './p2-view';
 import { escapeHtml, formatDateTime, truncate } from './format';
 import { icon } from './icons';
@@ -270,16 +271,21 @@ function secondarySummary(state: AppState): string {
 }
 
 function pageWrap(content: string): string {
-  return `<div class="quality-page">${content}</div>`;
+  return `<div class="quality-page" role="tabpanel" id="quality-panel-stats" aria-labelledby="quality-tab-stats">${content}</div>`;
 }
 
 export function renderBacktest(state: AppState): string {
+  if (state.qualityTab === 'tracking') return `<div class="quality-page">${renderTrackingView(state)}</div>`;
+  return renderStats(state);
+}
+
+function renderStats(state: AppState): string {
   const busy = state.backtestLoading || state.auditLoading || state.strategyTrialsLoading || state.opportunityLoading || state.backfillRunning || state.importRunning;
   const header = pageHeader(
     '判断质量',
     '用历史结论对照真实走势：先看总体命中率、样本数与置信区间，再看分角色、分市况的差异；数据来源与逐条明细按需展开。',
     `<button class="button button-secondary" data-action="backtest-refresh" ${busy ? 'disabled' : ''}>${icon('refresh', 15)}${state.backtestLoading ? '回测中…' : busy ? '刷新中…' : '重新回测'}</button>`,
-  );
+  ) + renderQualityTabs(state);
 
   if (state.backtestLoading && !state.backtest) return pageWrap(header + skeletonPage());
   if (state.backtestError && !state.backtest) return pageWrap(header + errorState('回测失败', state.backtestError) + auditPanel(state));

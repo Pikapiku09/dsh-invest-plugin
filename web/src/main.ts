@@ -945,6 +945,50 @@ async function loadAudit(): Promise<void> {
   try { await task; } finally { if (auditInFlight === task) auditInFlight = null; }
 }
 
+// 跟踪复盘（v1.0.0）：判断质量页主视图。失败保留上一次成功结果，页内给错误条。
+let trackingInFlight: Promise<void> | null = null;
+async function loadTracking(force: boolean): Promise<void> {
+  if (trackingInFlight) {
+    await trackingInFlight;
+    if (!force) return;
+  }
+  if (!force && state.tracking) { render(); return; }
+  state.trackingLoading = true; state.trackingError = '';
+  render();
+  const task = (async () => {
+    try {
+      const data = await api.trackingReview();
+      if (!data || !data.ok) throw new Error('跟踪接口未返回成功状态');
+      state.tracking = data;
+    } catch (error) {
+      state.trackingError = errorMessage(error);
+    } finally {
+      state.trackingLoading = false;
+      render();
+    }
+  })();
+  trackingInFlight = task;
+  try { await task; } finally { if (trackingInFlight === task) trackingInFlight = null; }
+}
+
+/** 一键把本次复盘结论存入悟道（复盘类条目，通用标签），下一次流水线与悟道自动带上 */
+async function saveReviewNote(): Promise<void> {
+  if (state.trackingSaving) return;
+  const draft = state.tracking?.noteDraft;
+  if (!draft) { toast('还没有可保存的复盘结论。', 'info'); return; }
+  state.trackingSaving = true;
+  render();
+  try {
+    await api.daoEntry({ kind: draft.kind, title: draft.title, body: draft.body, tags: draft.tags, pinned: false });
+    toast(`已存入悟道（复盘）：${draft.title}`, 'success');
+  } catch (error) {
+    toast(`存入悟道失败：${errorMessage(error)}`, 'error');
+  } finally {
+    state.trackingSaving = false;
+    render();
+  }
+}
+
 /** 回溯补录：先 dry-run 拿到候选，确认后再写盘，避免误操作 */
 async function backfillConclusions(): Promise<void> {
   if (state.backfillRunning) return;
@@ -2404,16 +2448,19 @@ function navigate(view: WorkbenchView): void {
   if (view === 'model-settings' && !state.mxHistoryLoaded) void loadMxHistory();
   if (view === 'ask' && !state.index && !state.indexLoading) void loadIndex();
   if (view === 'ask') void loadAskStocks();
-  if (view === 'backtest' && !state.backtest && !state.backtestLoading) void loadBacktest(false);
+  if (view === 'backtest') {
+    if (state.qualityTab === 'stats') { if (!state.backtest && !state.backtestLoading) void loadBacktest(false); }
+    else if (!state.tracking && !state.trackingLoading) void loadTracking(false);
+  }
   if (view === 'strategy-health' && !state.strategyHealth && !state.strategyHealthLoading) void loadStrategyHealth(false);
   if (view === 'wechat' && !state.wechatDaily && !state.wechatDailyLoading) void loadWechat(false);
   if (view === 'wechat' && !state.modelSettings && !state.modelSettingsLoading) void loadModelSettings();
   if (view === 'overview' && !state.liveWatch && !state.liveWatchLoading) void loadLiveWatch();
   if (view === 'overview' && !state.decisions && !state.decisionsLoading) void loadDecisions();
-  if (view === 'backtest' && !state.strategyTrials && !state.strategyTrialsLoading) void loadStrategyTrials(false);
+  if (view === 'backtest' && state.qualityTab === 'stats' && !state.strategyTrials && !state.strategyTrialsLoading) void loadStrategyTrials(false);
   if (view === 'holdings' && !state.realPerformance && !state.realPerformanceLoading) void loadRealPerformance(false);
   if (view === 'archive' && !state.stopReviews && !state.stopReviewsLoading) void loadStopReviews();
-  if (view === 'backtest' && !state.opportunity && !state.opportunityLoading) void loadOpportunity(false);
+  if (view === 'backtest' && state.qualityTab === 'stats' && !state.opportunity && !state.opportunityLoading) void loadOpportunity(false);
   if (view === 'holdings') {
     // v0.55.1：不再因为「正在加载」就跳过——之前一旦卡在 loading=true 就永远进不来
     if (!state.holdings) void loadHoldings();
@@ -2520,13 +2567,16 @@ async function refreshAll(): Promise<void> {
   if (state.view === 'strategy-health') jobs.push(loadStrategyHealth(true));
   if (state.view === 'wechat') jobs.push(loadWechat(true));
   if (state.view === 'overview') jobs.push(loadLiveWatch());
-  if (state.view === 'backtest') jobs.push(loadBacktest(true), loadStrategyTrials(true), loadOpportunity(true));
+  if (state.view === 'backtest') {
+    if (state.qualityTab === 'stats') jobs.push(loadBacktest(true), loadStrategyTrials(true), loadOpportunity(true));
+    else jobs.push(loadTracking(true));
+  }
   if (state.view === 'holdings') jobs.push(loadRealPerformance(true));
   // 只重读结论链，不重置选中与编辑表单：刷新期间用户正在填的监控规则不被打断
   if (state.selectedCode) jobs.push(reloadArchiveConclusions(state.selectedCode));
   try {
     await Promise.all(jobs);
-    const qualityFailure = state.view === 'backtest' ? (state.backtestError || state.auditError || state.strategyTrialsError || state.opportunityError) : '';
+    const qualityFailure = state.view === 'backtest' ? (state.backtestError || state.auditError || state.strategyTrialsError || state.opportunityError || state.trackingError) : '';
     const healthFailure = state.view === 'strategy-health' ? state.strategyHealthError : '';
     const failure = state.indexError || state.holdingsError || state.watchlistError || state.jobsError || state.templatesError || qualityFailure || healthFailure;
     if (failure) toast(`刷新完成，但部分数据异常：${failure}`, 'error');
@@ -3758,6 +3808,24 @@ document.addEventListener('click', (event) => {
     render();
     requestAnimationFrame(() => Array.from(viewElement.querySelectorAll<HTMLElement>('[data-action="quant-tab"]')).find((el) => el.dataset.tab === tab)?.focus({ preventScroll: true }));
   }
+  else if (action === 'quality-tab' && target.dataset.tab) {
+    const tab = target.dataset.tab === 'stats' ? 'stats' : 'tracking';
+    state.qualityTab = tab;
+    render();
+    if (tab === 'stats' && !state.backtest && !state.backtestLoading) void loadBacktest(false);
+    if (tab === 'tracking' && !state.tracking && !state.trackingLoading) void loadTracking(false);
+    requestAnimationFrame(() => Array.from(viewElement.querySelectorAll<HTMLElement>('[data-action="quality-tab"]')).find((el) => el.dataset.tab === tab)?.focus({ preventScroll: true }));
+  }
+  else if (action === 'tracking-filter' && target.dataset.filter) {
+    const filter = target.dataset.filter as typeof state.trackingFilter;
+    if (['all', 'bought', 'unbought', 'watching', 'exited'].includes(filter)) {
+      state.trackingFilter = filter;
+      render();
+      requestAnimationFrame(() => Array.from(viewElement.querySelectorAll<HTMLElement>('[data-action="tracking-filter"]')).find((el) => el.dataset.filter === filter)?.focus({ preventScroll: true }));
+    }
+  }
+  else if (action === 'tracking-refresh') void loadTracking(true);
+  else if (action === 'save-review-note') void saveReviewNote();
   else if (action === 'backtest-refresh') { void loadBacktest(true); void loadStrategyTrials(true); void loadOpportunity(true); }
   else if (action === 'backtest-dim' && target.dataset.dim) {
     const dim = target.dataset.dim as typeof state.qualityDim;
@@ -4384,6 +4452,25 @@ document.addEventListener('keydown', (event) => {
       return;
     }
   }
+  if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') && state.view === 'backtest') {
+    const qtab = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-action="quality-tab"]') : null;
+    if (qtab) {
+      const tabs = Array.from(viewElement.querySelectorAll<HTMLElement>('[data-action="quality-tab"]'));
+      const index = tabs.indexOf(qtab);
+      const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+      const nextTab = tabs[nextIndex];
+      const key = nextTab?.dataset.tab === 'stats' ? 'stats' : 'tracking';
+      if (nextTab) {
+        event.preventDefault();
+        state.qualityTab = key;
+        render();
+        if (key === 'stats' && !state.backtest && !state.backtestLoading) void loadBacktest(false);
+        if (key === 'tracking' && !state.tracking && !state.trackingLoading) void loadTracking(false);
+        viewElement.querySelector<HTMLElement>(`[data-action="quality-tab"][data-tab="${key}"]`)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+  }
   if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') && state.view === 'strategy-health') {
     const tab = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-action="quant-tab"]') : null;
     if (tab) {
@@ -4501,7 +4588,10 @@ if (state.view === 'dao' && !state.daoStats && !state.daoLoading) void loadDao()
 // 刷新后直接停在一键任务页时走不到 navigate()，模板需要在这里补拉，否则只剩「暂无可用模板」
 if (state.view === 'tasks' && !state.templates.length && !state.templatesLoading) void loadTemplates();
 // 刷新后直接停在判断质量页：不走 navigate()，四个数据源都要补拉（否则首屏只剩空态）
-if (state.view === 'backtest') { void loadBacktest(false); void loadStrategyTrials(false); void loadOpportunity(false); }
+if (state.view === 'backtest') {
+  if (state.qualityTab === 'stats') { void loadBacktest(false); void loadStrategyTrials(false); void loadOpportunity(false); }
+  else if (!state.tracking && !state.trackingLoading) void loadTracking(false);
+}
 // 同理：刷新或重启直接停在公众号日报 / 量化策略 / 模型与数据源时补拉各自数据，不让页面只剩空壳
 if (state.view === 'wechat') { void loadWechat(false); void loadModelSettings(); }
 if (state.view === 'strategy-health') void loadStrategyHealth(false);

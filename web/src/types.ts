@@ -1943,3 +1943,90 @@ export interface MxResult { ok: boolean; kind: 'table' | 'items'; tables?: MxTab
 export interface MxQueryResponse { ok: boolean; capability: string; query: string; at: string; file?: string; result?: MxResult; reason?: string }
 export interface MxHistoryItem { file: string; capability: string; query: string; at: string; ok: boolean; count: number; reason: string }
 export interface MxHistoryResponse { ok: boolean; configured: boolean; items: MxHistoryItem[] }
+
+// ===== 跟踪复盘（v1.0.0）=====
+export interface TrackOutcome {
+  n: number; firstStop: number; firstTarget: number; sameDay: number; neither: number;
+  whipsaw: number; whipsawRate: number | null; sellEarlyAvg: number | null; sellEarlyN: number; sellEarlyMax: number | null;
+  avgMfe: number | null; avgMae: number | null; avgRet20: number | null;
+  targetRate: number | null; stopRate: number | null; thin: boolean;
+}
+export interface TrackRuleAgg {
+  n: number; avgReturn: number | null; winRate: number | null; winRateCI: { low: number; high: number } | null;
+  stopRate: number | null; whipRate: number | null; earlyN: number; whipCount: number; furtherUpsideAvg: number | null;
+  wins: number; rets: number;
+}
+export interface TrackRule { key: string; label: string; overall: TrackRuleAgg; byRegime: Array<TrackRuleAgg & { regime: string }> }
+export interface TrackRegimeOutcome extends TrackOutcome { regime: string }
+export interface TrackTimelineItem {
+  ts: string; date: string; stage: string; stance: string; actionNote: string; thesis: string;
+  stop: number | null; target: number | null; buyLow: number | null; buyHigh: number | null;
+  confidence: number | null; report: string; ret5Pct: number | null; ret20Pct: number | null;
+  status: string; firstHit: string | null; daysToFirst: number | null; entryKind: string | null;
+}
+export interface TrackPath {
+  pending?: boolean; notTriggered?: boolean; note?: string; status?: string;
+  entryKind?: string; baseDate?: string; baseClose?: number; entryDate?: string; entryPrice?: number;
+  stop?: number | null; target?: number | null; levels?: boolean; buyZoneTouched?: boolean | null;
+  ret5Pct?: number | null; ret10Pct?: number | null; ret20Pct?: number | null;
+  mfePct?: number | null; maePct?: number | null; daysAvailable?: number; mature?: boolean;
+  firstHit?: string | null; daysToFirst?: number | null; whipsaw?: boolean | null; sellEarlyPct?: number | null;
+}
+export interface TrackPoolItem {
+  code: string; name: string; bought: boolean; held: boolean; sold: boolean; status: string; coverage: 'covered' | 'uncovered';
+  firstTs: string | null; lastTs: string | null; firstDate: string; latestDate: string; signalCount: number;
+  latest: {
+    ts: string; date: string; stage: string; stance: string; actionNote: string; thesis: string;
+    stop: number | null; target: number | null; buyLow: number | null; buyHigh: number | null;
+    confidence: number | null; invalidateIf: string; watchUntil: string | null; report: string;
+  } | null;
+  price: { lastDate: string; last: number | null; sinceFirstDate?: string; retSinceFirstPct?: number | null; maxHighPct?: number | null; minLowPct?: number | null; indexRetPct?: number | null } | null;
+  path: TrackPath | null;
+  holding: { shares: number | null; cost: number | null; pnlPct: number | null; weightPct: number | null; marketValue: number | null; stop: number | null; target: number | null; costSource: string } | null;
+  timeline: TrackTimelineItem[];
+}
+export interface TrackPool {
+  total: number; boughtCount: number; holdingCount: number; watchingCount: number; soldCount: number; staleCount: number; noDataCount: number;
+  items: TrackPoolItem[];
+}
+export interface TrackExitReview {
+  evaluated: number; levelEvaluated: number;
+  skipped: { noData: number; pendingBase: number; notTriggered: number; shortWindow: number; notLong: number; noDaily: number };
+  outcome: TrackOutcome; byRegime: TrackRegimeOutcome[];
+  byStopWidth: Array<{ label: string; n: number; firstStop: number; firstTarget: number; whipsawRate: number | null; avgRet20: number | null; avgMfe: number | null; avgMae: number | null }>;
+  rules: TrackRule[]; evidence: string[]; regimeLabels: string[];
+}
+export interface TrackPosition {
+  code: string; name: string; shares: number | null; cost: number | null; price: number | null; priceSource: string;
+  pnlPct: number | null; marketValue: number | null; weightPct: number | null;
+  stop: number | null; target: number | null; stopSource: string; targetSource: string;
+  aiStop: number | null; aiTarget: number | null; aiStance: string | null; aiStage: string | null; aiDate: string | null; aiAction: string | null;
+  stopDistancePct: number | null; targetDistancePct: number | null;
+  flags: Array<{ tone: 'bad' | 'warn' | 'info' | 'ok'; text: string }>;
+}
+export interface TrackSell {
+  ts: string; date: string; code: string; name: string; action: string; watchAction: string;
+  hasSettlement: boolean; price: number | null; priceSource: string; estimated: boolean;
+  shares: number | null; cost: number | null; realized: number | null; realizedPct: number | null; amount: number | null;
+  afterAvailable: boolean; afterPct: number | null; afterDate: string | null;
+  aiDate: string | null; aiStage: string | null; aiStance: string | null; aiAction: string | null;
+}
+export interface TrackReal {
+  positions: TrackPosition[]; sells: TrackSell[]; removals: TrackSell[];
+  totals: { sellCount: number; userPriceCount: number; estimatedCount: number; realizedEstimated: number | null; realizedKnownCount: number; removalCount: number };
+  caveats: string[];
+}
+export interface TrackPlan {
+  code: string; name: string; status: string; regime: string; evidenceRegime: string;
+  latestDate: string; latestStage: string; stance: string; actionNote: string; thesis: string;
+  stop: number | null; target: number | null; buyLow: number | null; buyHigh: number | null;
+  horizonDays: number; sampleN: number; thin: boolean; targetHitRate: number | null; stopWhipRate: number | null;
+  basis: string; invalidateIf: string;
+}
+export interface TrackingReviewResponse {
+  ok: true; generatedAt: string; latestConclusionAt: string | null;
+  market: { label: string; date: string; close: number | null; ma20: number | null; ma60: number | null; ret20Pct: number | null; ret60Pct: number | null; regime: string; enough: boolean };
+  pool: TrackPool; exitReview: TrackExitReview; real: TrackReal; plans: TrackPlan[];
+  noteDraft: { title: string; kind: '复盘'; tags: ('选股' | '消息' | '深度' | '总判断' | '波段')[]; body: string };
+  caveats: string[];
+}

@@ -5,7 +5,7 @@ import type {
   WatchlistResponse, WatchlistUpdateInput, WatchlistRefreshResponse, WatchDailyStatus, WatchlistUpdateResponse,
   DecisionsResponse, DecisionConfirmInput, DecisionConfirmResponse,
   StopReviewsResponse, StopReviewInput, OpportunityResponse,
-  StockNotesResponse, StockNoteDetail, StockAskResponse, StockChartsResponse, FundamentalsResponse, BacktestResponse, ConclusionAuditResponse, BackfillResponse, ImportResponse, UpdateCheckResponse, WhatsNewResponse, StrategyHealthResponse, SectorHeatmapResponse, TrialsResponse, RealPerformanceResponse,
+  StockNotesResponse, StockNoteDetail, StockAskResponse, StockChartsResponse, FundamentalsResponse, BacktestResponse, ConclusionAuditResponse, BackfillResponse, ImportResponse, UpdateCheckResponse, WhatsNewResponse, StrategyHealthResponse, SectorHeatmapResponse, TrialsResponse, RealPerformanceResponse, TrackingReviewResponse,
   LiveWatchResponse, LiveTickResponse, CompareResponse, CompareLogItem,
   DaoPayload, DaoEntry, DaoChatResponse, DaoDistillResponse, DaoKind, DaoRole,
   WechatDailyResponse, WechatIndexResponse, WechatCollectResponse, WechatSummaryResponse, WechatConfigResponse, MxQueryResponse, MxHistoryResponse,
@@ -87,6 +87,8 @@ export const api = {
   strategyTrials: () => request<TrialsResponse>(`${BASE}/strategy-trials`),
   /** 实盘绩效（持仓工作区）：真实交割单重建 */
   realPerformance: () => request<RealPerformanceResponse>(`${BASE}/real-performance`),
+  /** 跟踪复盘（判断质量页）：选股结果 → 走势 → 止损止盈 → 实盘对照 */
+  trackingReview: () => request<TrackingReviewResponse>(`${BASE}/tracking-review`, undefined, 90_000),
   holdings: () => request<HoldingsResponse>(`${BASE}/holdings`),
   /** 主题集中度：只做展示（持仓工作区），不参与任何分析或买入闸门 */
   holdingsThemes: () => request<ThemeExposureResponse>(`${BASE}/holdings/themes`),

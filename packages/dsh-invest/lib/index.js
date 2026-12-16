@@ -25,6 +25,7 @@ import { evaluateAction, PILOT_PCT, SINGLE_STOCK_CAP_PCT, LOT_SIZE, SNAPSHOT_MAX
 import { regimeAt as marketRegimeAt, rhythmOf } from "./market-regime.js"
 import { createStopReview, markReviewed, mergeStopReviews, dueStopReviews, reviewStatus } from "./stop-review.js"
 import { computeOpportunityCost } from "./opportunity.js"
+import { buildTrackingReview } from "./tracking.js"
 
 // ── 今日行动卡：签名与触发判定（纯函数；接口、盘中 tick、日检共用同一口径） ──
 // 签名 = 标的 + 结论时间 + 触发区间 + 有效期。任一变化即「计划版本变更」：
@@ -4300,6 +4301,78 @@ function apply(ctx, config) {
     } catch (e) { return [] }
   }
   const readCachedIndexBars = () => readCachedBars(BACKTEST_IDX_CODE)
+  // 跟踪复盘用完整 OHLC：pack 里有 Lihu 导出的「只有收盘价」缓存，不能拿来算盘中止损/最高最低。
+  // 顺序：跟踪自有缓存 → pack 里已是完整 OHLC 的 → 腾讯前复权（写跟踪自有缓存，不污染回测缓存）→ Tushare → 只剩收盘价。
+  const readTrackingBars = async (code) => {
+    const { readdirSync, readFileSync, writeFileSync, mkdirSync } = await import("node:fs")
+    const key = String(code || "").toUpperCase().replace(/\./g, "_")
+    const tdir = BASE_DIR + "/.dsh-invest/cache/tracking"
+    const pdir = BASE_DIR + "/.dsh-invest/cache/pack"
+    const fullOhlc = (rows) => {
+      if (!Array.isArray(rows) || rows.length < 2) return false
+      const last = rows[rows.length - 1]
+      return [last.open, last.high, last.low, last.close].every((v) => Number.isFinite(Number(v)))
+    }
+    const pick = (dir) => {
+      let files = []
+      try { files = readdirSync(dir).filter((f) => f.startsWith("daily_" + key + "_") && f.endsWith(".json")).sort().reverse() } catch (e) { files = [] }
+      let slim = null
+      for (const f of files) {
+        try {
+          const rows = JSON.parse(readFileSync(dir + "/" + f, "utf8")).rows
+          if (!Array.isArray(rows) || rows.length < 2) continue
+          if (fullOhlc(rows)) return { rows, slim: false }
+          if (!slim) slim = rows
+        } catch (e) { /* 坏缓存跳过 */ }
+      }
+      return { rows: slim, slim: true }
+    }
+    const own = pick(tdir)
+    if (own.rows && !own.slim) return own.rows
+    const packed = pick(pdir)
+    if (packed.rows && !packed.slim) return packed.rows
+    let fetched = null
+    if (String(code).toUpperCase() !== BACKTEST_IDX_CODE) {
+      const tx = await fetchTencentDaily(code, false, 400)
+      if (Array.isArray(tx) && tx.length >= 30 && fullOhlc(tx)) fetched = tx
+      if (!fetched) {
+        try {
+          const token = await btReadToken()
+          if (token) {
+            const pad2 = (n) => String(n).padStart(2, "0")
+            const ymdOfDate = (d) => "" + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate())
+            const end = new Date()
+            const start = new Date(end.getTime() - 400 * 86400000)
+            const ctrl = new AbortController()
+            const timer = setTimeout(() => ctrl.abort(), 10000)
+            try {
+              const r = await fetch("https://api.tushare.pro", {
+                method: "POST", headers: { "Content-Type": "application/json" }, signal: ctrl.signal,
+                body: JSON.stringify({ api_name: "daily", token, params: { ts_code: String(code).toUpperCase(), start_date: ymdOfDate(start), end_date: ymdOfDate(end) } }),
+              })
+              const j = JSON.parse(await r.text())
+              if (j && j.code === 0 && j.data && Array.isArray(j.data.items)) {
+                const fields = j.data.fields
+                const rows = j.data.items.map((it) => { const o = {}; fields.forEach((k, i) => { o[k] = it[i] }); return o }).sort((a, b) => String(a.trade_date).localeCompare(String(b.trade_date)))
+                if (rows.length >= 30 && fullOhlc(rows)) fetched = rows
+              }
+            } finally { clearTimeout(timer) }
+          }
+        } catch (e) { /* 取不到就用已有收盘价缓存 */ }
+      }
+    }
+    if (fetched) {
+      try {
+        mkdirSync(tdir, { recursive: true })
+        const pad2 = (n) => String(n).padStart(2, "0")
+        const d = new Date()
+        const stamp = "" + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate())
+        writeFileSync(tdir + "/daily_" + key + "_" + stamp + ".json", JSON.stringify({ code, source: "tracking-fill", rows: fetched }))
+      } catch (e) { /* 缓存写失败不影响本次 */ }
+      return fetched
+    }
+    return (packed.rows || own.rows || [])
+  }
   const marketRegime = async () => {
     const now = new Date()
     const at = now.toISOString()
@@ -6012,6 +6085,40 @@ function apply(ctx, config) {
           body.current = null
         }
         writeJson(res, 200, body)
+      },
+    },
+    {
+      // 跟踪复盘（v1.0.0）：把选股结论、后续走势、止损/止盈推演、我的实盘与下次参考串成闭环。
+      // 只读：读结论库、账本、档案、账本审计与日线；缺 OHLC 的日线自动补拉并写跟踪自有缓存。
+      kind: "exact",
+      path: "/dsh-invest/api/tracking-review",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "GET") { writeJson(res, 405, { error: "method not allowed" }); return }
+        try {
+          const conclusions = await readConclusionRecords()
+          const holdingsDoc = await readHoldingsDoc()
+          const wl = await readWatchlist()
+          const names = await readStockNames()
+          let auditRows = []
+          try {
+            const raw = await fsp.readFile(HOLDINGS_AUDIT, "utf8")
+            auditRows = raw.split(/\r?\n/).filter((l) => l.trim()).map((l) => { try { return JSON.parse(l) } catch (e) { return null } }).filter(Boolean)
+          } catch (e) { auditRows = [] }
+          const codeSet = new Set()
+          for (const c of conclusions) if (c && c.code) codeSet.add(String(c.code).toUpperCase())
+          for (const p of (Array.isArray(holdingsDoc.positions) ? holdingsDoc.positions : [])) if (p && p.code) codeSet.add(String(p.code).toUpperCase())
+          for (const it of (Array.isArray(wl.items) ? wl.items : [])) if (it && it.code && it.position && Number(it.position.shares) > 0) codeSet.add(String(it.code).toUpperCase())
+          for (const row of auditRows) for (const c of [...((row.diff && row.diff.added) || []), ...((row.diff && row.diff.removed) || []), ...((row.settlements || []).map((x) => x && x.code))]) if (c) codeSet.add(String(c).toUpperCase())
+          const codes = Array.from(codeSet)
+          const dailyByCode = {}
+          for (let i = 0; i < codes.length; i += 4) {
+            await Promise.all(codes.slice(i, i + 4).map(async (code) => { dailyByCode[code] = await readTrackingBars(code) }))
+          }
+          const indexDaily = await readCachedBars(BACKTEST_IDX_CODE)
+          const out = buildTrackingReview({ conclusions, holdingsDoc, watchlist: wl, auditRows, names, dailyByCode, indexDaily, now: new Date() })
+          writeJson(res, 200, out)
+        } catch (e) { writeJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) }) }
       },
     },
     {

@@ -157,10 +157,11 @@ test('无回测数据也先给行动提示与审计入口，不渲染空 KPI', {
   assert.doesNotMatch(loading, /尚无回测数据/)
 })
 
-test('刷新入口与首屏恢复：顶栏刷新和重新回测都拉齐四个数据源，刷新后直接停在判断质量页也会补拉', () => {
+test('刷新入口与首屏恢复：命中统计页签拉齐四个数据源，跟踪复盘页签只刷跟踪数据', () => {
   const main = fs.readFileSync(path.join(root, 'web', 'src', 'main.ts'), 'utf8')
-  assert.match(main, /if \(state\.view === 'backtest'\) jobs\.push\(loadBacktest\(true\), loadStrategyTrials\(true\), loadOpportunity\(true\)\)/, '顶栏刷新必须拉回测、影子交易、机会成本（loadBacktest 内带审计）')
+  assert.match(main, /if \(state\.view === 'backtest'\) \{\s*if \(state\.qualityTab === 'stats'\) jobs\.push\(loadBacktest\(true\), loadStrategyTrials\(true\), loadOpportunity\(true\)\);\s*else jobs\.push\(loadTracking\(true\)\);/, '顶栏刷新按当前页签拉数据：命中统计拉回测/影子交易/机会成本（loadBacktest 内带审计），跟踪复盘只刷跟踪接口')
   assert.match(main, /action === 'backtest-refresh'\) \{ void loadBacktest\(true\); void loadStrategyTrials\(true\); void loadOpportunity\(true\); \}/, '重新回测不能再漏掉影子交易')
-  assert.match(main, /if \(state\.view === 'backtest'\) \{ void loadBacktest\(false\); void loadStrategyTrials\(false\); void loadOpportunity\(false\); \}/, '直接刷新停在判断质量页时必须补拉四个数据源')
-  assert.match(main, /state\.view === 'backtest' \? \(state\.backtestError \|\| state\.auditError \|\| state\.strategyTrialsError \|\| state\.opportunityError\)/, '部分数据源失败时不能提示刷新成功')
+  assert.match(main, /if \(state\.view === 'backtest'\) \{\s*if \(state\.qualityTab === 'stats'\) \{ void loadBacktest\(false\); void loadStrategyTrials\(false\); void loadOpportunity\(false\); \}\s*else if \(!state\.tracking && !state\.trackingLoading\) void loadTracking\(false\);/, '直接刷新停在判断质量页时按页签补拉数据')
+  assert.match(main, /state\.view === 'backtest' \? \(state\.backtestError \|\| state\.auditError \|\| state\.strategyTrialsError \|\| state\.opportunityError \|\| state\.trackingError\)/, '部分数据源失败时不能提示刷新成功')
+  assert.match(main, /action === 'tracking-refresh'\) void loadTracking\(true\)/, '跟踪复盘页签有独立刷新入口')
 })
