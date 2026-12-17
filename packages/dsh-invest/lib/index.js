@@ -898,6 +898,9 @@ function apply(ctx, config) {
         confidence: cNum(b.confidence, 0, 1),
         target: (typeof b.target === "number" ? b.target : null),
         stop: (typeof b.stop === "number" ? b.stop : null),
+        // 技术依据（v1.1.2）：此前落库漏了这两个字段，档案同步拿不到依据，界面永远显示「待补」
+        target_basis: b.target_basis ? String(b.target_basis).slice(0, 160) : null,
+        stop_basis: b.stop_basis ? String(b.stop_basis).slice(0, 160) : null,
         buy_low: (typeof b.buy_low === "number" ? b.buy_low : null),
         buy_high: (typeof b.buy_high === "number" ? b.buy_high : null),
         thesis: String(b.thesis || "").slice(0, 200),
@@ -1286,12 +1289,15 @@ function apply(ctx, config) {
         }))
         deriveWatch(it)
         changed = true
-      } else if (it.state === "持有" && (stance === "持有" || stance === "减仓" || stance === "离场")) {
+      } else if (it.state === "持有" && (stance === "持有" || stance === "观察" || stance === "减仓" || stance === "离场")) {
         const pos = it.position
+        // 持有档案收到「观察」结论：语义是继续持有并观察（不追高、不加仓），按持有口径更新监控框架，
+        // 不能因为档位是持有就把个股快检的最新结论整个丢掉。
+        const holdStance = stance === "观察" ? "持有" : stance
         // 逐项记下价位的去向：被语义校验挡下的值不能算「已采用」，界面要能看出跳过了什么
         const outcomes = { target: "n/a", stop: "n/a" }
         // 止盈：仍只在「持有」时更新（减仓/离场结论里的 target 多为回踩位/减仓参考价）。
-        if (stance === "持有" && typeof b.target === "number") {
+        if (holdStance === "持有" && typeof b.target === "number") {
           const issue = positionLevelIssue(pos, "target", b.target)
           if (issue) {
             outcomes.target = "skipped"
@@ -1313,9 +1319,9 @@ function apply(ctx, config) {
           const curStop = wNum(pos.stop)
           const price = wNum(it.monitor && it.monitor.current_price)
           let skipReason = ""
-          if (stance !== "持有" && curStop !== null && b.stop <= curStop) {
+          if (holdStance !== "持有" && curStop !== null && b.stop <= curStop) {
             skipReason = "减仓/离场结论的止损（" + b.stop + "）不高于现值 " + curStop + "，只允许上移，不放宽"
-          } else if (stance !== "持有" && price !== null && b.stop > price * 0.97) {
+          } else if (holdStance !== "持有" && price !== null && b.stop > price * 0.97) {
             skipReason = "新止损 " + b.stop + " 距现价 " + price + " 不足 3%，容易被正常波动打掉"
           } else {
             skipReason = positionLevelIssue(pos, "stop", b.stop)
@@ -1351,6 +1357,9 @@ function apply(ctx, config) {
             addOutcome = "adopted"
             if (lo !== null) pos.add_low = lo
             if (hi !== null) pos.add_high = hi
+            // 档案「建仓线 / 理想买点」与「加仓区间」同源更新，避免旧买区还挂在界面上
+            it.watch.buy_low = pos.add_low
+            it.watch.buy_high = pos.add_high
           }
           changed = true
         }
@@ -1364,14 +1373,15 @@ function apply(ctx, config) {
           : outcomes.stop === "skipped"
             ? "止损上移未通过校验（见历史拒写）"
             : "本轮未给出可执行止损"
+        const mappedNote = holdStance !== stance ? ["持有档案收到观察结论，按持有口径更新监控框架"] : []
         setSync(Object.assign({}, syncBase, {
-          adoption: stance !== "持有" ? "research_only" : (dropped ? "partial" : "full"),
-          reasons: stance !== "持有"
+          adoption: holdStance !== "持有" ? "research_only" : (dropped ? "partial" : "full"),
+          reasons: holdStance !== "持有"
             ? ["减仓/离场结论的 target 多为回踩参考价，不改执行止盈；" + stopNote]
-            : (dropped ? ["部分价位已采用、部分未通过语义校验（逐项见下），未采用的值保持原值并记入历史拒写"] : []),
+            : (dropped ? ["部分价位已采用、部分未通过语义校验（逐项见下），未采用的值保持原值并记入历史拒写"] : mappedNote),
           fields: {
             plan: "n/a",
-            target: stance !== "持有" ? "n/a" : outcomes.target,
+            target: holdStance !== "持有" ? "n/a" : outcomes.target,
             stop: outcomes.stop,
             add_zone: addOutcome,
             invalidate_if: b.invalidate_if ? "adopted" : "n/a",
@@ -1380,7 +1390,7 @@ function apply(ctx, config) {
         deriveWatch(it)
         changed = true
       } else {
-        // 档案状态与结论立场没有对应的执行分支（如已移除、或持有档收到观察结论）：
+        // 档案状态与结论立场没有对应的执行分支（如已移除，或观察档收到持有/减仓结论）：
         // 不改任何字段，但要把「本轮没有进入执行规则」的原因留在档案里
         setSync(Object.assign({}, syncBase, {
           adoption: "none",
@@ -3024,7 +3034,7 @@ function apply(ctx, config) {
   // P2：一键任务模板（question 中 {code}/{input} 由网页传入）
   const TASK_TEMPLATES = [
     { id: "stock-review", name: "个股体检", description: "消息面 → 技术估值财务 → 综合决策", mode: "个股", roles: ["消息", "深度", "总判断"], preset: "inherit", needsCode: true, placeholder: "600519 或 600519.SH", question: "对 {code} 做深度体检：先取最新消息面，再做技术/估值/财务六维诊断，最后综合给出目标价、止损与失效条件。{input}" },
-    { id: "stock-quick", name: "个股快诊", description: "快速技术估值判断 + 一句话结论", mode: "个股", roles: ["深度", "总判断"], preset: "fast", needsCode: true, placeholder: "600519 或 600519.SH", question: "对 {code} 做快速诊断：用必要行情与关键指标给出300字内结论、支撑/压力位、风险回报比与失效条件；结论文字限制300字不包含图表，图表照常生成。{input}" },
+    { id: "stock-quick", name: "个股快诊", description: "快速技术估值判断 + 一句话结论", mode: "个股", roles: ["深度", "总判断"], preset: "fast", needsCode: true, placeholder: "600519 或 600519.SH", question: "对 {code} 做快速诊断：用必要行情与关键指标给出300字内结论、支撑/压力位、风险回报比与失效条件；结论文字限制300字不包含图表，图表照常生成。若该标的已持有（持仓账本或档案 state=持有）：stance 只能取 持有/减仓/离场，不得写 观察/看多（不追高、不加仓一律写 持有），并给出可写入持仓监控规则的 target/stop/target_basis/stop_basis/buy_low/buy_high/invalidate_if；若未持有，再用 观察/看多/拒绝。{input}" },
     // v0.77.0：对比页的「升级为深度对比」落到这里——快速对比（同口径事实表）之外，需要完整报告时的重型路径
     { id: "compare-deep", name: "深度对比", description: "两只票同口径深研 + 结论落档（从对比页升级）", mode: "个股", roles: ["消息", "深度", "总判断"], sequence: ["消息", "深度", "总判断"], preset: "inherit", needsCode: false, placeholder: "如 000823.SZ 002815.SZ", question: "对 {input} 中指定的两只标的做同口径深度对比（代码以用户输入为准，未给则先按账本与观察池里最接近的一对，并明确说明你选的是哪两只）：\n① 用 Tushare 取两票共同的最新交易日数据，统一同一 as-of、同一价格口径（不复权 daily）后再算：价格位置（距 250 日高回撤）、趋势动量（20/60 日相对上证超额）、资金（近 20 日主力净流入）、估值（PE_TTM/PB）、质量（ROE/净利同比/营收同比/毛利率/负债率）；两票数据日期不一致时要显式标注，禁止把不同日期的数字并排比较。\n② 结合持仓账本与现行纪律判断可执行性：单票权重上限 20%；赔率=(目标−现价)/(现价−生效止损)，<3:1 只观察；生效止损以标的档案 position.stop 为准、与最新结论不一致时要同时列出两个值。\n③ 逐只给目标价、止损、失效条件与赔率；再给「如果只能选一只买，选谁、先做什么、仓位多少」。\n④ 若两只都不满足条件，直接说「都不选」，不要为了给答案而凑。\n⑤ 末尾输出两行【结论结构化】JSON（code/stance/target/stop/thesis/invalidate_if），便于落档。\n输出 ≤1200 字，先结论后理由。{input}" },
     { id: "portfolio-review", name: "组合体检", description: "持仓消息风险 + 逐只诊断 + 调仓建议", mode: "总判断", roles: ["消息", "深度", "总判断"], preset: "inherit", needsCode: false, placeholder: "", question: "复盘当前持仓账本：先排查持仓相关风险消息，再逐只核对成本、趋势、估值与止损，最后给出持有/加仓/减仓/离场及调仓优先级，并明确与上次结论的差异。{input}" },
@@ -8334,8 +8344,8 @@ function apply(ctx, config) {
             return { stage: s.name, code: s.code, ok: true, elapsedMs: Date.now() - t0, route: routeLabel, text: full.slice(0, textMax), note, reasoning: String(both.reasoning).slice(0, 4000) }
           } catch (e) {
             lastErr = String(e).slice(0, 600)
-            // 路由类错误：换回继承宿主后再试一次（不重试同一条坏路由）
-            if (route && /UNKNOWN_PROVIDER|unknown provider|is not registered|UNSUPPORTED_REASONING_EFFORT|UNKNOWN_MODEL|INVALID_MODEL|INVALID_REASONING|not allowed/i.test(lastErr)) {
+            // 路由/上游配额类错误：换回继承宿主后再试一次（不重试同一条坏路由）
+            if (route && /UNKNOWN_PROVIDER|unknown provider|is not registered|UNSUPPORTED_REASONING_EFFORT|UNKNOWN_MODEL|INVALID_MODEL|INVALID_REASONING|not allowed|NO_ADAPTER|40203|429|RATE_LIMIT|exceeded_current_quota|credit balance|无权限|权限不足|超限|频率|quota|forbidden|unauthorized|unauthenticated/i.test(lastErr)) {
               routeNotes.push(s.name + "：运行时路由失败（" + String(e).slice(0, 120) + "），已降级继承宿主模型重试")
               route = null
               continue
@@ -8412,23 +8422,23 @@ function apply(ctx, config) {
       } catch (e) { /* 配置读取失败用默认 */ }
       const okOutputs = outputs.filter((o) => o.ok && o.text)
       if (summaryEnabled && okOutputs.length) {
-        try {
+        const rawForSummary = okOutputs.map((o) => "【" + o.stage + " 完整输出（" + String(o.text).length + " 字）】\n" + o.text).join("\n\n")
+        const gapStages = okOutputs.filter((o) => String(o.text).indexOf("⚠ 阶段输出不完整") === 0).map((o) => o.stage)
+        const summaryPrompt = [
+          "用户问题：" + question,
+          context ? "对话上下文：" + String(context).slice(0, 500) : "",
+          // 总结模型看不到各阶段的 prompt，纪律要在这里再带一次，否则「总结」最容易把纪律丢掉
+          buildDaoBlock(daoSummaryEntries, "总判断"),
+          "【各阶段输出（唯一依据）】",
+          rawForSummary,
+          gapStages.length ? "【输入缺口】以下阶段只交回了交接语、没有完整正文：" + gapStages.join("、") + "。请在正文里如实写明该阶段缺口，不要编造它的内容。" : "",
+          "请按你的角色设定做二次总结，直接输出最终报告 Markdown 正文。",
+          "【总结输出契约】① 直接输出最终报告 Markdown 正文；② 禁止「已把二次总结发给 lead」「已回报 lead」这类交接语与元叙述；③ 输入里没有的内容不补写。",
+        ].filter(Boolean).join("\n\n")
+        // 二次总结是最后一个调用：优先复用「总判断」路由，但该路由此时最容易遇到配额/限流，
+        // 失败必须回退继承宿主模型再试，不能把前面几十分钟的分析成果直接退回原文堆砌。
+        const summaryAttempt = async (route) => {
           setProgress({ stage: "报告二次总结", index: groups.length, total: groups.length, status: "summarizing", done: outputs.filter((o) => o.ok).map((o) => ({ stage: o.stage, ms: o.elapsedMs, route: o.route })) })
-          const rawForSummary = okOutputs.map((o) => "【" + o.stage + " 完整输出（" + String(o.text).length + " 字）】\n" + o.text).join("\n\n")
-          const gapStages = okOutputs.filter((o) => String(o.text).indexOf("⚠ 阶段输出不完整") === 0).map((o) => o.stage)
-          const summaryPrompt = [
-            "用户问题：" + question,
-            context ? "对话上下文：" + String(context).slice(0, 500) : "",
-            // 总结模型看不到各阶段的 prompt，纪律要在这里再带一次，否则「总结」最容易把纪律丢掉
-            buildDaoBlock(daoSummaryEntries, "总判断"),
-            "【各阶段输出（唯一依据）】",
-            rawForSummary,
-            gapStages.length ? "【输入缺口】以下阶段只交回了交接语、没有完整正文：" + gapStages.join("、") + "。请在正文里如实写明该阶段缺口，不要编造它的内容。" : "",
-            "请按你的角色设定做二次总结，直接输出最终报告 Markdown 正文。",
-            "【总结输出契约】① 直接输出最终报告 Markdown 正文；② 禁止「已把二次总结发给 lead」「已回报 lead」这类交接语与元叙述；③ 输入里没有的内容不补写。",
-          ].filter(Boolean).join("\n\n")
-          // 总结模型复用本次「总判断」路由（若有），否则继承宿主；不改变用户既有配置
-          const summaryRoute = chosenRoutes["总判断"] || null
           const run = await startStage(Object.assign({
             label: "报告二次总结",
             prompt: [{ type: "text", text: summaryPrompt }],
@@ -8436,35 +8446,56 @@ function apply(ctx, config) {
             signal: exec.signal,
             persona: P_SUMMARY,
             toolFilter: { deny: ["invest_run", "subagent_fork", "send_message", "interrupt_agent", "list_agents"] },
-          }, summaryRoute ? { agentOptions: summaryRoute } : {}))
+          }, route ? { agentOptions: route } : {}))
           const summaryT0 = Date.now()
-          const result = await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-              try { Promise.resolve(run.dispose ? run.dispose() : null).catch(() => {}) } catch (e) { /* ignore */ }
-              reject(new Error("二次总结超时（" + Math.round(summaryTimeoutMs / 60000) + " 分钟）"))
-            }, summaryTimeoutMs)
-            const beat = setInterval(() => {
-              try {
-                setProgress({
-                  stage: "报告二次总结（已运行 " + Math.round((Date.now() - summaryT0) / 1000) + " 秒）",
-                  index: groups.length,
-                  total: groups.length,
-                  status: "summarizing",
-                  elapsedMs: Date.now() - summaryT0,
-                  done: outputs.filter((o) => o.ok).map((o) => ({ stage: o.stage, ms: o.elapsedMs, route: o.route })),
-                })
-              } catch (e) { /* 进度写不进去不影响总结本身 */ }
-            }, 45000)
-            Promise.resolve(run.result).then((v) => { clearTimeout(timer); clearInterval(beat); resolve(v) }, (e) => { clearTimeout(timer); clearInterval(beat); reject(e) })
-          })
-          if (result && result.stopReason === "error") throw new Error("二次总结子代理失败（stopReason=error）")
-          const text = String(extractBoth(result).text || "").trim()
-          if (text.length < 80) throw new Error("二次总结输出过短（" + text.length + " 字）")
-          summaryText = text.slice(0, 12000)
-          summaryNote = "已二次总结（观点先行）｜ 总结模型：" + (summaryRoute ? formatRoute(summaryRoute) : "继承宿主")
-        } catch (e) {
-          summaryText = null
-          summaryNote = "二次总结未生效，已回退各阶段原文：" + String(e).slice(0, 160)
+          try {
+            const result = await new Promise((resolve, reject) => {
+              const timer = setTimeout(() => {
+                try { Promise.resolve(run.dispose ? run.dispose() : null).catch(() => {}) } catch (e) { /* ignore */ }
+                reject(new Error("二次总结超时（" + Math.round(summaryTimeoutMs / 60000) + " 分钟）"))
+              }, summaryTimeoutMs)
+              const beat = setInterval(() => {
+                try {
+                  setProgress({
+                    stage: "报告二次总结（已运行 " + Math.round((Date.now() - summaryT0) / 1000) + " 秒）",
+                    index: groups.length,
+                    total: groups.length,
+                    status: "summarizing",
+                    elapsedMs: Date.now() - summaryT0,
+                    done: outputs.filter((o) => o.ok).map((o) => ({ stage: o.stage, ms: o.elapsedMs, route: o.route })),
+                  })
+                } catch (e) { /* 进度写不进去不影响总结本身 */ }
+              }, 45000)
+              Promise.resolve(run.result).then((v) => { clearTimeout(timer); clearInterval(beat); resolve(v) }, (e) => { clearTimeout(timer); clearInterval(beat); reject(e) })
+            })
+            if (result && result.stopReason === "error") throw new Error("二次总结子代理失败（stopReason=error）" + (result.diagnostic ? "：" + String(result.diagnostic).slice(0, 200) : ""))
+            const text = String(extractBoth(result).text || "").trim()
+            if (text.length < 80) throw new Error("二次总结输出过短（" + text.length + " 字）")
+            return text.slice(0, 12000)
+          } finally {
+            try { Promise.resolve(run.dispose ? run.dispose() : null).catch(() => {}) } catch (e) { /* ignore */ }
+          }
+        }
+        const summaryRoute = chosenRoutes["总判断"] || null
+        const summaryAttempts = summaryRoute ? [summaryRoute, null] : [null]
+        const summaryErrors = []
+        for (let i = 0; i < summaryAttempts.length; i++) {
+          const route = summaryAttempts[i]
+          try {
+            summaryText = await summaryAttempt(route)
+            summaryNote = "已二次总结（观点先行）｜ 总结模型：" + (route ? formatRoute(route) : "继承宿主") + (i > 0 ? "（首选路由失败后已回退宿主模型）" : "")
+            summaryErrors.length = 0
+            break
+          } catch (e) {
+            summaryText = null
+            const msg = String(e && e.message ? e.message : e).slice(0, 300)
+            summaryErrors.push((route ? formatRoute(route) : "继承宿主") + "：" + msg)
+            // 超时不再换模型重跑，避免把整轮任务再拖一个超时周期
+            if (/二次总结超时/.test(msg)) break
+          }
+        }
+        if (!summaryText) {
+          summaryNote = "二次总结未生效，已回退各阶段原文：" + summaryErrors.join("；").slice(0, 360)
         }
       } else if (!summaryEnabled) {
         summaryNote = "二次总结已按配置关闭"

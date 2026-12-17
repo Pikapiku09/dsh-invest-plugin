@@ -295,3 +295,39 @@ test('复合立场兜底：target/stop 都合法时刷新失效条件与结论�
   assert.equal(it.watch.last_sync.adoption, 'research_only_composite')
   assert.equal(it.watch.last_sync.stance_raw, '持有/部分减仓')
 })
+
+test('持有档案收到个股快诊「观察」结论：按持有口径写入止盈/止损/加仓区/失效条件', async () => {
+  writeWatchlist([{
+    code: '003032.SZ', name: '传智教育', state: '持有',
+    watch: { buy_low: 9.05, buy_high: 9.22, ideal_buy: null, buy_qty: null, invalidate_if: '旧失效', thesis: '旧计划', stance: '观察', target: 10.64, stop: 8.75, created_at: null, last_conclusion_ts: '2026-12-15T01:51:21.689Z' },
+    position: { cost: 9.847, shares: 1900, stop: null, target: null, add_low: null, add_high: null, trim_line: null, trailing_stop: null },
+    monitor: { current_price: 9.69, refreshed_at: '2026-12-17T10:14:34+08:00', dist_buy_pct: null, dist_stop_pct: null, notify: true, last_signal_key: '', last_signal_at: null },
+  }])
+  resetConclusions()
+
+  stageOutputs.length = 0
+  stageOutputs.push('【结论结构化】{"code":"003032.SZ","stance":"观察","confidence":0.62,"target":10.64,"stop":8.75,"target_basis":"20日高10.64为主目标","stop_basis":"缺口回补线下方0.04元缓冲设8.75","buy_low":9.05,"buy_high":9.14,"invalidate_if":"收盘跌破8.79则观察作废并离场；收盘放量站上10.64重估","action_note":"不追高、不加仓；持仓9.14预警，收盘破8.79离场"}')
+  stageOutputs.push('（二次总结占位）')
+  await run({ mode: '个股', question: '对 003032.SZ 做快速诊断', roles: ['深度'] })
+
+  const it = findItem('003032.SZ')
+  assert.equal(it.position.target, 10.64, '持有档案的观察结论应写入执行止盈')
+  assert.equal(it.position.stop, 8.75, '合法止损应写入执行止损')
+  assert.equal(it.position.target_basis, '20日高10.64为主目标')
+  assert.equal(it.position.stop_basis, '缺口回补线下方0.04元缓冲设8.75')
+  assert.equal(it.position.add_low, 9.05, '加仓区间下沿应更新')
+  assert.equal(it.position.add_high, 9.14, '加仓区间上沿应更新')
+  assert.equal(it.watch.buy_low, 9.05, '建仓线应与最新结论同步')
+  assert.equal(it.watch.buy_high, 9.14, '建仓线应与最新结论同步')
+  assert.match(it.watch.invalidate_if, /收盘跌破8.79/)
+  assert.equal(it.watch.last_sync.adoption, 'full', '持有档案按持有口径完整采用')
+  assert.equal(it.watch.last_sync.fields.target, 'adopted')
+  assert.equal(it.watch.last_sync.fields.stop, 'adopted')
+  assert.equal(it.watch.last_sync.fields.add_zone, 'adopted')
+  assert.equal(it.watch.last_sync.fields.invalidate_if, 'adopted')
+  assert.ok(it.watch.last_sync.reasons.join('').includes('按持有口径更新监控框架'), '口径映射要留痕')
+  assert.notEqual(it.watch.last_conclusion_ts, '2026-12-15T01:51:21.689Z', '结论时间应刷新')
+  const line = readConclusions()[0]
+  assert.equal(line.target_basis, '20日高10.64为主目标', '技术依据必须落库，否则界面只能显示待补')
+  assert.equal(line.stop_basis, '缺口回补线下方0.04元缓冲设8.75')
+})
