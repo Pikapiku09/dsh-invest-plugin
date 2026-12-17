@@ -52,7 +52,7 @@ function hero(article: WechatArticle | null): string {
   const image = article?.images?.[0];
   if (!article || !image) return '';
   return `<figure class="wc-hero wc-hero-main"><a href="${escapeHtml(image.url)}" target="_blank" rel="noreferrer" title="点击看原图"><img src="${escapeHtml(image.url)}" alt="${escapeHtml(article.title)}" loading="eager" decoding="async"></a>
-    <figcaption><strong>${escapeHtml(article.title)}</strong><span>${escapeHtml(sourceName(article))} · ${escapeHtml(article.publishedAt)} · 点击图片看原图</span></figcaption>
+    <figcaption><span class="wc-hero-kicker">主预测图</span><strong>${escapeHtml(article.title)}</strong><span class="wc-hero-meta">${escapeHtml(sourceName(article))} · ${escapeHtml(article.publishedAt)} · 点击图片看原图</span></figcaption>
   </figure>`;
 }
 const TREND_STATUS_TEXT: Record<string, string> = { active: '已生效', inactive: '未形成确认', empty: '暂无合格信号', disabled: '趋势调整已停用' };
@@ -119,7 +119,7 @@ export function renderWechat(state: AppState): string {
     `<button class="button button-secondary" data-action="wechat-collect"${state.wechatCollecting ? ' disabled' : ''}>${icon('download', 15)}${state.wechatCollecting ? '采集中…' : '立即采集'}</button>`,
     `<button class="button button-ghost" data-action="refresh">${icon('refresh', 15)}刷新</button>`,
   ].join('');
-  const header = pageHeader('公众号日报', '最近五个真实预测期次：先读次日策略与收盘复盘，主预测原图与当期趋势并列验证；公开同源内容明确标注。', actions);
+  const header = pageHeader('公众号日报', '最近五个真实预测期次：主预测图优先展示，次日策略与收盘复盘随后，原文按需展开。', actions);
   const banner = statusBanner(res, state.wechatDailyError);
   const strip = issueStrip(state.wechatIndex, res?.date || '');
   const context = `<section class="wc-toolbar" aria-label="日报状态与期次">${banner}${strip}</section>`;
@@ -131,8 +131,9 @@ export function renderWechat(state: AppState): string {
   const legacy = !res.primaryPrediction ? `<div class="wc-banner">${icon('alert', 15)}这一天只有采集记录，没有可确认的主预测期次；以下仅展示原文。</div>` : '';
   const heroHtml = hero(res.primaryPrediction);
   const trendHtml = trendSection(res.trend);
-  const aside = heroHtml || trendHtml ? `<aside class="wc-aside" aria-label="主预测图与趋势验证">${heroHtml}${trendHtml}</aside>` : '';
+  const aside = trendHtml ? `<aside class="wc-aside" aria-label="当期趋势验证">${trendHtml}</aside>` : '';
   return wrap(header + context + running + legacy
+    + (heroHtml ? `<section class="wc-feature" aria-label="主预测图">${heroHtml}</section>` : '')
     + `<div class="wc-layout"><div class="wc-main">`
       + boardSection('forecast', '次日策略与预测', '主预测、徐小明操作策略与当期公开前瞻；不提供买卖指令。', res)
       + boardSection('review', '当日结构与收盘复盘', '全民操盘手复盘与徐小明当日公开技术分析。', res)

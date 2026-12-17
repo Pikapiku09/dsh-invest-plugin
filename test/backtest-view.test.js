@@ -91,7 +91,7 @@ test('样本不足 30 条：门槛同时出现在顶部徽标、命中率卡与�
   const html = renderBacktest(makeState({ backtest: makeData({ total: 18, matched: 12, overall: thin }) }))
   assert.match(html, /class="quality-pill is-warn">样本 12 条 · 不足 30 条，仅作记录/)
   assert.match(html, /12 条样本 · 95% 区间 32–80% · 不足 30 条，仅作记录/)
-  assert.match(html, /先看样本数：<\/strong>单桶少于 30 条只算记录、不算结论/)
+  assert.match(html, /样本优先：<\/strong>单桶少于 30 条仅作记录，不构成结论/)
   assert.match(html, /25 条 · 仅记录/, '分组表的小样本行也要直接标明仅记录')
 })
 

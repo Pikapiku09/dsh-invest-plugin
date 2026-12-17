@@ -36,6 +36,7 @@ import type { PreparedScreenshot } from './holdings';
 import { LEDGER_DEFAULT_COLUMNS } from './types';
 import { APP_VERSION } from './version';
 import { handbookIndexForView, renderHandbookPanel } from './handbook';
+import { markOnboardingDone, onboardingDone, onboardingStepsForView, renderOnboarding } from './onboarding';
 import { lastPromptedVersion, lastSeenVersion, markVersionPrompted, markVersionSeen, renderUpdateDialog, renderWhatsNew, shouldPromptUpdate, unseenReleases } from './whats-new';
 import { compareStockName } from './stock-index';
 import type { ConclusionRecord, CompareResponse, HoldingPosition, HoldingsImportInput, Job, LiveWatchResponse, ModelSettingsSaveInput, ReportRecord, SettlementRow, TaskTemplate, UpdateCheckResponse, WatchAlert, WorkbenchView, WatchlistUpdateInput, LedgerColKey, DaoRole } from './types';
@@ -1182,6 +1183,160 @@ function shiftHandbook(delta: number): void {
 function closeHandbook(): void {
   state.handbookIndex = null;
   renderHandbook();
+}
+
+let onboardingOpen = false;
+let onboardingStep = 0;
+let onboardingView = 'overview';
+
+function onboardingSteps() {
+  return onboardingStepsForView(onboardingView);
+}
+
+let onboardingFrame = 0;
+
+function onboardingTargetElement(): HTMLElement | null {
+  const step = onboardingSteps()[onboardingStep];
+  if (!step) return null;
+  for (const selector of step.targets) {
+    const el = document.querySelector<HTMLElement>(selector);
+    if (!el) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 8 || rect.height < 8) continue;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') continue;
+    return el;
+  }
+  return null;
+}
+
+/** 自动滚动到当前步骤对应区块：常规区块居中；高于可视区的区块贴顶（避开吸顶栏）。 */
+function scrollOnboardingTarget(): void {
+  const target = onboardingTargetElement();
+  if (!target) return;
+  const rect = target.getBoundingClientRect();
+  const vh = window.innerHeight;
+  const topbar = document.querySelector<HTMLElement>('.topbar');
+  const stickyBottom = topbar ? Math.max(0, topbar.getBoundingClientRect().bottom) : 0;
+  const topBound = stickyBottom + 18;
+  const bottomBound = vh - 18;
+  if (rect.top >= topBound && rect.bottom <= bottomBound) return;
+  const fits = rect.height <= bottomBound - topBound;
+  const offset = fits ? Math.max(topBound, (vh - rect.height) / 2) : topBound;
+  const top = Math.max(0, window.scrollY + rect.top - offset);
+  const smooth = !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  window.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+}
+
+/** 蒙层高亮当前步骤的目标区块，提示卡避开目标置于空位；目标不可见时回退为全屏遮罩居中。 */
+function positionOnboarding(): void {
+  const layer = document.querySelector<HTMLElement>('.onboarding-layer');
+  if (!layer) return;
+  const spot = layer.querySelector<HTMLElement>('.onboarding-spot');
+  const card = layer.querySelector<HTMLElement>('.onboarding-card');
+  if (!spot || !card) return;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const margin = 16;
+  const pad = 6;
+  const cw = card.offsetWidth;
+  const ch = card.offsetHeight;
+  const centerLeft = Math.max(margin, Math.round((vw - cw) / 2));
+  const centerTop = Math.max(margin, Math.round((vh - ch) / 2));
+  const target = onboardingTargetElement();
+  const rect = target ? target.getBoundingClientRect() : null;
+  if (!rect || rect.width < 8 || rect.height < 8) {
+    layer.classList.add('is-blind');
+    spot.style.display = 'none';
+    card.style.left = `${centerLeft}px`;
+    card.style.top = `${centerTop}px`;
+    return;
+  }
+  layer.classList.remove('is-blind');
+  spot.style.display = 'block';
+  const sx = Math.max(margin, rect.left - pad);
+  const sy = Math.max(margin, rect.top - pad);
+  spot.style.left = `${sx}px`;
+  spot.style.top = `${sy}px`;
+  spot.style.width = `${Math.max(0, Math.min(vw - margin - sx, rect.right + pad - sx))}px`;
+  spot.style.height = `${Math.max(0, Math.min(vh - margin - sy, rect.bottom + pad - sy))}px`;
+  const clampX = (v: number): number => Math.min(Math.max(margin, v), Math.max(margin, vw - cw - margin));
+  const clampY = (v: number): number => Math.min(Math.max(margin, v), Math.max(margin, vh - ch - margin));
+  const gap = 14;
+  let left = centerLeft;
+  let top = centerTop;
+  if (rect.bottom + gap + ch <= vh - margin) {
+    left = clampX(rect.left + (rect.width - cw) / 2);
+    top = clampY(rect.bottom + gap);
+  } else if (rect.top - gap - ch >= margin) {
+    left = clampX(rect.left + (rect.width - cw) / 2);
+    top = clampY(rect.top - gap - ch);
+  } else if (rect.right + gap + cw <= vw - margin) {
+    left = clampX(rect.right + gap);
+    top = clampY(rect.top + (rect.height - ch) / 2);
+  } else if (rect.left - gap - cw >= margin) {
+    left = clampX(rect.left - gap - cw);
+    top = clampY(rect.top + (rect.height - ch) / 2);
+  }
+  card.style.left = `${left}px`;
+  card.style.top = `${top}px`;
+}
+
+function scheduleOnboardingPosition(): void {
+  if (!onboardingOpen || onboardingFrame) return;
+  onboardingFrame = requestAnimationFrame(() => {
+    onboardingFrame = 0;
+    if (onboardingOpen) positionOnboarding();
+  });
+}
+
+function renderOnboardingModal(): void {
+  const root = modalRoot('onboardingRoot');
+  if (!onboardingOpen) { root.innerHTML = ''; return; }
+  root.innerHTML = renderOnboarding(onboardingView, onboardingStep);
+  positionOnboarding();
+  requestAnimationFrame(() => {
+    if (!onboardingOpen) return;
+    scrollOnboardingTarget();
+    positionOnboarding();
+    root.querySelector<HTMLElement>('[data-action="onboarding-next"]')?.focus({ preventScroll: true });
+  });
+}
+
+function startOnboarding(): void {
+  if (onboardingOpen) return;
+  onboardingOpen = true;
+  onboardingView = state.view;
+  onboardingStep = 0;
+  const shell = document.querySelector<HTMLElement>('.app-shell');
+  if (shell) shell.inert = true;
+  renderOnboardingModal();
+}
+
+function finishOnboarding(): void {
+  if (!onboardingOpen) return;
+  onboardingOpen = false;
+  markOnboardingDone();
+  const root = document.getElementById('onboardingRoot');
+  if (root) root.innerHTML = '';
+  const shell = document.querySelector<HTMLElement>('.app-shell');
+  if (shell) shell.inert = false;
+  openHandbook();
+  requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-modal="handbook"] .whatsnew-x')?.focus({ preventScroll: true }));
+}
+
+function shiftOnboarding(delta: number): void {
+  if (!onboardingOpen) return;
+  const next = onboardingStep + delta;
+  if (next < 0) return;
+  if (next >= onboardingSteps().length) { finishOnboarding(); return; }
+  onboardingStep = next;
+  renderOnboardingModal();
+}
+
+function maybeStartOnboarding(): void {
+  if (onboardingDone() || onboardingOpen) return;
+  startOnboarding();
 }
 
 function modalRoot(id: string): HTMLElement {
@@ -3844,10 +3999,14 @@ document.addEventListener('click', (event) => {
     else if (action === 'ask-copy') void copyAskTurn(Number(target.dataset.turn));
     else if (action === 'ask-edit') editAskTurn(Number(target.dataset.turn));
     else if (action === 'chart-lightbox-close') closeChartLightbox();
-    else if (action === 'handbook-open') openHandbook();
+    else if (action === 'handbook-open') startOnboarding();
     else if (action === 'handbook-close') closeHandbook();
     else if (action === 'handbook-prev') shiftHandbook(-1);
     else if (action === 'handbook-next') shiftHandbook(1);
+    else if (action === 'onboarding-start') { closeHandbook(); startOnboarding(); }
+    else if (action === 'onboarding-prev') shiftOnboarding(-1);
+    else if (action === 'onboarding-next') shiftOnboarding(1);
+    else if (action === 'onboarding-skip') finishOnboarding();
   else if (action === 'check-update') void runUpdateCheck();
   else if (action === 'update-close') closeUpdateDialog();
   else if (action === 'update-later') closeUpdateDialog();
@@ -4422,6 +4581,32 @@ document.addEventListener('keydown', (event) => {
 }, true);
 
 document.addEventListener('keydown', (event) => {
+  if (document.querySelector('.onboarding-layer')) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      finishOnboarding();
+      return;
+    }
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      shiftOnboarding(event.key === 'ArrowRight' ? 1 : -1);
+      return;
+    }
+    if (event.key === 'Tab') {
+      const buttons = Array.from(document.querySelectorAll<HTMLElement>('.onboarding-layer button:not([disabled])'));
+      if (!buttons.length) return;
+      if (event.shiftKey && document.activeElement === buttons[0]) {
+        event.preventDefault();
+        buttons[buttons.length - 1].focus();
+      } else if (!event.shiftKey && document.activeElement === buttons[buttons.length - 1]) {
+        event.preventDefault();
+        buttons[0].focus();
+      }
+    }
+    return;
+  }
   // 图表放大层是全屏模态：Esc / Tab 都先在这里处理，别让同一按键接着关掉底下的阅读器
   if (document.querySelector('.chart-lightbox')) {
     if (event.key === 'Escape') {
@@ -4571,6 +4756,8 @@ window.addEventListener('scroll', (event) => {
   }
   syncBackToTop();
 }, { passive: true });
+window.addEventListener('scroll', () => { if (onboardingOpen) scheduleOnboardingPosition(); }, { passive: true });
+window.addEventListener('resize', () => { if (onboardingOpen) { scrollOnboardingTarget(); positionOnboarding(); } });
 syncBackToTop();
 
 hydrateStaticIcons();
@@ -4585,6 +4772,7 @@ state.lastRefreshAt = readLastRefreshAt();
   if (saved && (views as string[]).includes(saved)) state.view = saved as WorkbenchView;
 })();
 render();
+maybeStartOnboarding();
 if (state.view === 'dao' && !state.daoStats && !state.daoLoading) void loadDao();
 // 刷新后直接停在一键任务页时走不到 navigate()，模板需要在这里补拉，否则只剩「暂无可用模板」
 if (state.view === 'tasks' && !state.templates.length && !state.templatesLoading) void loadTemplates();

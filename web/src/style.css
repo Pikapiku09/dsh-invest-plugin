@@ -1060,13 +1060,21 @@ button.code-tag:hover { border-color: #5274a7; color: #b4cef6; }
 .swing-table .pos { color: var(--red); }
 .swing-table .neg { color: var(--green); }
 
-/* 使用说明面板（v0.72.0） */
-.handbook-card { max-width: 620px; }
-.handbook-para { margin: 0 0 14px; line-height: 1.95; font-size: 13.5px; color: var(--text); text-align: justify; }
-.handbook-para:first-child { font-weight: 600; }
-.handbook-para:last-of-type { margin-bottom: 10px; }
-.handbook-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
-.handbook-count { font-size: 12px; color: var(--muted); }
+/* 使用说明面板：功能名称 + 简要说明清单 */
+.handbook-card { max-width: 560px; }
+.handbook-body { padding-top: 14px; }
+.handbook-lead { margin: 0 0 12px; color: var(--text); font-size: 14.5px; font-weight: 600; line-height: 1.7; }
+.handbook-functions { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.handbook-functions li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 4px 12px; align-items: start; padding-bottom: 10px; border-bottom: 1px solid var(--line-soft); }
+.handbook-functions li:last-child { padding-bottom: 0; border-bottom: 0; }
+.handbook-functions strong { color: var(--text); font-size: 13px; font-weight: 650; line-height: 1.7; }
+.handbook-functions span { color: var(--text-2); font-size: 13px; line-height: 1.7; }
+.handbook-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.handbook-count { font-size: 12px; color: var(--text-2); }
+.handbook-replay-row { display: flex; justify-content: center; margin-top: 10px; }
+.handbook-replay { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
+.handbook-replay:hover { background: var(--accent-soft); }
+.handbook-replay:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 
 /* 知识库用户消息的复制 / 修改（v0.73.0） */

@@ -109,29 +109,29 @@ test('跟踪复盘：市场状态、筛选计数、跟踪池与未覆盖标的�
   assert.match(html, /市场状态 · 上证指数/)
   assert.match(html, /tr-market-regime">上行</)
   assert.match(html, /20 日涨跌 <b class="value-up">\+0\.83%<\/b>/)
-  assert.match(html, /我买过的<span>1<\/span>/)
-  assert.match(html, /没买的<span>1<\/span>/)
+  assert.match(html, /买过<span>1<\/span>/)
+  assert.match(html, /未买<span>1<\/span>/)
   assert.match(html, /data-field="tracking-stock-600118\.SH"/)
   assert.match(html, /data-field="tracking-stock-588710\.SH"/)
   assert.ok(!html.includes('<script>alert(1)</script>'), '结论论据必须转义')
   assert.ok(!html.includes('中国卫星<b>'), '股票名必须转义')
-  assert.match(html, /AI 从未覆盖这只标的/)
+  assert.match(html, /结论库无此标的记录/)
   assert.match(html, /结论时间线（最近 1 条）/)
   assert.match(html, /入选以来/)
 })
 
 test('退出复盘：KPI、市况分组、规则对比、小样本提示与存入悟道按钮', { skip }, () => {
   const html = renderTrackingView(makeState())
-  assert.match(html, /已到期做多信号<\/span><strong>43<\/strong>/)
+  assert.match(html, /已到期多头信号<\/span><strong>43<\/strong>/)
   assert.match(html, /先触止损<\/span><strong>30<\/strong>/)
-  assert.match(html, /止损后被洗出<\/span><strong>13\/30<\/strong>/)
+  assert.match(html, /止损后收回<\/span><strong>13\/30<\/strong>/)
   assert.match(html, /固定止损 -8%/)
   assert.match(html, /11\/25（44%）/)
   assert.match(html, /到目标价止盈，否则 20 日到期/)
   assert.match(html, /不足 30 条，仅作记录/)
   assert.match(html, /<strong>上行<\/strong> <em class="tr-thin">仅记录<\/em>/)
   assert.match(html, /data-action="save-review-note"/)
-  assert.match(html, /把复盘结论存入悟道/)
+  assert.match(html, /保存复盘至悟道/)
 })
 
 test('我的实盘：持仓事实提示 + 卖出标「按现价估算」与卖出后走势', { skip }, () => {
@@ -141,7 +141,7 @@ test('我的实盘：持仓事实提示 + 卖出标「按现价估算」与卖�
   assert.match(html, /按现价估算/)
   assert.match(html, /成交价录入|估算已实现/)
   assert.match(html, /-7\.07%/)
-  assert.match(html, /账本全部移除记录（1 次）/)
+  assert.match(html, /全部移除记录（1 次）/)
 })
 
 test('下次计划、口径限制与保存中禁用态', { skip }, () => {
@@ -159,7 +159,7 @@ test('错误态：无数据提示重试；刷新失败保留旧数据并显示�
   assert.match(noData, /跟踪复盘读取失败/)
   assert.match(noData, /data-action="tracking-refresh">[^<]*<svg/)
   const stale = renderTrackingView(makeState({ trackingError: '请求超时' }))
-  assert.match(stale, /本次刷新失败：请求超时；下面仍显示上一次成功读取的结果/)
+  assert.match(stale, /刷新失败：请求超时；以下为上次成功读取的数据/)
   assert.match(stale, /data-field="tracking-stock-600118\.SH"/)
 })
 
@@ -183,12 +183,13 @@ test('跟踪复盘：现价显示实时行情时间与来源，取不到实时�
   assert.match(html2, /现价 <b>48\.91<\/b><small>2026-12-15 · 收盘<\/small>/)
 })
 
-test('跟踪池默认收起并可展开：摘要给数量与状态，页内导航可直达退出复盘/实盘/计划', { skip }, () => {
+test('跟踪池为卡片栏、默认收起并可展开：概览指标给数量与状态，页内导航可直达退出复盘/实盘/计划', { skip }, () => {
   const html = renderTrackingView(makeState())
+  assert.match(html, /<section class="panel tr-section tr-pool-section">/)
   assert.match(html, /<details class="tr-pool-fold" data-field="tracking-pool">/)
   assert.ok(!/data-field="tracking-pool"[^>]*open/.test(html), '跟踪池默认收起，不再把后面的内容顶到很下面')
-  assert.match(html, /共 2 只（我买过的 1 只）· 持有中 1 · 观察中 1 · 已卖出 0 · 已过期 0/)
-  assert.match(html, /展开 2 只完整名单/)
+  assert.match(html, /<div class="tr-pool-stats" aria-label="跟踪池概览"><span class="tr-stat"><b>2<\/b><small>全部<\/small><\/span><span class="tr-stat"><b>1<\/b><small>买过<\/small><\/span><span class="tr-stat"><b>1<\/b><small>持有中<\/small><\/span><span class="tr-stat"><b>1<\/b><small>观察中<\/small><\/span><span class="tr-stat"><b>0<\/b><small>已卖出<\/small><\/span><span class="tr-stat"><b>0<\/b><small>已过期<\/small><\/span><\/div>/)
+  assert.match(html, /展开名单（2）/)
   assert.match(html, /收起名单/)
   assert.match(html, /id="tr-pool-body"/)
   assert.match(html, /data-action="scroll-to" data-target="tr-pool-body">跟踪池<b>2<\/b>/)

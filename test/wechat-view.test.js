@@ -1,4 +1,4 @@
-// 公众号日报页（v0.98.0）：总结先读、主图与趋势在右轨，状态色改走主题变量
+// 公众号日报页：预测大图置顶为主内容，策略与复盘在左栏、趋势在右轨；状态色改走主题变量
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -65,13 +65,14 @@ function makeState(over = {}) {
   }
 }
 
-test('两栏结构：次日预测与收盘复盘在主栏先读，主图与趋势在右轨，公开补充和模型设置在后', { skip }, () => {
+test('主图作为首屏主内容全宽置顶，其后为策略复盘主栏与趋势右轨，公开补充和模型设置在后', { skip }, () => {
   const html = renderWechat(makeState())
   assert.match(html, /^<div class="wechat-page">/)
   const at = (s) => html.indexOf(s)
-  const order = ['class="wc-toolbar"', 'class="wc-layout"', 'class="wc-main"', 'wc-board-forecast', 'wc-board-review', 'class="wc-aside"', 'wc-hero-main', 'wc-trend panel', 'class="wc-supplements panel"', 'class="wc-model-footer panel"']
+  const order = ['class="wc-toolbar"', 'class="wc-feature"', 'wc-hero-main', 'class="wc-layout"', 'class="wc-main"', 'wc-board-forecast', 'wc-board-review', 'class="wc-aside"', 'wc-trend panel', 'class="wc-supplements panel"', 'class="wc-model-footer panel"']
   for (const s of order) assert.ok(at(s) >= 0, `缺少 ${s}`)
   for (let i = 1; i < order.length; i++) assert.ok(at(order[i - 1]) < at(order[i]), `${order[i - 1]} 应在 ${order[i]} 之前`)
+  assert.match(html, /<span class="wc-hero-kicker">主预测图<\/span>/)
   assert.match(html, /缩量震荡尚未结束/)
   assert.match(html, /结构机会仍在，但节奏放慢/)
   assert.match(html, /两位作者同向且行情确认/)
@@ -133,6 +134,8 @@ test('状态色与字号改走主题变量，不再用固定浅色文字压在�
   assert.match(block, /\.wechat-page \.wc-trend-off\s*\{[^}]*opacity:\s*1/s, '未加权信号不能靠降低透明度区分')
   assert.match(block, /\.wechat-page \.wc-main:only-child\s*\{\s*grid-column:\s*1 \/ -1/, '没有右轨时主栏要铺满')
   assert.match(block, /\.wechat-page \.wc-aside > :only-child\s*\{\s*grid-column:\s*1 \/ -1/, '右轨只剩一块时要跨列')
+  assert.match(block, /\.wechat-page \.wc-hero-main img\s*\{[^}]*width:\s*100%[^}]*height:\s*auto/s, '主预测图全宽按原比例展示，不再塞进固定高度的小框')
+  assert.doesNotMatch(block, /\.wc-hero-main > a\s*\{[^}]*height:\s*(250|210)px/s, '主图容器不能写死矮高度')
 })
 
 test('总结状态绑定当前期：别的期在生成时不显示正在生成；模型保存中禁用选择与重生成', { skip }, () => {

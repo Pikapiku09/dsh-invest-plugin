@@ -39,7 +39,7 @@ function qualityCard(label: string, value: string, hint: string, iconName: strin
 function sampleNote(overall: BacktestSummary | null): string {
   if (!overall) return '暂无可评估样本';
   const n = overall.hits5;
-  if (!n) return '还没有走完 5 个交易日的样本';
+  if (!n) return '暂无已满 5 个交易日的样本';
   const ci = ciText(overall.rate5CI);
   const base = ci ? `${n} 条样本 · ${ci}` : `${n} 条样本`;
   return n < THIN_SAMPLE ? `${base} · 不足 ${THIN_SAMPLE} 条，仅作记录` : base;
@@ -56,11 +56,11 @@ function summaryCards(overall: BacktestSummary | null, matched: number, total: n
   const exp = overall && typeof overall.expectancy === 'number' ? overall.expectancy : null;
   const winLoss = overall && typeof overall.avgWin === 'number' && typeof overall.avgLoss === 'number'
     ? `平均盈利 ${pct(overall.avgWin)} / 平均亏损 ${pct(-Math.abs(overall.avgLoss))}`
-    : '样本不足，暂不能计算盈亏比';
+    : '样本不足，暂无法计算盈亏比';
   return `<div class="stats-grid quality-kpis">
     ${qualityCard('5 日命中率', rate(rate5), sampleNote(overall), 'chart', rate5 === null ? '' : rate5 >= 50 ? 'accent-mint' : 'accent-amber')}
     ${qualityCard('盈亏比', pl === null ? '—' : pl.toFixed(2), winLoss, 'runs', pl === null ? '' : pl > 1 ? 'accent-mint' : 'accent-amber')}
-    ${qualityCard('单笔期望', pct(exp), exp === null ? '样本不足，暂不能计算期望' : '胜率×平均盈利 − 败率×平均亏损；>0 才有正向期望', 'arrow', exp === null ? '' : exp > 0 ? 'accent-mint' : 'accent-amber')}
+    ${qualityCard('单笔期望', pct(exp), exp === null ? '样本不足，暂无法计算期望' : '胜率×平均盈利 − 败率×平均亏损；大于 0 方为正向期望', 'arrow', exp === null ? '' : exp > 0 ? 'accent-mint' : 'accent-amber')}
     ${qualityCard('可回测结论', String(matched), `共 ${overall ? overall.samples : total} 条结论有日线覆盖`, 'database')}
   </div>`;
 }
@@ -68,9 +68,9 @@ function summaryCards(overall: BacktestSummary | null, matched: number, total: n
 function samplePill(overall: BacktestSummary | null): string {
   if (!overall) return '<span class="quality-pill">暂无可评估样本</span>';
   const n = overall.hits5;
-  if (!n) return '<span class="quality-pill">暂无到期样本，先积累记录</span>';
+  if (!n) return '<span class="quality-pill">暂无到期样本</span>';
   if (n < THIN_SAMPLE) return `<span class="quality-pill is-warn">样本 ${n} 条 · 不足 ${THIN_SAMPLE} 条，仅作记录</span>`;
-  return `<span class="quality-pill">样本 ${n} 条 · 按历史样本解读，不预示未来</span>`;
+  return `<span class="quality-pill">样本 ${n} 条 · 基于历史数据，不预示未来</span>`;
 }
 
 // ===== 数据来源与完整性（折叠，放在结论之后） =====
@@ -84,7 +84,7 @@ function auditPanel(state: AppState): string {
     ? `近 ${audit.runs.recentWindowDays} 天覆盖 ${rate(audit.runs.recentCoverage)} · 结论 ${audit.conclusions.total} 条 · 未进库 ${audit.missing.length} 条${staleAudit ? ' · 刷新失败，显示上次结果' : ''}`
     : state.auditLoading ? '正在读取采集审计…' : state.auditError ? '采集审计读取失败' : '展开查看';
   const head = `<summary>
-    <span class="quality-fold-title">${icon('database', 16)}<strong>数据从哪来 · 有没有漏</strong><span>采集口径、覆盖率与未进库原因</span></span>
+    <span class="quality-fold-title">${icon('database', 16)}<strong>数据来源与完整性</strong><span>采集口径、覆盖率与未进库原因</span></span>
     <span class="quality-fold-meta${staleAudit ? ' is-error' : ''}">${escapeHtml(line)}</span>
   </summary>`;
   if (state.auditLoading && !audit) return `<details class="panel quality-fold quality-audit" data-field="quality-audit" data-quality-fold="audit">${head}<div class="quality-fold-body">${loadingBlock('正在审计采集链路')}</div></details>`;
@@ -123,12 +123,12 @@ function auditPanel(state: AppState): string {
   const lineage = `<div class="inline-note">${icon('file', 15)}<span><strong>采集口径</strong>：${escapeHtml(audit.lineage.source)}。<br>
     <strong>回测口径</strong>：${escapeHtml(audit.lineage.window)}。<br>
     <strong>边界</strong>：${escapeHtml(audit.lineage.note)}<br>
-    <strong>共享</strong>：「导出数据」生成单文件 jsonl——只含结构化结论（含提问与模型论据，不含持仓账本与凭证），发给装了同款插件的朋友，对方「导入数据」即可合并，按运行+标的自动去重，重复导入无副作用。</span></div>`;
+    <strong>共享</strong>：「导出数据」生成单文件 jsonl，仅含结构化结论（含提问与模型论据，不含持仓账本与凭证）；对方「导入数据」即可合并，按运行 + 标的自动去重，重复导入无副作用。</span></div>`;
   const instance = `<div class="quality-instance-row">${icon('user', 15)}<strong>本机标识</strong>
     <input type="text" class="quality-instance-input" data-instance-name value="${escapeHtml(local?.name || '')}" placeholder="如：小李的电脑" aria-label="本机标识">
     <span>多人共享数据时用来区分来源（改完回车生效；实例号 ${escapeHtml((local?.id || '').slice(0, 8))}）</span>
   </div>`;
-  const recovered = r.recovered ? `<div class="inline-warning">${icon('alert', 15)}另有 ${r.recovered} 条「报告回填」记录（早期版本未写运行日志时按报告补的），它们当时没有结构化结论，已从覆盖率分母中剔除，不算遗漏。</div>` : '';
+  const recovered = r.recovered ? `<div class="inline-warning">${icon('alert', 15)}另有 ${r.recovered} 条「报告回填」记录（早期版本未写运行日志时按报告补录），当时无结构化结论，已从覆盖率分母中剔除，不计为遗漏。</div>` : '';
   const stale = state.auditError ? `<div class="inline-warning">${icon('alert', 15)}审计刷新失败：${escapeHtml(state.auditError)}（当前展示上一次结果）</div>` : '';
   const modes = `<div class="quality-table-block">
     <h3 class="quality-subhead">按任务模式看采集</h3>
@@ -159,7 +159,7 @@ function executionPanel(audit: ConclusionAuditResponse | null): string {
   return `<div class="quality-execution">
     <div class="quality-execution-head"><div><h3>执行率对账</h3><p>${escapeHtml(ex.note || '')}</p></div><span class="record-count">账本 ${ex.positions} 只 · 与建议匹配 ${ex.matched} 只</span></div>
     ${rows ? `<div class="table-scroll" tabindex="0" role="region" aria-label="执行率对账"><table class="data-table"><thead><tr><th>标的</th><th>最新结论</th><th>差异</th><th>结论时间</th></tr></thead><tbody>${rows}</tbody></table></div>${scrollHint()}`
-      : `<p class="quality-note">${icon('check', 15)}<span>每只标的最新结论与当前持仓一致，没有发现未执行项。</span></p>`}
+      : `<p class="quality-note">${icon('check', 15)}<span>各标的最新结论与当前持仓一致，未发现未执行项。</span></p>`}
   </div>`;
 }
 
@@ -192,28 +192,28 @@ function groupTableHtml(title: string, meta: string, groups: BacktestGroup[], fi
       </table>
     </div>
     ${scrollHint()}
-    <div class="quality-note">${icon('alert', 15)}<span>单桶少于 ${THIN_SAMPLE} 条只算记录、不算结论（样本数旁标「仅记录」）。同一周内的结论共享同一段行情，不是独立样本；命中率高于 50% 但盈亏比小于 1，仍然会亏钱。</span></div>`;
+    <div class="quality-note">${icon('alert', 15)}<span>单桶少于 ${THIN_SAMPLE} 条仅作记录，不构成结论（样本数旁标「仅记录」）。同一周内结论共享同一段行情，不构成独立样本；命中率高于 50% 但盈亏比低于 1 时，预期收益仍可能为负。</span></div>`;
 }
 
 function groupsPanel(state: AppState, data: NonNullable<AppState['backtest']>): string {
   const confGroups = data.byConfidence || [];
   const confMeta = (data.confidenceCoverage || 0) > 0
-    ? `其中 ${data.confidenceCoverage} 条带置信度（v0.45.0 起才有）；回答「它说很有把握时是不是真的更准」`
-    : '暂无置信度数据：历史结论没有该字段，从 v0.45.0 起的新结论才会带上';
+    ? `含置信度结论 ${data.confidenceCoverage} 条（v0.45.0 起），用于检验高置信度是否对应更高命中率`
+    : '暂无置信度数据：历史结论无该字段，v0.45.0 起的新结论才有';
   const all: QualityDim[] = [
-    { key: 'stage', label: '角色', groups: data.byStage || [], title: '按角色', meta: '谁给的结论更靠谱；样本量小的别急着下判断', firstCol: '角色' },
-    { key: 'regime', label: '市场状态', groups: data.byRegime || [], title: '按市场状态', meta: '同一周内的结论共享同一段行情——不是独立样本；跨市况对比才回答「它什么时候可信」', firstCol: '市场状态' },
+    { key: 'stage', label: '角色', groups: data.byStage || [], title: '按角色', meta: '各角色的命中表现；小样本不宜据此下结论', firstCol: '角色' },
+    { key: 'regime', label: '市场状态', groups: data.byRegime || [], title: '按市场状态', meta: '同一周内结论共享行情，不构成独立样本；跨市况对比可判断适用环境', firstCol: '市场状态' },
     { key: 'confidence', label: '置信度', groups: confGroups, title: '按置信度', meta: confMeta, firstCol: '置信度' },
-    { key: 'stance', label: '立场', groups: data.byStance || [], title: '按立场', meta: '观察类样本最多但不计命中率，可看它们的后续走势', firstCol: '立场' },
-    { key: 'month', label: '月份', groups: data.byMonth || [], title: '按月份', meta: '同一个月内市场环境相近，命中率会同步漂移', firstCol: '月份' },
-    { key: 'instance', label: '来源', groups: data.byInstance || [], title: '按来源', meta: '多人共享数据时区分「谁的判断」——本机标识可在数据来源里修改；同一实例的结论才可比', firstCol: '来源' },
+    { key: 'stance', label: '立场', groups: data.byStance || [], title: '按立场', meta: '观察类样本不计入命中率，仅展示后续走势', firstCol: '立场' },
+    { key: 'month', label: '月份', groups: data.byMonth || [], title: '按月份', meta: '同月市场环境相近，命中率易同步漂移', firstCol: '月份' },
+    { key: 'instance', label: '来源', groups: data.byInstance || [], title: '按来源', meta: '多人共享数据时区分来源；本机标识可在数据来源中修改，同一实例的结论方可比较', firstCol: '来源' },
   ];
   const dims = all.filter((d) => d.groups.length > 0);
   if (!dims.length) return '';
   const active = dims.find((d) => d.key === state.qualityDim) || dims[0];
   const tabs = dims.map((d) => `<button type="button" role="tab" class="quality-dim-tab${d.key === active.key ? ' active' : ''}" aria-selected="${d.key === active.key}" data-action="backtest-dim" data-dim="${d.key}">${escapeHtml(d.label)}</button>`).join('');
   return `<section class="panel quality-groups">
-    ${sectionHeading('分组切面', '同一批结论换几个角度切；先看样本数，再读命中率，最后看盈亏比与平均超额。')}
+    ${sectionHeading('分组切面', '按维度分组对比；依次关注样本数、命中率、盈亏比与平均超额。')}
     <div class="quality-dim-tabs" role="tablist" aria-label="分组维度">${tabs}</div>
     <div class="quality-group-panel" id="qualityDimPanel" role="tabpanel" aria-label="${escapeHtml(active.title)}">
       ${groupTableHtml(active.title, active.meta, active.groups, active.firstCol)}
@@ -267,7 +267,7 @@ function secondarySummary(state: AppState): string {
   if (typeof port === 'number' && Number.isFinite(port)) bits.push(`撮合模拟 ${port > 0 ? '+' : ''}${(port * 100).toFixed(2)}%`);
   const total = state.opportunity?.summary?.total;
   if (typeof total === 'number' && total > 0) bits.push(`观察机会成本 ${total} 条`);
-  return bits.length ? bits.join(' · ') : '把结论当成真实买卖做一遍：影子交易、撮合模拟与观察类机会成本';
+  return bits.length ? bits.join(' · ') : '按真实交易规则推演：影子交易、撮合模拟与观察类机会成本';
 }
 
 function pageWrap(content: string): string {
@@ -283,15 +283,15 @@ function renderStats(state: AppState): string {
   const busy = state.backtestLoading || state.auditLoading || state.strategyTrialsLoading || state.opportunityLoading || state.backfillRunning || state.importRunning;
   const header = pageHeader(
     '判断质量',
-    '用历史结论对照真实走势：先看总体命中率、样本数与置信区间，再看分角色、分市况的差异；数据来源与逐条明细按需展开。',
+    '以历史结论对照真实走势：总体命中率、样本数与置信区间，及分角色、分市况差异；数据来源与逐条明细按需展开。',
     `<button class="button button-secondary" data-action="backtest-refresh" ${busy ? 'disabled' : ''}>${icon('refresh', 15)}${state.backtestLoading ? '回测中…' : busy ? '刷新中…' : '重新回测'}</button>`,
   ) + renderQualityTabs(state);
 
   if (state.backtestLoading && !state.backtest) return pageWrap(header + skeletonPage());
   if (state.backtestError && !state.backtest) return pageWrap(header + errorState('回测失败', state.backtestError) + auditPanel(state));
   const data = state.backtest;
-  if (!data) return pageWrap(header + emptyState('尚无回测数据', '点右上「重新回测」读取结论库并计算；采集口径与审计可先在下方展开查看。', 'chart') + auditPanel(state));
-  if (!data.total) return pageWrap(header + `<div class="inline-warning">${icon('alert', 15)}结论库还是空的：跑一次带结构化的任务（个股/深度分析模式）后再回来。</div>` + auditPanel(state));
+  if (!data) return pageWrap(header + emptyState('尚无回测数据', '点击右上角「重新回测」读取结论库并计算；采集口径与审计可在下方展开查看。', 'chart') + auditPanel(state));
+  if (!data.total) return pageWrap(header + `<div class="inline-warning">${icon('alert', 15)}结论库为空：请先运行一次带结构化输出的分析任务（个股 / 深度分析模式）。</div>` + auditPanel(state));
 
   const overall = data.overall;
   const warnings = data.warnings.length
@@ -303,11 +303,11 @@ function renderStats(state: AppState): string {
   const method = `<details class="quality-method" data-field="quality-method">
     <summary><span class="quality-method-title">${icon('file', 15)}<strong>口径与限制</strong></span><span class="quality-method-peek">前复权 · 相对上证超额 · 观察不计命中 · 20 日窗口较慢</span></summary>
     <div class="quality-method-body">
-      <strong>命中</strong>：看多/持有/加仓 → 上涨；拒绝/回避/减仓/离场 → 下跌；观察不计命中率。<br>
-      <strong>收益按前复权</strong>（close × adj_factor）计算——未复权价在除权除息日会自然下跳，直接算会被误判成下跌。${escapeHtml(adjNote)}<br>
-      <strong>超额</strong>＝个股区间收益 − 上证指数同区间收益。<strong>盈亏比</strong>＝平均盈利 ÷ 平均亏损（>1 才有正向赔率）。<br>
-      <strong>市况</strong>＝结论基准日的上证：收盘 vs MA20 与 20 日涨跌双确认（同向定上/下行，混合为震荡）——同一周内的结论共享同一段行情，跨市况看命中率才回答「它什么时候可信」。<br>
-      20 日窗口需要更长时间积累，样本少时显示「—」。
+      <strong>命中</strong>：看多 / 持有 / 加仓 → 上涨；拒绝 / 回避 / 减仓 / 离场 → 下跌；观察不计入命中率。<br>
+      <strong>收益按前复权</strong>（close × adj_factor）计算，避免除权除息导致未复权价格下跳被误判为下跌。${escapeHtml(adjNote)}<br>
+      <strong>超额</strong>＝个股区间收益 − 上证指数同区间收益；<strong>盈亏比</strong>＝平均盈利 ÷ 平均亏损（大于 1 方具正向赔率）。<br>
+      <strong>市况</strong>＝结论基准日上证：收盘相对 MA20 与 20 日涨跌双确认，同向定上行 / 下行，混合为震荡；同一周内结论共享行情，跨市况对比可判断适用环境。<br>
+      20 日窗口需更长时间积累，样本不足时显示「—」。
     </div>
   </details>`;
 
@@ -318,7 +318,7 @@ function renderStats(state: AppState): string {
       ${samplePill(overall)}
     </div>
     ${summaryCards(overall, data.matched, data.total)}
-    <p class="quality-read-hint">${icon('alert', 15)}<span><strong>先看样本数：</strong>单桶少于 ${THIN_SAMPLE} 条只算记录、不算结论。命中率要连同 95% 区间一起读；命中率高于 50% 但盈亏比小于 1，仍可能亏钱。</span></p>
+    <p class="quality-read-hint">${icon('alert', 15)}<span><strong>样本优先：</strong>单桶少于 ${THIN_SAMPLE} 条仅作记录，不构成结论。命中率需结合 95% 置信区间；命中率高于 50% 但盈亏比低于 1 时，预期收益仍可能为负。</span></p>
   </section>`;
 
   const detailFold = data.rows.length
@@ -328,7 +328,7 @@ function renderStats(state: AppState): string {
       </details>`
     : '';
   const secondaryFold = `<details class="quality-fold quality-secondary" data-field="quality-secondary" data-quality-fold="execution">
-    <summary><span class="quality-fold-title">${icon('runs', 16)}<strong>执行验证</strong><span>把结论当成真实买卖做一遍：影子交易、撮合模拟与观察类机会成本</span></span><span class="quality-fold-meta">${escapeHtml(secondarySummary(state))}</span></summary>
+    <summary><span class="quality-fold-title">${icon('runs', 16)}<strong>执行验证</strong><span>按真实交易规则推演：影子交易、撮合模拟与观察类机会成本</span></span><span class="quality-fold-meta">${escapeHtml(secondarySummary(state))}</span></summary>
     <div class="quality-fold-body">${renderShadowTrades(state)}${renderOpportunityCost(state.opportunity, { loading: state.opportunityLoading, error: state.opportunityError })}</div>
   </details>`;
 
