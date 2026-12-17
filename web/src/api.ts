@@ -123,6 +123,10 @@ export const api = {
   report: (path: string) => request<{ path: string; text: string }>(
     `${BASE}/report?path=${encodeURIComponent(path)}`,
   ),
+  /** 手动对回退态报告重做二次总结（模型调用可能数分钟，不设前端超时） */
+  resummarizeReport: (path: string) => postSlow<{ ok: true; path: string; elapsedMs: number; model: string; stages: number }>(
+    `${BASE}/report/resummarize`, { path }, 0,
+  ),
   // ===== 个股分析知识库（报告按个股切段归集 + 二次整理）=====
   stockNotes: () => request<StockNotesResponse>(`${BASE}/stock-notes`),
   // 整理失败时详情接口仍以 200 返回上一次整理稿，error 只是整理状态说明，不能当整份读取失败丢掉旧稿

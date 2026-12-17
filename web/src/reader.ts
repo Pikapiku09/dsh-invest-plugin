@@ -26,6 +26,8 @@ const rp2: {
   scrollTop: number;
   universe?: number;
   copiedAt?: number;
+  retrying?: boolean;
+  retryError?: string;
 } = {
   path: '', brief: null, tab: 'brief', selectedCode: '', drawerOpen: false, drawerMode: 'stage', stageKey: '', stageFull: false, scrollTop: 0,
 };
@@ -38,7 +40,7 @@ export function closeReader(): void {
   requestSerial += 1;
   const reader = readerElement();
   reader.hidden = true;
-  rp2.brief = null; rp2.drawerOpen = false; rp2.path = '';
+  rp2.brief = null; rp2.drawerOpen = false; rp2.path = ''; rp2.retrying = false; rp2.retryError = '';
   reader.querySelector('.reader-panel')?.classList.remove('reader-plan2');
   document.body.classList.remove('reader-open');
   previousFocus?.focus({ preventScroll: true });
@@ -224,7 +226,10 @@ function rp2WarnHtml(): string {
   const block = (text: string, kind: 'fail' | 'warn' = 'warn') =>
     `<div class="rp2-warn ${kind}"><span class="rp2-warn-mark" aria-hidden="true">!</span><div><strong>${kind === 'fail' ? '二次总结未生效' : '运行提示'}</strong><p>${esc(text)}</p></div>${kind === 'fail' ? '<button type="button" class="rp2-btn" data-rp2="open-diag">查看诊断</button>' : ''}</div>`;
   if (b.meta.summaryStatus === 'failed-fallback') {
+    const retryLabel = rp2.retrying ? '正在二次总结…' : '手动执行二次总结';
     return block((b.meta.summaryError || '二次总结子代理失败').replace(/^Error:\s*/, ''), 'fail')
+      + `<div class="rp2-fallback-actions"><button type="button" class="rp2-btn primary" data-rp2="resummarize" ${rp2.retrying ? 'disabled' : ''}>${retryLabel}</button><span>${rp2.retrying ? '正在读取阶段原文并调用模型，通常需要 1–3 分钟；可继续阅读原文，成功后自动刷新。' : '基于已归档的各阶段原文重新生成，只读原文、不重新取数。'}</span></div>`
+      + (rp2.retryError ? `<p class="rp2-fallback-note rp2-retry-error" role="alert">上次重试失败：${esc(rp2.retryError)}</p>` : '')
       + `<p class="rp2-fallback-note">已回退宿主模型重试仍未成功。当前展示各阶段原文，数据未丢失；报告头保留完整诊断。${b.stages.length ? '' : ' 原文与诊断中可查看阶段明细。'}</p>`;
   }
   if (b.meta.degradeNotes.length) return block(b.meta.degradeNotes.join('；'));
@@ -391,7 +396,7 @@ function rp2DrawerHtml(): string {
       ${b.meta.degradeNotes.length ? `<div class="rp2-diag-error"><b>降级与提示</b><ul>${b.meta.degradeNotes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
       <div class="rp2-diag-model"><b>模型路由</b><ul>${b.meta.models.map((m) => `<li><span>${esc(m.role)}</span><em>${esc(m.route)}</em></li>`).join('') || '<li>继承宿主</li>'}</ul></div>
       ${stages.length ? `<div class="rp2-diag-model"><b>阶段明细</b><ul>${stages.map((s) => `<li><span>${esc(s.name)}</span><em>${s.ok ? '已完成' : '失败'} · ${esc(s.route)}${s.elapsedSec !== null ? ` · ${s.elapsedSec}s` : ''}</em></li>`).join('')}</ul></div>` : ''}
-      ${b.meta.summaryStatus === 'failed-fallback' ? `<p class="rp2-empty">重试总结接口尚未接入：本版先保留原文阅读与完整诊断，按钮待后端提供了重试能力后再开放。</p><button type="button" class="rp2-btn" disabled>重试总结（待接入）</button>` : ''}`;
+      ${b.meta.summaryStatus === 'failed-fallback' ? `<p class="rp2-empty">${rp2.retrying ? '正在重新总结，请稍候…' : '可基于阶段原文重新生成二次总结；只读取已归档原文，不重新取数。'}</p>${rp2.retryError ? `<p class="rp2-empty rp2-retry-error" role="alert">上次重试失败：${esc(rp2.retryError)}</p>` : ''}<button type="button" class="rp2-btn primary" data-rp2="resummarize" ${rp2.retrying ? 'disabled' : ''}>${rp2.retrying ? '正在二次总结…' : '手动执行二次总结'}</button>` : ''}`;
   }
   const subtitle = sel && mode === 'stage' ? `${sel.name} / 判断依据` : (mode === 'tech' ? '深度分析 · 技术详版' : mode === 'diag' ? '本次运行的状态、路由与缺口' : '各阶段原文归档');
   return `<div class="rp2-drawer-backdrop" data-rp2="drawer-backdrop"></div>
@@ -536,6 +541,7 @@ export async function openReport(path: string, charts: string[] = []): Promise<b
   const content = document.getElementById('readerContent')!;
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   rp2State.askNode = null;
+  rp2.retrying = false; rp2.retryError = '';
   document.getElementById('readerTitle')!.textContent = fileName(path);
   document.getElementById('readerMeta')!.textContent = path;
   content.innerHTML = loadingBlock('正在读取报告与整理视图');
@@ -594,6 +600,24 @@ function plan2TabsActivate(tab: RpTab): void {
   active?.focus({ preventScroll: true });
 }
 
+/** 回退态报告手动重做二次总结：成功后重读同一报告，失败保留原文并显示原因 */
+async function runResummarize(path: string): Promise<void> {
+  if (!rp2.brief || rp2.retrying || rp2.path !== path) return;
+  rp2.retrying = true; rp2.retryError = '';
+  renderPlan2(false);
+  try {
+    await api.resummarizeReport(path);
+    if (rp2.path !== path) return;
+    rp2.retrying = false;
+    await openReport(path);
+  } catch (error) {
+    if (rp2.path !== path) return;
+    rp2.retrying = false;
+    rp2.retryError = error instanceof Error ? error.message : String(error);
+    renderPlan2(false);
+  }
+}
+
 export function initialiseReader(): void {
   const reader = readerElement();
   reader.addEventListener('click', (event) => {
@@ -631,6 +655,7 @@ export function initialiseReader(): void {
         else done(false);
       } catch { done(false); }
     }
+    else if (op === 'resummarize') { void runResummarize(rp2.path); }
     else if (op === 'ask') {
       const ask = document.getElementById('reportAsk');
       if (ask) { ask.scrollIntoView({ behavior: 'smooth', block: 'start' }); ask.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true }); }

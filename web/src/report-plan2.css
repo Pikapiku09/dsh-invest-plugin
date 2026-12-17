@@ -117,6 +117,10 @@
 .rp2-warn p { margin: 1px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--rp2-text2); overflow-wrap: anywhere; }
 .rp2-warn .rp2-btn { flex: none; }
 .rp2-fallback-note { margin: 8px 0 0; color: var(--rp2-amber); font-size: 12.5px; line-height: 1.65; }
+.rp2-fallback-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 12px; }
+.rp2-fallback-actions > span { flex: 1 1 220px; min-width: 0; color: var(--rp2-text2); font-size: 12.5px; line-height: 1.6; }
+.rp2-fallback-actions .rp2-btn { min-height: 34px; font-weight: 650; }
+.rp2-retry-error { color: var(--rp2-red); overflow-wrap: anywhere; }
 
 .rp2-hero { padding: 30px 0 6px; }
 .rp2-verdict-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }

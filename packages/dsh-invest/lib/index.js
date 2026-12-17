@@ -5818,7 +5818,250 @@ function apply(ctx, config) {
     })
   }
 
+  // ===== 手动二次总结：从已归档主报告/阶段原文重建总结（2026-12-17） =====
+  const RESUMMARIZING_REPORTS = new Set()
+  const REPORT_STAGE_INFO = {
+    "选股分析师": { key: "select", code: "选股" },
+    "市场重点消息获取师": { key: "news", code: "消息" },
+    "股票深度分析师": { key: "deep", code: "深度" },
+    "总判断师": { key: "final", code: "总判断" },
+    "波段池管理师": { key: "other", code: "波段" },
+  }
+  // 解析报告头里的「- 键：值」（问题可能跨多行，直到下一个键或首个二级标题）
+  const parseReportHeaderForSummary = (text) => {
+    const out = {}
+    let cur = ""
+    for (const line of String(text || "").replace(/\r\n?/g, "\n").split("\n")) {
+      if (/^##\s+/.test(line)) break
+      const m = line.match(/^-\s+([^：:]+)[：:]\s*(.*)$/)
+      if (m) { cur = m[1].trim(); out[cur] = m[2].trim() }
+      else if (cur && line.trim()) out[cur] = out[cur] ? out[cur] + "\n" + line.trim() : line.trim()
+      else if (!line.trim()) cur = ""
+    }
+    return out
+  }
+  // 与前端 parseStages 同口径：只认固定阶段名，阶段内部标题不切段
+  const parseReportStagesForSummary = (markdown) => {
+    const out = []
+    let current = null
+    let inFence = false
+    const flush = () => {
+      if (!current) return
+      const text = current.lines.join("\n").replace(/\n*-{3,}\s*\n+\s*仅供参考[^\n]*\s*$/, "").trim()
+      const paren = current.title.match(/（([^）]*)）\s*$/)
+      const detail = paren ? paren[1] : ""
+      const elapsed = detail.match(/耗时\s*([\d.]+)\s*s/i)
+      const route = detail.replace(/耗时[^｜|]*/g, "").replace(/^失败\s*[｜|]\s*/, "").replace(/[｜|]\s*$/, "").trim()
+      const ok = !/^错误[：:]/.test(text) && !/^Error[：:]/i.test(text)
+      out.push({
+        stage: current.name, key: current.info.key, code: current.info.code, title: current.title,
+        route: route || "继承宿主", elapsedMs: elapsed && Number.isFinite(Number(elapsed[1])) ? Math.round(Number(elapsed[1]) * 1000) : null,
+        ok, text,
+      })
+      current = null
+    }
+    for (const line of String(markdown || "").replace(/\r\n?/g, "\n").split("\n")) {
+      if (/^\s*```/.test(line)) inFence = !inFence
+      if (!inFence) {
+        if (/^##\s+图表\s*$/.test(line)) { flush(); break }
+        const h = line.match(/^##\s+(.+?)\s*$/)
+        if (h) {
+          const name = h[1].replace(/[（(].*$/, "").trim()
+          const info = REPORT_STAGE_INFO[name]
+          if (info) { flush(); current = { name, info, title: h[1], lines: [] }; continue }
+        }
+      }
+      if (current) current.lines.push(line)
+    }
+    flush()
+    return out
+  }
+  const buildRawArchiveForSummary = (question, stages, reportFileName) => {
+    const arr = ["# 各分析师完整原文（归档详版）", "", "- 对应总结报告：" + reportFileName, "- 问题：" + question, ""]
+    for (const s of stages) { arr.push("## " + s.title, "", s.text, "") }
+    const charts = []
+    for (const s of stages) for (const c of collectSvgPaths(s.text)) if (!charts.includes(c)) charts.push(c)
+    if (charts.length) { arr.push("## 图表"); for (const c of charts) arr.push("- " + c); arr.push("") }
+    arr.push("---", "仅供参考，不构成投资建议。")
+    return arr.join("\n")
+  }
+  const rebuildReportWithSummary = (oldText, header, stages, summaryText, modelLabel, rawRef) => {
+    const raw = String(oldText || "").replace(/\r\n?/g, "\n")
+    const all = raw.split("\n")
+    const firstHeading = all.findIndex((line) => /^##\s+/.test(line))
+    const headerLines = (firstHeading > 0 ? all.slice(0, firstHeading) : all.slice(0, 1))
+      .filter((line) => !/^\s*-\s*.*二次总结未生效/.test(line) && !/^\s*-\s*.*二次总结已按配置关闭/.test(line) && !/^\s*-\s*摘要重试[：:]/.test(line))
+    while (headerLines.length && !headerLines[headerLines.length - 1].trim()) headerLines.pop()
+    headerLines.push("- 摘要重试：手动重试成功（" + modelLabel + "）")
+    const outputs = stages.map((s) => ({ code: s.code, ok: s.ok, text: s.text }))
+    const appendix = buildTechAppendix(outputs, summaryText)
+    const out = [headerLines.join("\n"), "", summaryText.trim(), "", "---", "", "> **各分析师完整原文**：归档于 `" + rawRef + "`；GUI 卡片亦可直接查看每个 Agent 的完整报告与推理过程。"]
+    if (appendix) out.push("", "---", "", appendix.trim())
+    const allCharts = []
+    for (const c of collectSvgPaths(raw)) if (!allCharts.includes(c)) allCharts.push(c)
+    for (const s of stages) for (const c of collectSvgPaths(s.text)) if (!allCharts.includes(c)) allCharts.push(c)
+    const inlined = new Set()
+    for (const t of [summaryText, appendix]) for (const c of collectSvgPaths(t)) inlined.add(c)
+    const ordered = sortChartPaths(allCharts)
+    const kept = ordered.filter((c) => !inlined.has(c)).slice(0, Math.max(0, MAX_CHARTS - inlined.size))
+    if (kept.length) { out.push("", "## 图表（正文未内联）"); for (const c of kept) out.push("- " + c) }
+    const dropped = ordered.length - ordered.filter((c) => inlined.has(c) || kept.includes(c)).length
+    if (dropped > 0) out.push("（另有 " + dropped + " 张图表未纳入本报告，见 .dsh-invest/charts/）")
+    out.push("", "---", "", "仅供参考，不构成投资建议。", "")
+    return out.join("\n")
+  }
+
   const routes = [
+    {
+      // 手动二次总结（2026-12-17）：对已归档但二次总结失败/关闭的报告，用其阶段原文重新生成总结并回写主报告。
+      kind: "exact",
+      path: "/dsh-invest/api/report/resummarize",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+        let body = {}
+        try { body = await readRequestJson(req) } catch (e) { writeJson(res, 400, { error: "请求体不是合法 JSON" }); return }
+        const rawPathInput = String((body && body.path) || "")
+        const p = rawPathInput.replace(/\\/g, "/")
+        const sameOrChild = (child, root) => {
+          const c = String(child || "").replace(/\\/g, "/"), r = String(root || "").replace(/\\/g, "/")
+          return Boolean(r) && c.startsWith(r.endsWith("/") ? r : r + "/")
+        }
+        const allowed = /.md$/i.test(p) && !p.includes("/../") && !p.includes("..") && !p.includes("/_raw/")
+          && (sameOrChild(p, REPORTS_DIR) || sameOrChild(p, OUTPUT_ROOT))
+          && !sameOrChild(p, STOCK_NOTES_DIR)
+        if (!allowed) { writeJson(res, 400, { error: "denied" }); return }
+        const fs = hostService(ctx, "fs")
+        if (fs === void 0) { writeJson(res, 503, { error: "fs unavailable" }); return }
+        const runningKey = p.toLowerCase()
+        if (RESUMMARIZING_REPORTS.has(runningKey)) { writeJson(res, 409, { error: "该报告正在二次总结，请稍候" }); return }
+        RESUMMARIZING_REPORTS.add(runningKey)
+        const startedAt = Date.now()
+        try {
+          let oldText = ""
+          try { oldText = String(await fs.readText(await fs.resolve(p))) } catch (e) { writeJson(res, 404, { error: "报告不存在或无法读取" }); return }
+          if (oldText.length > 2000000) { writeJson(res, 413, { error: "报告过大，无法重新总结" }); return }
+          const header = parseReportHeaderForSummary(oldText)
+          const headerBlock = oldText.split(/\n##\s+/)[0]
+          if (!/二次总结未生效|二次总结已按配置关闭/.test(headerBlock)) {
+            writeJson(res, 409, { error: "该报告已有二次总结或不在回退状态，无需重试" })
+            return
+          }
+          let stages = []
+          let rawArchivePath = ""
+          if (sameOrChild(p, OUTPUT_ROOT)) {
+            const dir = p.slice(0, p.lastIndexOf("/"))
+            rawArchivePath = dir + "/各阶段原文.md"
+          } else if (sameOrChild(p, REPORTS_DIR)) {
+            rawArchivePath = REPORTS_RAW_DIR + "/" + p.slice(p.lastIndexOf("/") + 1)
+          }
+          if (rawArchivePath) {
+            try {
+              const rawText = String(await fs.readText(await fs.resolve(rawArchivePath)))
+              const parsedRaw = parseReportStagesForSummary(rawText)
+              if (parsedRaw.length) stages = parsedRaw
+            } catch (e) { /* 没有归档原文时退回报告正文里的阶段分段 */ }
+          }
+          if (!stages.length) stages = parseReportStagesForSummary(oldText)
+          if (!stages.length) {
+            writeJson(res, 400, { error: "未找到可用的阶段原文（_raw / 各阶段原文.md 缺失，报告正文也没有阶段分段），无法重新总结" })
+            return
+          }
+          const okStages = stages.filter((s) => s.ok && String(s.text || "").trim())
+          if (!okStages.length) { writeJson(res, 400, { error: "所有阶段均失败或为空，没有可供总结的有效内容" }); return }
+
+          let summaryTimeoutMs = SUMMARY_TIMEOUT_MS
+          try {
+            const settings = await readJsonFile(SETTINGS_FILE, {})
+            const v = Number(settings && settings.summaryTimeoutMs)
+            if (Number.isFinite(v) && v > 0) summaryTimeoutMs = v
+          } catch (e) { /* 用默认超时 */ }
+          const daoStore = await readDaoStore()
+          const daoSummaryEntries = selectDaoEntries(daoStore, "总判断", { maxChars: 800 })
+          const rawForSummary = okStages.map((o) => "【" + o.stage + " 完整输出（" + String(o.text).length + " 字）】\n" + o.text).join("\n\n")
+          const gapStages = okStages.filter((o) => String(o.text).indexOf("⚠ 阶段输出不完整") === 0).map((o) => o.stage)
+          const summaryPrompt = [
+            P_SUMMARY,
+            "任务属性：手动重新生成二次总结（只依据下方阶段原文，不重新取数、不调用工具、联网或编造数字）。",
+            "用户问题：" + (header.question || ""),
+            header.context ? "对话上下文：" + String(header.context).slice(0, 500) : "",
+            buildDaoBlock(daoSummaryEntries, "总判断"),
+            "【各阶段输出（唯一依据）】",
+            rawForSummary,
+            gapStages.length ? "【输入缺口】以下阶段只交回了交接语、没有完整正文：" + gapStages.join("、") + "。请在正文里如实写明该阶段缺口，不要编造它的内容。" : "",
+            "请按你的角色设定做二次总结，直接输出最终报告 Markdown 正文。",
+            "【总结输出契约】① 直接输出最终报告 Markdown 正文；② 禁止「已把二次总结发给 lead」「已回报 lead」这类交接语与元叙述；③ 输入里没有的内容不补写。",
+          ].filter(Boolean).join("\n\n")
+
+          const fileRoutesRaw = (await readRoutesFile()) || {}
+          const roleRoutes = mergeRoutes(DEFAULT_PRESET, PLUGIN_CONFIG.routes, fileRoutesRaw)
+          const chain = Array.isArray(roleRoutes["总判断"]) ? roleRoutes["总判断"] : []
+          const llm = hostService(ctx, "llm")
+          const attempts = []
+          for (const r of chain) {
+            if (llm !== void 0 && llm && typeof llm.resolveCallConfig === "function") {
+              try {
+                await llm.resolveCallConfig(Object.assign({ provider: r.provider, model: r.model }, r.reasoningEffort ? { reasoningEffort: r.reasoningEffort } : {}))
+              } catch (e) { continue }
+            }
+            attempts.push(r)
+          }
+          attempts.push(null)
+
+          let summaryText = ""
+          let usedRoute = null
+          const errors = []
+          for (let i = 0; i < attempts.length; i++) {
+            const route = attempts[i]
+            try {
+              const out = String(await runPromptSubagent(summaryPrompt, {
+                label: route ? "手动二次总结" : "手动二次总结（继承宿主）",
+                timeoutMs: summaryTimeoutMs,
+                agentOptions: route || undefined,
+              }) || "").trim()
+              if (out.length < 80) throw new Error("二次总结输出过短（" + out.length + " 字）")
+              summaryText = out.slice(0, 12000)
+              usedRoute = route
+              break
+            } catch (e) {
+              const msg = String(e && e.message ? e.message : e).slice(0, 300)
+              errors.push((route ? formatRoute(route) : "继承宿主") + "：" + msg)
+              if (/超时/.test(msg)) break
+            }
+          }
+          if (!summaryText) {
+            writeJson(res, 502, { ok: false, error: "二次总结失败，原报告未改动：" + errors.join("；").slice(0, 420) })
+            return
+          }
+
+          const modelLabel = usedRoute ? formatRoute(usedRoute) : "继承宿主"
+          const reportFileName = p.slice(p.lastIndexOf("/") + 1)
+          const rawRef = sameOrChild(p, OUTPUT_ROOT) ? "各阶段原文.md" : "_raw/" + reportFileName
+          // 先把阶段原文落盘并校验，成功后才覆盖主报告：原文是唯一回滚依据，不能先丢后写
+          if (rawArchivePath) {
+            let hasRaw = false
+            try { hasRaw = parseReportStagesForSummary(String(await fs.readText(await fs.resolve(rawArchivePath)))).length > 0 } catch (e) { hasRaw = false }
+            if (!hasRaw) {
+              try {
+                const rawLines = buildRawArchiveForSummary(header.question || "", stages, reportFileName)
+                await writeTextWithPolicyRetry(await fs.resolve(rawArchivePath), rawLines)
+              } catch (e) {
+                writeJson(res, 500, { ok: false, error: "阶段原文归档写入失败，原报告未改动：" + String(e && e.message ? e.message : e).slice(0, 200) })
+                return
+              }
+            }
+          }
+          const rebuilt = rebuildReportWithSummary(oldText, header, stages, summaryText, modelLabel, rawRef)
+          await writeTextWithPolicyRetry(await fs.resolve(p), rebuilt)
+          try { void runReindex(true).catch(() => {}) } catch (e) { /* 索引重建失败不阻断 */ }
+          writeJson(res, 200, { ok: true, path: p, elapsedMs: Date.now() - startedAt, model: modelLabel, stages: stages.length })
+        } catch (e) {
+          writeJson(res, 500, { ok: false, error: String(e && e.message ? e.message : e).slice(0, 300) })
+        } finally {
+          RESUMMARIZING_REPORTS.delete(runningKey)
+        }
+      },
+    },
     {
       // 盘中盯盘：读设置 + 实时快照 + 时间线。快照每次都用实时价重算，
       // 不复用账本里可能已经过期的 current_price / weight_pct。
