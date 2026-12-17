@@ -63,7 +63,7 @@ a:hover { text-decoration: underline; }
 .warn-text { color: var(--amber) !important; }
 
 .app-shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
-.app-sidebar { position: sticky; top: 0; z-index: 30; height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding: 25px 16px 20px; background: var(--sidebar); border-right: 1px solid var(--line-soft); }
+.app-sidebar { position: sticky; top: 0; z-index: 30; height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding: 25px 16px 20px; background: var(--sidebar); border-right: 1px solid var(--line-soft); overflow-y: auto; overscroll-behavior: contain; }
 .brand { display: flex; align-items: center; gap: 12px; padding: 0 9px 28px; }
 .brand-mark { width: 35px; height: 35px; display: flex; align-items: flex-end; justify-content: center; gap: 3px; padding: 8px; border: 1px solid rgba(var(--accent-rgb), .26); border-radius: 10px; background: var(--accent-soft); }
 .brand-mark i { display: block; width: 3px; border-radius: 3px; background: #8eb2f6; }
@@ -493,6 +493,20 @@ button.code-tag:hover { border-color: #5274a7; color: #b4cef6; }
   .archive-codes { padding: 0; }
   .code-list { max-height: 280px; }
   .archive-placeholder { min-height: 280px; }
+}
+/* 矮窗口（未最大化）：压缩导航与环形卡间距，保证左下角累计运行完整可见 */
+@media (max-height: 900px) {
+  .app-sidebar { padding-top: 10px; padding-bottom: 10px; }
+  .brand { padding-bottom: 8px; }
+  .nav-caption { padding-bottom: 6px; }
+  .main-nav { gap: 2px; }
+  .nav-item { min-height: 32px; }
+  .sidebar-spacer { min-height: 6px; }
+  .sidebar-runs { gap: 4px; padding: 8px; }
+  .runs-ring-wrap, .runs-ring { width: 76px; height: 76px; }
+  .runs-ring-center strong { font-size: 20px; }
+  .runs-breakdown { gap: 3px 8px; }
+  .sidebar-note { padding-top: 6px; line-height: 1.5; }
 }
 @media (max-width: 900px) {
   .app-shell { display: block; }

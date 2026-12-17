@@ -160,6 +160,23 @@ function isLoopbackRequest(request) {
   }
 }
 
+// 「打开浏览器显示」：只接受 loopback Host（防参数注入），返回各平台调用默认浏览器的命令
+function browserOpenCommand(platform, host) {
+  if (typeof host !== 'string' || !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(host)) return null
+  const url = 'http://' + host + '/dsh-invest/app'
+  if (platform === 'win32') return { cmd: 'cmd', args: ['/c', 'start', '', url], url }
+  if (platform === 'darwin') return { cmd: 'open', args: [url], url }
+  return { cmd: 'xdg-open', args: [url], url }
+}
+
+// 系统默认浏览器没有 DSH 登录 Cookie：仅对本机回环来源放行插件路由，其余来源保持 DSH 登录校验
+function localAnonymousAuth(request) {
+  const address = String((request && request.socket && request.socket.remoteAddress) || '')
+  const host = String((request && request.headers && request.headers.host) || '')
+  const loopback = address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
+  return loopback && /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(host) ? 'anonymous' : 'required'
+}
+
 // 耗时格式化（毫秒 → 秒字符串，空值返回空串）
 const fmt = (ms) => (ms === undefined || ms === null || ms === '') ? '' : (ms / 1000).toFixed(1) + 's'
 
@@ -1067,4 +1084,4 @@ function mxParse(capability, payload) {
   return { ok: false, error: "返回中无有效数据" }
 }
 
-export { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer, mxRequestFor, mxParse }
+export { z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, extractBoth, collectCharts, buildGroups, isLoopbackRequest, browserOpenCommand, localAnonymousAuth, fmt, isSepRow, splitBlocks, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, cmpVersion, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer, mxRequestFor, mxParse }

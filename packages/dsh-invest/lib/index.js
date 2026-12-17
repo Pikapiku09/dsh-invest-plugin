@@ -7,7 +7,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint, offlineMode } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
-import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer, mxRequestFor, mxParse } from "./pure.js"
+import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, browserOpenCommand, localAnonymousAuth, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer, mxRequestFor, mxParse } from "./pure.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
@@ -6385,6 +6385,26 @@ function apply(ctx, config) {
       },
     },
     {
+      // 工作台顶部「打开浏览器显示」：DSH 桌面壳里 window.open 常被拦截，改由宿主调系统默认浏览器
+      kind: "exact",
+      path: "/api/dsh-invest/open-browser",
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) { writeJson(res, 403, { error: "forbidden: loopback-only" }); return }
+        if (req.method !== "POST") { writeJson(res, 405, { error: "method not allowed" }); return }
+        const target = browserOpenCommand(process.platform, req.headers.host)
+        if (!target) { writeJson(res, 400, { error: "仅支持在本机回环地址下打开系统浏览器" }); return }
+        try {
+          const { spawn } = await import("node:child_process")
+          const child = spawn(target.cmd, target.args, { detached: true, stdio: "ignore", windowsHide: true })
+          child.on("error", () => {})
+          child.unref()
+          writeJson(res, 200, { ok: true, url: target.url })
+        } catch (e) {
+          writeJson(res, 500, { ok: false, error: String(e).slice(0, 200) })
+        }
+      },
+    },
+    {
       kind: "exact",
       path: "/dsh-invest/api/index",
       handler: async (req, res) => {
@@ -8782,7 +8802,8 @@ function apply(ctx, config) {
   }, "dsh-invest: wechat daily")
 
   ctx.effect(() => {
-    const disposers = routes.map((route) => ctx.webServer.register(route))
+    // 本机回环来源放行（系统默认浏览器直开工作台时没有 DSH 登录 Cookie），其余来源仍走 DSH 登录校验
+    const disposers = routes.map((route) => ctx.webServer.register(Object.assign({ auth: localAnonymousAuth }, route)))
     return () => {
       for (const dispose of disposers) dispose()
     }

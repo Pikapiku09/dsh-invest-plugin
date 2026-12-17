@@ -3,7 +3,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const {
-  z2, localYmd, extractBoth, collectCharts, buildGroups, isLoopbackRequest, fmt, isSepRow, splitBlocks,
+  z2, localYmd, extractBoth, collectCharts, buildGroups, isLoopbackRequest, browserOpenCommand, localAnonymousAuth, fmt, isSepRow, splitBlocks,
 } = require('../src/lib/pure.js')
 
 test('z2 补零', () => {
@@ -189,4 +189,33 @@ test('splitBlocks：文本与表格混合分块', () => {
   assert.equal(r[1].kind, 'table')
   assert.deepEqual(r[1].rows, [['x'], ['1']])
   assert.equal(r[2].kind, 'text')
+})
+
+test('browserOpenCommand：各平台调用默认浏览器打开工作台', () => {
+  assert.deepEqual(browserOpenCommand('win32', '127.0.0.1:62517'), {
+    cmd: 'cmd', args: ['/c', 'start', '', 'http://127.0.0.1:62517/dsh-invest/app'], url: 'http://127.0.0.1:62517/dsh-invest/app',
+  })
+  assert.deepEqual(browserOpenCommand('darwin', 'localhost:3080'), {
+    cmd: 'open', args: ['http://localhost:3080/dsh-invest/app'], url: 'http://localhost:3080/dsh-invest/app',
+  })
+  assert.deepEqual(browserOpenCommand('linux', '[::1]:3080'), {
+    cmd: 'xdg-open', args: ['http://[::1]:3080/dsh-invest/app'], url: 'http://[::1]:3080/dsh-invest/app',
+  })
+})
+
+test('browserOpenCommand：非 loopback / 含注入字符的 Host 一律拒绝', () => {
+  for (const host of ['', 'evil.com', '127.0.0.1:80/x', '127.0.0.1:80 && calc', '192.168.1.2:3080', 'localhost:abc', undefined, null]) {
+    assert.equal(browserOpenCommand('win32', host), null, String(host))
+  }
+})
+
+test('localAnonymousAuth：仅本机回环来源免 DSH 登录，其余保持 required', () => {
+  const req = (remoteAddress, host) => ({ socket: { remoteAddress }, headers: { host } })
+  assert.equal(localAnonymousAuth(req('127.0.0.1', '127.0.0.1:62517')), 'anonymous')
+  assert.equal(localAnonymousAuth(req('::1', 'localhost:62517')), 'anonymous')
+  assert.equal(localAnonymousAuth(req('::ffff:127.0.0.1', '[::1]:62517')), 'anonymous')
+  assert.equal(localAnonymousAuth(req('192.168.1.5', '192.168.1.2:62517')), 'required')
+  assert.equal(localAnonymousAuth(req('127.0.0.1', 'evil.com:62517')), 'required')
+  assert.equal(localAnonymousAuth(req('127.0.0.1', '127.0.0.1:62517/x')), 'required')
+  assert.equal(localAnonymousAuth(undefined), 'required')
 })

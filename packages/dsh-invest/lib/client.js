@@ -95,9 +95,14 @@ window.__ModuleLoader__.load({
             className: "invr-wb-btn", type: "button", onClick: () => setNonce(nonce + 1), title: "重新载入工作台",
           }, "刷新"),
           React.createElement("button", {
-            className: "invr-wb-btn", type: "button", title: "在新窗口打开（便于并排看盘）",
-            onClick: () => { try { window.open(WB_URL, "_blank", "noopener") } catch (e) { /* 弹窗被拦时忽略 */ } },
-          }, "新窗口"),
+            className: "invr-wb-btn", type: "button", title: "在系统默认浏览器中打开工作台（便于并排看盘）",
+            onClick: () => {
+              // 桌面壳里 window.open 可能被拦：优先让宿主调系统默认浏览器，失败再退回浏览器标签页
+              fetch("/api/dsh-invest/open-browser", { method: "POST" })
+                .then((r) => { if (!r.ok) throw new Error("open failed") })
+                .catch(() => { try { window.open(WB_URL, "_blank", "noopener") } catch (e) { /* 弹窗被拦时忽略 */ } })
+            },
+          }, "打开浏览器显示"),
         ),
         React.createElement("iframe", {
           key: nonce, className: "invr-wb-frame", src: WB_URL,

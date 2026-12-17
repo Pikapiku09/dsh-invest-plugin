@@ -131,12 +131,12 @@
 .runs-ring-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .runs-ring-center strong { font-size: 22px; line-height: 1; }
 .runs-ring-center small { margin-top: 3px; color: var(--muted); font-size: 9px; }
-.runs-breakdown { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px 10px; font-size: 10px; }
-.runs-legend-item { display: flex; align-items: center; gap: 5px; color: var(--text-2); }
+.runs-breakdown { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px 8px; font-size: 10px; }
+.runs-legend-item { display: flex; align-items: center; gap: 4px; color: var(--text-2); white-space: nowrap; }
 .runs-legend-item i { flex: none; width: 7px; height: 7px; border-radius: 2px; }
-.runs-legend-item b { font-weight: 600; color: var(--text-2); }
+.runs-legend-item b { flex: none; font-weight: 600; color: var(--text-2); }
 .runs-legend-item em { margin-left: auto; color: var(--text); font-style: normal; font-weight: 650; }
-.runs-legend-item small { min-width: 24px; color: var(--muted); font-size: 9px; text-align: right; }
+.runs-legend-item small { min-width: 0; color: var(--muted); font-size: 9px; text-align: right; }
 
 /* ===== 顶栏：上次刷新时间（v0.34）===== */
 .refresh-meta { color: var(--muted); font-size: 10px; white-space: nowrap; }
