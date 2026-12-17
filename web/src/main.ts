@@ -2,6 +2,7 @@ import './style.css';
 import './page-updates.css';
 import './dao.css';
 import './skins.css';
+import './report-plan2.css';
 import { api } from './api';
 import { renderArchive } from './archive';
 import { ruleCompareModel } from './rule-compare';
@@ -2888,7 +2889,8 @@ async function openReportAsk(path: string, codes: string[], charts: string[]): P
   section.id = 'reportAsk';
   section.className = 'report-ask';
   section.innerHTML = reportAskHtml(state);
-  content.appendChild(section);
+  const askHost = content.querySelector<HTMLElement>('.rp2-main') || content;
+  askHost.appendChild(section);
   focusReportAskInput();
 }
 
@@ -4762,7 +4764,13 @@ syncBackToTop();
 
 hydrateStaticIcons();
 initialiseTheme();
-initialiseReader();
+  initialiseReader();
+  document.addEventListener('dsh-invest:open-report-ask', (event) => {
+    const path = (event as CustomEvent<{ path?: string }>).detail?.path || '';
+    if (!path) return;
+    const report = reportForPath(path);
+    void openReportAsk(path, report?.codes || [], report?.charts || []);
+  });
 state.lastRefreshAt = readLastRefreshAt();
 // 恢复上次停留的页面：切到 DSH 对话再切回来，iframe 会重载，别让人又从「概览」找一遍
 (() => {
