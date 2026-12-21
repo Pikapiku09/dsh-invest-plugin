@@ -153,7 +153,7 @@ test('buildTrackingReview：我的实盘——跌破止损线、权重超限、�
   assert.equal(pos.stopSource, '标的档案')
   assert.equal(pos.stopDistancePct, -0.5)
   assert.ok(pos.flags.some((f) => f.tone === 'bad' && /跌破止损线/.test(f.text)))
-  assert.ok(pos.flags.some((f) => /超过 20% 上限/.test(f.text)))
+  assert.ok(pos.flags.some((f) => /超过 30% 上限/.test(f.text)), '单票 55% 超过极乐观 30% 上限要预警')
   const etf = out.real.positions.find((p) => p.code === '588710.SH')
   assert.equal(etf.stop, null)
   assert.ok(etf.flags.some((f) => /未设止损位/.test(f.text)))

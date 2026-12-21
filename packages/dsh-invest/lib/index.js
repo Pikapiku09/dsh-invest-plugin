@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { fetchTencentDaily, describeSource, buildOnboardingHint, offlineMode } from "./source.js"
 import { DATA_BASE, TOOL_REDLINE, P_SELECT, P_NEWS, P_DEEP, P_FINAL, P_SWING, P_SUMMARY, KB_AUTH_DAO } from "./prompts.js"
 import { extractBoth, collectCharts, buildGroups, isLoopbackRequest, browserOpenCommand, localAnonymousAuth, isSafeServePath, extractInvestCodes, parseConclusionBlocks, normalizeConclusion, normalizeTrigger, normalizeYmd, parseEastmoneyCsv, z2, localYmd, prettyStamp, summarizeModelLine, degradationSummary, stopLevelFlag, cmpVersion as cmpVersionPure, computeThemeExposure, recalcPositions, settleHoldings, syncAccountTotal, staleWatchReason, buildTechAppendix, sortChartPaths, collectSvgPaths, pickLiveQuotes, isSafeChartPath, buildCompareRuleAnswer, mxRequestFor, mxParse } from "./pure.js"
+import { validateConclusionSchema, applyGuardRules, fetchEventCards, renderEventGuardBlock } from "./guard.js"
 import { DEFAULT_PRESET, PRESETS, ROLE_CODES, mergeRoutes, formatRoute, formatRouteChain, parseRoute, parseRouteList, parseRoutesJson } from "./routes.js"
 import { recommendationSourceHash, isCacheFresh, buildRecommendPrompt, parseRecommendations, fallbackRecommendations, classifyModels } from "./recommendations.js"
 import { buildStockNotes, normalizeCode, stockFileName } from "./stock-notes.js"
@@ -817,9 +818,10 @@ function apply(ctx, config) {
   // 去重后最多 20 个标的；同时记录 runId / stage / report，保证每条回测数据都可溯源。
   // 返回诊断 { written, failed, error, syncError, issues }：以前返回条数，写失败/同步失败都被
   // catch 静默吞成 0，用户看不出「结论存了没有、档案跟上没有」。现在失败原因必须回传给调用方与 runLog。
-  const persistConclusions = async (mode, question, callId, outputs, reports, policy, shellChannel) => {
+  const persistConclusions = async (mode, question, callId, outputs, reports, policy, shellChannel, guardContext = {}) => {
     const diag = { written: 0, failed: 0, error: "", syncError: "", issues: [], noBlocks: false, skipped: "" }
     const note = (msg) => { if (diag.issues.length < 8 && diag.issues.indexOf(msg) < 0) diag.issues.push(msg) }
+    const guardCards = guardContext && guardContext.cardsByCode && typeof guardContext.cardsByCode === "object" ? guardContext.cardsByCode : {}
     const fs = hostService(ctx, "fs")
     if (fs === void 0) { diag.error = "fs 服务不可用"; return diag }
     // 取数通道受限时，模型写的数字没有 Tushare 来源，写进结论库与标的档案会污染后续决策
@@ -844,18 +846,64 @@ function apply(ctx, config) {
         for (const s of issues) note((tag ? tag + "：" : "") + s)
         for (const s of (notices || [])) note((tag ? tag + "：" : "") + s)
         if (!b) { diag.failed += 1; continue }
-        const code = b.code
+        // 结论块 Schema 校验 + 守卫规则：硬错误不落库；无效/复合立场保留「未明」审计记录但不带执行价
+        const checked = validateConclusionSchema(b)
+        let base = checked.value || b
+        let invalidStanceAudit = false
+        if (!checked.ok) {
+          const stanceErrors = checked.errors.filter((e) => e.field === "stance")
+          const confidenceErrors = checked.errors.filter((e) => e.field === "confidence")
+          const hardErrors = checked.errors.filter((e) => e.field !== "stance" && e.field !== "confidence")
+          if (!hardErrors.length && (stanceErrors.length || confidenceErrors.length)) {
+            invalidStanceAudit = stanceErrors.length > 0
+            const patch = {
+              // 档案同步仍需 target/stop 原值判断「研究价是否合法」（只刷新失效条件/时间，不写执行价）；
+              // 落库时以下价位一律序列化为 null，保证未明审计记录不带任何执行价。
+              validator_issues: checked.errors.map((e) => e.field + "：" + e.message),
+              degraded: true,
+            }
+            if (stanceErrors.length) {
+              patch.buy_low = null
+              patch.buy_high = null
+              patch.trigger = null
+              patch._invalid_stance_audit = true
+            }
+            if (confidenceErrors.length) {
+              // confidence 兼容旧口径：置 null 降级落库，但不带任何执行价
+              patch.confidence = null
+              patch.target = null
+              patch.stop = null
+              patch.buy_low = null
+              patch.buy_high = null
+              patch.trigger = null
+            }
+            base = Object.assign({}, base, patch)
+          } else {
+            diag.failed += 1
+            const msg = checked.errors.map((e) => (e.field ? e.field + "：" : "") + e.message).join("；")
+            note((tag ? tag + "：" : "") + "结论结构化校验失败，未落库：" + msg)
+            continue
+          }
+        }
+        const code = base.code
         if (!/^\d{6}\.(SH|SZ|BJ)$/.test(code)) { diag.failed += 1; note(code + "：不是个股代码，不建档案"); continue }
+        const card = guardCards[b.code] || guardCards[code] || guardCards[String(raw && raw.code || "").trim().toUpperCase()] || null
+        const ruled = applyGuardRules(base, { eventCard: card })
+        const gb = ruled.block
+        const vIssues = Array.isArray(gb.validator_issues) ? gb.validator_issues.map(String) : []
+        for (const s of (ruled.issues || [])) vIssues.push(String(s))
+        gb.validator_issues = vIssues
+        gb.degraded = ruled.degraded === true || invalidStanceAudit || base.degraded === true || o.degraded === true
         // 后出现的阶段覆盖同标的的旧结论（总判断 > 深度 > 选股）。
         // 但下游立场归一失败时不能把已归一成功的候选顶掉：保留合法候选，把原文与来源记成
         // 冲突诊断（规格 P0）。否则一个「持有/部分减仓」就能把整条研究冲成「未明」。
         const prev = byCode.get(code)
-        if (b.stance) {
-          byCode.set(code, { block: b, stage: o.stage })
+        if (gb.stance) {
+          byCode.set(code, { block: gb, stage: o.stage })
         } else if (prev && prev.block.stance) {
-          byCode.set(code, { block: prev.block, stage: prev.stage, stance_conflict: { stage: o.stage, raw: b.stance_raw || null, kept_stage: prev.stage } })
+          byCode.set(code, { block: prev.block, stage: prev.stage, stance_conflict: { stage: o.stage, raw: gb.stance_raw || null, kept_stage: prev.stage } })
         } else {
-          byCode.set(code, { block: b, stage: o.stage })
+          byCode.set(code, { block: gb, stage: o.stage })
         }
       }
     }
@@ -877,6 +925,7 @@ function apply(ctx, config) {
     const inst = await loadInstance()
     const lines = entries.map(([code, item]) => {
       const b = item.block
+      const legacyInvalidStance = b._invalid_stance_audit === true
       // 落库时间同时留给同步回显，避免界面上的「结论时间」和库里差几毫秒对不上
       const ts = new Date().toISOString()
       item.conclusion_ts = ts
@@ -891,18 +940,24 @@ function apply(ctx, config) {
         stance_conflict: item.stance_conflict || null,
         // 执行契约（P0）：期限与触发条件落库，行动层据此判断「等什么、等到哪天」
         watch_until: b.watch_until || null,
-        trigger: b.trigger || null,
+        trigger: legacyInvalidStance ? null : (b.trigger || null),
         // 来源实例（v0.48.0）：多人共享数据时区分「谁的判断」；旧记录无此字段，回测时归本机
         instance: inst.id,
         // 置信度（v0.45.0 新增）：模型自评 0-1，用于回测做校准分析；历史记录没有此字段
-        confidence: cNum(b.confidence, 0, 1),
-        target: (typeof b.target === "number" ? b.target : null),
-        stop: (typeof b.stop === "number" ? b.stop : null),
+        confidence: (b.confidence === null || b.confidence === undefined || b.confidence === "" ? null : cNum(b.confidence, 0, 1)),
+        // 防守型事件排雷 + Schema 守卫留痕（新字段；旧记录无此字段，回测/界面按空兼容）
+        validator_issues: Array.isArray(b.validator_issues) ? b.validator_issues.slice(0, 8) : [],
+        degraded: b.degraded === true,
+        position_tier: b.position_tier === "very_optimistic" ? "very_optimistic" : "normal",
+        event_risk_level: b.event_risk_level || "unknown",
+        data_status: b.data_status || "待核实",
+        target: (!legacyInvalidStance && typeof b.target === "number" ? b.target : null),
+        stop: (!legacyInvalidStance && typeof b.stop === "number" ? b.stop : null),
         // 技术依据（v1.1.2）：此前落库漏了这两个字段，档案同步拿不到依据，界面永远显示「待补」
         target_basis: b.target_basis ? String(b.target_basis).slice(0, 160) : null,
         stop_basis: b.stop_basis ? String(b.stop_basis).slice(0, 160) : null,
-        buy_low: (typeof b.buy_low === "number" ? b.buy_low : null),
-        buy_high: (typeof b.buy_high === "number" ? b.buy_high : null),
+        buy_low: (!legacyInvalidStance && typeof b.buy_low === "number" ? b.buy_low : null),
+        buy_high: (!legacyInvalidStance && typeof b.buy_high === "number" ? b.buy_high : null),
         thesis: String(b.thesis || "").slice(0, 200),
         invalidate_if: String(b.invalidate_if || "").slice(0, 200),
         // 反方论证（v0.45.0 新增）：总判断师必须写「如果我错了会怎么错」
@@ -8444,6 +8499,22 @@ function apply(ctx, config) {
       // 深度/总判断/波段仍注入完整账本（需要成本、仓位、止损来做仓位与加减仓判断）。
       const screeningExclusion = screeningOnly ? "" : heldExclusionLine(await readHeldPositions())
       const historyBlock = await readHistoryBlock(question, context, mode)
+      // 防守型事件排雷前置取数卡：三路东财短超时取数，失败/缺源只标【待核实】；无代码或测试环境不发网络
+      // 开关：DSH_INVEST_EVENTS=0 彻底关闭；DSH_INVEST_SKIP_EVENTS=1 走 unknown 卡（不联网）；旧测试环境默认跳过
+      let eventCards = {}
+      let eventGuardBlock = ""
+      const eventsDisabled = process.env.DSH_INVEST_EVENTS === "0"
+        || (process.env.DSH_INVEST_EVENTS !== "1" && process.env.DSH_INVEST_SKIP_EVENTS !== "1" && (process.env.NODE_TEST_CONTEXT || process.env.DSH_INVEST_SKIP_REINDEX === "1"))
+      if (!eventsDisabled && qCodes.length) {
+        try {
+          const evtTimeoutRaw = Number(process.env.DSH_INVEST_EVENT_TIMEOUT_MS)
+          const evtTimeoutMs = Number.isFinite(evtTimeoutRaw) && evtTimeoutRaw > 0 ? evtTimeoutRaw : 3000
+          eventCards = await fetchEventCards(qCodes, { timeoutMs: evtTimeoutMs })
+        } catch (e) {
+          eventCards = {}
+        }
+        eventGuardBlock = renderEventGuardBlock(eventCards)
+      }
       // 公众号日报（全民操盘手预测图 / 投资明见技术分析）：外部观点，注入所有角色作辅助参考
       const wechatBrief = trend.trendBrief(trendPinned)
       // P2：市场节奏注入所有阶段（只调节奏，不替代硬门槛；数据陈旧时明确标未校验）
@@ -8515,6 +8586,7 @@ function apply(ctx, config) {
         if (marketBlock) parts.push(marketBlock)
         // 「悟道」纪律放在账本/历史之前：后面这些块又长又多，纪律排在后段容易被模型忽略
         if (daoBlocks[s.code]) parts.push(daoBlocks[s.code])
+        if (eventGuardBlock) parts.push(eventGuardBlock)
         if (screeningOnly) parts.push("【本轮为全市场海选·只看新标的】不注入、也不读取任何持仓账本与标的档案（不要执行 holdings.py、不要读 持仓.json）；只分析新建仓机会。")
         if (s.code === "选股" && screeningExclusion) parts.push(screeningExclusion)
         else if (holdingsBlock) parts.push(holdingsBlock)
@@ -8580,11 +8652,32 @@ function apply(ctx, config) {
             }
             const both = extractBoth(result)
             const rescued = await rescueStageText(both.text, result)
+            // 结论块结构化 Schema 校验（截断前）：仅看多/观察且硬校验失败时抛错走现有重试一次；
+            // 第二次仍错只标 degraded + note，不把整份研究报告判失败。
+            const schemaProblems = []
+            for (const rawBlock of parseConclusionBlocks(rescued.text)) {
+              let normalizedBlock = null
+              try { normalizedBlock = normalizeConclusion(rawBlock).conclusion } catch (e) { normalizedBlock = null }
+              if (!normalizedBlock) continue
+              const checkedBlock = validateConclusionSchema(normalizedBlock)
+              if (checkedBlock.ok) continue
+              if (normalizedBlock.stance !== "看多" && normalizedBlock.stance !== "观察") continue
+              for (const er of checkedBlock.errors) {
+                if (er.field === "stance") continue
+                schemaProblems.push((normalizedBlock.code || String(rawBlock && rawBlock.code || "?")) + "：" + (er.field ? er.field + " " : "") + er.message)
+              }
+            }
+            if (schemaProblems.length && attempt === 1) {
+              throw new Error("【结论结构化校验失败】" + schemaProblems.slice(0, 8).join("；"))
+            }
             const full = rescued.text
             collectCharts(full).forEach((c) => allCharts.add(c))
             const textMax = s.code === "深度" ? DEEP_TEXT_MAX : STAGE_TEXT_MAX
-            const note = [rescued.note, full.length > textMax ? "正文过长，注入下游时截断至 " + textMax + " 字" : ""].filter(Boolean).join("；")
-            return { stage: s.name, code: s.code, ok: true, elapsedMs: Date.now() - t0, route: routeLabel, text: full.slice(0, textMax), note, reasoning: String(both.reasoning).slice(0, 4000) }
+            const degradeNote = schemaProblems.length ? "结论校验降级：" + schemaProblems.slice(0, 6).join("；") : ""
+            const note = [rescued.note, degradeNote, full.length > textMax ? "正文过长，注入下游时截断至 " + textMax + " 字" : ""].filter(Boolean).join("；")
+            const stageResult = { stage: s.name, code: s.code, ok: true, elapsedMs: Date.now() - t0, route: routeLabel, text: full.slice(0, textMax), note, reasoning: String(both.reasoning).slice(0, 4000) }
+            if (schemaProblems.length) stageResult.degraded = true
+            return stageResult
           } catch (e) {
             lastErr = String(e).slice(0, 600)
             // 路由/上游配额类错误：换回继承宿主后再试一次（不重试同一条坏路由）
@@ -8948,7 +9041,7 @@ function apply(ctx, config) {
         }
       }
       for (const c of roleCodes) routeMap[c] = formatRoute(chosenRoutes[c])
-      conclusionsPersist = await persistConclusions(mode, question, callId, outputs, reports, policy, shellChannel)
+      conclusionsPersist = await persistConclusions(mode, question, callId, outputs, reports, policy, shellChannel, { cardsByCode: eventCards })
       return { mode, stages: outputs.map((o) => o.stage), charts: Array.from(allCharts), reports, reportError, outputs, routes: routeMap, routeNotes, conclusionsPersist, shellChannel, trend: trendRun }
       } finally {
         // 防内存泄漏：流水线结束（无论成败）即清理进度条目

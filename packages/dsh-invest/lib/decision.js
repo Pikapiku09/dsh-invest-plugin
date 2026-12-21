@@ -20,7 +20,8 @@
 // 无候选由上层决定不交易，本模块仅在结论缺失时兜底返回“不交易”。
 
 export const PILOT_PCT = 0.05            // 首次试仓默认 5% 总资产（待用户批准的产品默认值）
-export const SINGLE_STOCK_CAP_PCT = 20   // 单票权重上限，与现有纪律一致
+export const SINGLE_STOCK_CAP_PCT = 20   // 普通单票权重上限，与现有纪律一致
+export const VERY_OPTIMISTIC_CAP_PCT = 30 // 极乐观单票上限；全账户同时只能有一只超过 20%
 export const LOT_SIZE = 100              // A 股整手
 export const SNAPSHOT_MAX_AGE_MS = 15 * 60 * 1000   // 价格快照超过 15 分钟即不可执行
 export const SNAPSHOT_MAX_FUTURE_MS = 60 * 1000     // 快照时间超前 60 秒即视为时钟/数据异常
@@ -337,14 +338,21 @@ export function evaluateAction(input) {
 
   // ── 6. 数量：5% 目标资金 → 现金 → 单票暴露 → 100 股向下取整 ──
   const target = round2(total * PILOT_PCT)
-  const capAmount = round2(total * SINGLE_STOCK_CAP_PCT / 100)
   const code = String((src.item && src.item.code) || '').toUpperCase()
+  // 极乐观 30% 只在全账户没有其他 >20% 持仓时可用（恰好 20% 不算占用，留浮点容差）
+  const cappedElsewhere = (Array.isArray(account && account.holdings) ? account.holdings : [])
+    .some((h) => h && String(h.code || '').toUpperCase() !== code
+      && ((num(h.market_value) || 0) / total) * 100 > SINGLE_STOCK_CAP_PCT + 1e-6)
+  const capPct = conclusion.position_tier === 'very_optimistic' && !cappedElsewhere
+    ? VERY_OPTIMISTIC_CAP_PCT
+    : SINGLE_STOCK_CAP_PCT
+  const capAmount = round2(total * capPct / 100)
   const existing = code ? heldValueOf(account, code) : 0
   const room = round2(capAmount - existing)
   if (!(room > 0)) {
     out.action = '禁止执行'
     out.blockers.push('exposure_exhausted')
-    out.reasons.push('单票暴露已达 ' + SINGLE_STOCK_CAP_PCT + '% 上限，不可再加试仓')
+    out.reasons.push('单票暴露已达 ' + capPct + '% 上限，不可再加试仓')
     return out
   }
 
@@ -364,6 +372,6 @@ export function evaluateAction(input) {
   out.reasons.push('现价 ' + price + ' 在买区内，触发已发生，人工检查已确认')
   out.reasons.push('试仓目标 ' + target + '（总资产 ' + (PILOT_PCT * 100) + '%）')
   if (budget === cash && cash < target) out.reasons.push('受可用现金约束，按现金计算数量')
-  else if (budget === room && room < target) out.reasons.push('受单票 ' + SINGLE_STOCK_CAP_PCT + '% 暴露上限约束')
+  else if (budget === room && room < target) out.reasons.push('受单票 ' + capPct + '% 暴露上限约束')
   return out
 }

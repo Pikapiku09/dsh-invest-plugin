@@ -609,7 +609,7 @@ export function buildTrackingReview(input) {
   // ===== 实盘：当前持仓 vs AI / 档案止损止盈 =====
   const latestByCode = new Map()
   for (const c of conclusions) latestByCode.set(c.code, c)
-  const positions = ledgerPositions.map((p) => {
+  const positionsRaw = ledgerPositions.map((p) => {
     const code = String(p.code || "").toUpperCase()
     const wi = watchByCode.get(code) || {}
     const wp = wi.position || {}
@@ -637,7 +637,6 @@ export function buildTrackingReview(input) {
     }
     if (price !== null && target !== null && target > price) flags.push({ tone: "info", text: `距止盈线 ${target} 还有 ${R2((target / price - 1) * 100, 1)}%` })
     if (price !== null && target !== null && price >= target) flags.push({ tone: "ok", text: `现价 ${price} 已到止盈线 ${target}` })
-    if (weightPct !== null && weightPct > 20) flags.push({ tone: "warn", text: `单票权重 ${weightPct}% 超过 20% 上限` })
     if (latest) {
       const st = String(latest.stance || "")
       if (BEARISH.includes(st)) flags.push({ tone: "warn", text: `AI 最新（${isoDate(latest.ts)} ${latest.stage || ""}）：${st}${latest.action_note ? " — " + String(latest.action_note).slice(0, 60) : ""}` })
@@ -656,6 +655,15 @@ export function buildTrackingReview(input) {
       flags,
     }
   }).sort((a, b) => (b.marketValue || 0) - (a.marketValue || 0))
+  // 20/30 口径：普通 ≤20%；极乐观单只可 ≤30%，全账户同时最多一只 >20%
+  const over20Count = positionsRaw.filter((x) => num(x.weightPct) !== null && x.weightPct > 20 + 1e-9).length
+  for (const x of positionsRaw) {
+    const w = num(x.weightPct)
+    if (w === null) continue
+    if (w > 30 + 1e-9) x.flags.push({ tone: "warn", text: `单票权重 ${w}% 超过 30% 上限（极乐观单只上限）` })
+    else if (w > 20 + 1e-9 && over20Count > 1) x.flags.push({ tone: "warn", text: `单票权重 ${w}% 超过 20% 上限（全账户同时仅允许一只超过 20%）` })
+  }
+  const positions = positionsRaw
 
   const sells = auditSells.map((s) => {
     const rows = Array.isArray(dailyByCode[s.code]) ? dailyByCode[s.code] : []
